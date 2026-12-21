@@ -27,11 +27,22 @@ const STRONGHOLD_CAPTURE_HP_RATIO: f32 = 0.30;
 const DEFAULT_STRONGHOLD_MAX_HP: f32 = 100.0;
 const CAPITAL_MAX_HP: f32 = 200.0;
 
+struct PendingDamage {
+    target: EntityId,
+    amount: f32,
+}
+
 pub struct CombatWorld {
     sep_grid: SpatialGrid<EntityId>,
     target_grids: [SpatialGrid<EntityId>; FACTION_COUNT],
     pub tick: u64,
     query_buf: Vec<EntityId>,
+    live_ids: Vec<EntityId>,
+    pending_damage: Vec<PendingDamage>,
+    next_positions: Vec<(EntityId, Vec2, Vec2)>,
+    next_states: Vec<(EntityId, CombatState)>,
+    enemy_in_region: Vec<bool>,
+    besiegers: Vec<[u16; FACTION_COUNT]>,
 }
 
 impl CombatWorld {
@@ -47,6 +58,12 @@ impl CombatWorld {
             ],
             tick: 0,
             query_buf: Vec::with_capacity(64),
+            live_ids: Vec::with_capacity(256),
+            pending_damage: Vec::with_capacity(64),
+            next_positions: Vec::with_capacity(256),
+            next_states: Vec::with_capacity(128),
+            enemy_in_region: Vec::with_capacity(64),
+            besiegers: Vec::with_capacity(64),
         }
     }
 }
@@ -87,11 +104,6 @@ fn slide_move(map: &MapGrid, pos: Vec2, delta: Vec2) -> Vec2 {
     next
 }
 
-struct PendingDamage {
-    target: EntityId,
-    amount: f32,
-}
-
 /// Runs one fixed simulation step of intercept resolution, supply refresh, flow-field updates,
 /// spatial grid rebuilds, staggered target acquisition, 4-state micro AI, and Stronghold siege.
 pub fn step_combat(
@@ -126,8 +138,9 @@ pub fn step_combat(
         g.clear();
     }
 
-    let live_ids: Vec<EntityId> = pools.units.iter().map(|(id, _)| id).collect();
-    for &id in &live_ids {
+    combat.live_ids.clear();
+    combat.live_ids.extend(pools.units.iter().map(|(id, _)| id));
+    for &id in &combat.live_ids {
         let Some(&pos) = pools.positions.get(id) else {
             continue;
         };
@@ -143,11 +156,12 @@ pub fn step_combat(
     }
 
     // 3. Staggered target acquisition + 4-state Micro AI FSM + soft separation.
-    let mut pending_damage: Vec<PendingDamage> = Vec::new();
-    let mut next_positions: Vec<(EntityId, Vec2, Vec2)> = Vec::with_capacity(live_ids.len());
-    let mut next_states: Vec<(EntityId, CombatState)> = Vec::new();
+    combat.pending_damage.clear();
+    combat.next_positions.clear();
+    combat.next_states.clear();
 
-    for &id in &live_ids {
+    for i in 0..combat.live_ids.len() {
+        let id = combat.live_ids[i];
         let Some(&pos) = pools.positions.get(id) else {
             continue;
         };
@@ -317,7 +331,7 @@ pub fn step_combat(
                         if !army_supplied {
                             dmg *= UNSUPPLIED_DAMAGE_MULTIPLIER;
                         }
-                        pending_damage.push(PendingDamage {
+                        combat.pending_damage.push(PendingDamage {
                             target,
                             amount: dmg,
                         });
@@ -357,21 +371,21 @@ pub fn step_combat(
 
         let vel = desired_vel + sep;
         let new_pos = slide_move(map, pos, vel * dt);
-        next_positions.push((id, new_pos, vel));
-        next_states.push((id, state));
+        combat.next_positions.push((id, new_pos, vel));
+        combat.next_states.push((id, state));
         pools.attack_timers.insert(id, atk_timer);
     }
 
-    for (id, pos, vel) in next_positions {
+    for &(id, pos, vel) in &combat.next_positions {
         pools.positions.insert(id, pos);
         pools.velocities.insert(id, vel);
     }
-    for (id, state) in next_states {
+    for &(id, state) in &combat.next_states {
         pools.combat_states.insert(id, state);
     }
 
     // 4. Apply combat damage, trigger hit flash, and despawn dead units.
-    for dmg in pending_damage {
+    for dmg in combat.pending_damage.drain(..) {
         if let Some(hp) = pools.health.get_mut(dmg.target) {
             hp.hp -= dmg.amount;
             pools.hit_flashes.insert(dmg.target, HIT_FLASH_DURATION);
@@ -384,8 +398,10 @@ pub fn step_combat(
 
     // 5. Stronghold siege, capture (30% HP reset), and 20s regen when region is clear.
     let region_count = map.regions.len();
-    let mut enemy_in_region = vec![false; region_count];
-    let mut besiegers: Vec<[u16; FACTION_COUNT]> = vec![[0; FACTION_COUNT]; region_count];
+    combat.enemy_in_region.clear();
+    combat.enemy_in_region.resize(region_count, false);
+    combat.besiegers.clear();
+    combat.besiegers.resize(region_count, [0; FACTION_COUNT]);
 
     for (id, unit) in pools.units.iter() {
         let Some(&pos) = pools.positions.get(id) else {
@@ -396,7 +412,7 @@ pub fn step_combat(
         };
         let reg = map.region(rid);
         if reg.owner != Some(unit.faction) {
-            enemy_in_region[rid as usize] = true;
+            combat.enemy_in_region[rid as usize] = true;
             let state = pools
                 .combat_states
                 .get(id)
@@ -408,7 +424,8 @@ pub fn step_combat(
             {
                 let fi = unit.faction.index();
                 if fi < FACTION_COUNT {
-                    besiegers[rid as usize][fi] = besiegers[rid as usize][fi].saturating_add(1);
+                    combat.besiegers[rid as usize][fi] =
+                        combat.besiegers[rid as usize][fi].saturating_add(1);
                 }
             }
         }
@@ -416,7 +433,7 @@ pub fn step_combat(
 
     let mut supply_dirty = false;
     for rid in 0..region_count {
-        let counts = besiegers[rid];
+        let counts = combat.besiegers[rid];
         let mut attacker: Option<(FactionId, u16)> = None;
         for (fi, &c) in counts.iter().enumerate() {
             if c > 0 && attacker.is_none_or(|(_, best)| c > best) {
@@ -451,7 +468,7 @@ pub fn step_combat(
         } else {
             let reg = &mut map.regions[rid];
             if reg.owner.is_some()
-                && !enemy_in_region[rid]
+                && !combat.enemy_in_region[rid]
                 && reg.stronghold_hp < reg.stronghold_max_hp
             {
                 let regen = (reg.stronghold_max_hp * (1.0 - STRONGHOLD_CAPTURE_HP_RATIO)

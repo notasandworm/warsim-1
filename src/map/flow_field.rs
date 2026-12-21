@@ -39,37 +39,45 @@ impl FlowField {
         let height = map.height;
         let total = width * height;
         let mut dist = vec![u32::MAX; total];
-        let mut heap = BinaryHeap::new();
+        let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::with_capacity(total / 8);
 
         let goal_idx = map.idx(goal.0, goal.1);
         if map.cell(goal.0, goal.1).is_passable() {
             dist[goal_idx] = 0;
-            heap.push(Reverse((0u32, goal.0, goal.1)));
+            heap.push(Reverse((0u32, goal_idx)));
         }
 
-        // Precompute whether each passable cell borders any impassable river/cliff.
-        let mut wall_adj = vec![false; total];
-        for y in 0..height {
-            for x in 0..width {
-                let idx = map.idx(x, y);
-                if !map.cells[idx].is_passable() {
-                    continue;
-                }
-                let near_wall = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
-                    let nx = x as i32 + dx;
-                    let ny = y as i32 + dy;
-                    map.in_bounds(nx, ny)
-                        && !map.cell(nx as usize, ny as usize).is_passable()
-                });
-                wall_adj[idx] = near_wall;
-            }
-        }
+        // Borrow cached wall-adjacency mask when populated; compute locally for synthetic test maps.
+        let local_wall_adj;
+        let wall_adj: &[bool] = if map.wall_adj.len() == total {
+            &map.wall_adj
+        } else {
+            local_wall_adj = (0..total)
+                .map(|idx| {
+                    if !map.cells[idx].is_passable() {
+                        return false;
+                    }
+                    let x = idx % width;
+                    let y = idx / width;
+                    [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)]
+                        .iter()
+                        .any(|&(dx, dy)| {
+                            let nx = x as i32 + dx;
+                            let ny = y as i32 + dy;
+                            map.in_bounds(nx, ny)
+                                && !map.cell(nx as usize, ny as usize).is_passable()
+                        })
+                })
+                .collect::<Vec<bool>>();
+            &local_wall_adj
+        };
 
-        while let Some(Reverse((cost, x, y))) = heap.pop() {
-            let idx = map.idx(x, y);
+        while let Some(Reverse((cost, idx))) = heap.pop() {
             if cost > dist[idx] {
                 continue;
             }
+            let x = idx % width;
+            let y = idx / width;
 
             for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
                 let nx = x as i32 + dx;
@@ -77,8 +85,7 @@ impl FlowField {
                 if !map.in_bounds(nx, ny) {
                     continue;
                 }
-                let (ux, uy) = (nx as usize, ny as usize);
-                let nidx = map.idx(ux, uy);
+                let nidx = map.idx(nx as usize, ny as usize);
                 if !map.cells[nidx].is_passable() {
                     continue;
                 }
@@ -92,7 +99,7 @@ impl FlowField {
                 let next_cost = cost.saturating_add(step_cost);
                 if next_cost < dist[nidx] {
                     dist[nidx] = next_cost;
-                    heap.push(Reverse((next_cost, ux, uy)));
+                    heap.push(Reverse((next_cost, nidx)));
                 }
             }
         }

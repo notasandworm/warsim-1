@@ -141,6 +141,7 @@ pub struct MapGrid {
     pub width: usize,
     pub height: usize,
     pub cells: Vec<Cell>,
+    pub wall_adj: Vec<bool>,
     pub regions: Vec<Region>,
     pub edges: Vec<BorderEdge>,
     pub road_segments: Vec<RoadSegment>,
@@ -160,9 +161,34 @@ impl MapGrid {
                 };
                 width * height
             ],
+            wall_adj: Vec::new(),
             regions: Vec::new(),
             edges: Vec::new(),
             road_segments: Vec::new(),
+        }
+    }
+
+    /// Precomputes whether each passable cell is 4-adjacent to an impassable cell.
+    pub fn recompute_wall_adj(&mut self) {
+        let total = self.width * self.height;
+        self.wall_adj.clear();
+        self.wall_adj.resize(total, false);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let idx = self.idx(x, y);
+                if !self.cells[idx].is_passable() {
+                    continue;
+                }
+                let near_wall = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)]
+                    .iter()
+                    .any(|&(dx, dy)| {
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        self.in_bounds(nx, ny)
+                            && !self.cell(nx as usize, ny as usize).is_passable()
+                    });
+                self.wall_adj[idx] = near_wall;
+            }
         }
     }
 

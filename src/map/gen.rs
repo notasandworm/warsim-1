@@ -184,10 +184,56 @@ fn octile_heuristic(ax: usize, ay: usize, bx: usize, by: usize) -> u32 {
     10 * (dx + dy) - 6 * dx.min(dy)
 }
 
+struct AStarScratch {
+    g_score: Vec<u32>,
+    parent: Vec<u32>,
+    stamp: Vec<u32>,
+    generation: u32,
+    heap: BinaryHeap<Reverse<(u32, u32, usize)>>,
+}
+
+impl AStarScratch {
+    fn new(total: usize) -> Self {
+        Self {
+            g_score: vec![u32::MAX; total],
+            parent: vec![u32::MAX; total],
+            stamp: vec![0; total],
+            generation: 0,
+            heap: BinaryHeap::with_capacity(total / 16),
+        }
+    }
+
+    fn begin_search(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.stamp.fill(0);
+            self.generation = 1;
+        }
+        self.heap.clear();
+    }
+
+    #[inline]
+    fn get_g(&self, idx: usize) -> u32 {
+        if self.stamp[idx] == self.generation {
+            self.g_score[idx]
+        } else {
+            u32::MAX
+        }
+    }
+
+    #[inline]
+    fn set_g(&mut self, idx: usize, g: u32, parent: u32) {
+        self.stamp[idx] = self.generation;
+        self.g_score[idx] = g;
+        self.parent[idx] = parent;
+    }
+}
+
 fn shortest_passable_path(
     map: &MapGrid,
     start: (usize, usize),
     goal: (usize, usize),
+    scratch: &mut AStarScratch,
 ) -> Option<Vec<(usize, usize)>> {
     if start == goal {
         return Some(vec![start]);
@@ -196,18 +242,14 @@ fn shortest_passable_path(
         return None;
     }
 
-    let total = map.width * map.height;
-    let mut g_score = vec![u32::MAX; total];
-    let mut parent = vec![u32::MAX; total];
+    scratch.begin_search();
     let start_idx = map.idx(start.0, start.1);
     let goal_idx = map.idx(goal.0, goal.1);
-    g_score[start_idx] = 0;
-    parent[start_idx] = start_idx as u32;
+    scratch.set_g(start_idx, 0, start_idx as u32);
 
-    // Heap entries: (f_score, g_score, x, y)
-    let mut heap = BinaryHeap::new();
+    // Heap entries: (f_score, g_score, cell_idx)
     let h0 = octile_heuristic(start.0, start.1, goal.0, goal.1);
-    heap.push(Reverse((h0, 0u32, start.0, start.1)));
+    scratch.heap.push(Reverse((h0, 0u32, start_idx)));
 
     const DIRS_8: [(i32, i32, u32); 8] = [
         (-1, 0, 10),
@@ -220,9 +262,8 @@ fn shortest_passable_path(
         (1, 1, 14),
     ];
 
-    while let Some(Reverse((_f, g, x, y))) = heap.pop() {
-        let cur_idx = map.idx(x, y);
-        if g > g_score[cur_idx] {
+    while let Some(Reverse((_f, g, cur_idx))) = scratch.heap.pop() {
+        if g > scratch.get_g(cur_idx) {
             continue;
         }
         if cur_idx == goal_idx {
@@ -235,12 +276,14 @@ fn shortest_passable_path(
                 if trace == start_idx {
                     break;
                 }
-                trace = parent[trace] as usize;
+                trace = scratch.parent[trace] as usize;
             }
             path.reverse();
             return Some(path);
         }
 
+        let x = cur_idx % map.width;
+        let y = cur_idx / map.width;
         for &(dx, dy, step_cost) in &DIRS_8 {
             let nx = x as i32 + dx;
             let ny = y as i32 + dy;
@@ -262,11 +305,10 @@ fn shortest_passable_path(
             }
 
             let next_g = g.saturating_add(step_cost);
-            if next_g < g_score[nidx] {
-                g_score[nidx] = next_g;
-                parent[nidx] = cur_idx as u32;
+            if next_g < scratch.get_g(nidx) {
+                scratch.set_g(nidx, next_g, cur_idx as u32);
                 let f = next_g.saturating_add(octile_heuristic(ux, uy, goal.0, goal.1));
-                heap.push(Reverse((f, next_g, ux, uy)));
+                scratch.heap.push(Reverse((f, next_g, nidx)));
             }
         }
     }
@@ -349,6 +391,7 @@ fn build_road_network(map: &mut MapGrid, rng: &mut SimpleRng) {
 
     // 3. Stamp 1-cell road blueprints along 8-neighbor A* paths.
     //    Starter roads connected to Capitals begin built; others stay blueprints until paved.
+    let mut astar_scratch = AStarScratch::new(map.width * map.height);
     for (a, b) in selected {
         let a_center = map.regions[a as usize].center_cell;
         let b_center = map.regions[b as usize].center_cell;
@@ -361,8 +404,8 @@ fn build_road_network(map: &mut MapGrid, rng: &mut SimpleRng) {
 
         let path_opt = if let Some(mid) = bridge_mid {
             match (
-                shortest_passable_path(map, a_center, mid),
-                shortest_passable_path(map, mid, b_center),
+                shortest_passable_path(map, a_center, mid, &mut astar_scratch),
+                shortest_passable_path(map, mid, b_center, &mut astar_scratch),
             ) {
                 (Some(mut p1), Some(p2)) => {
                     if let Some((_, rest)) = p2.split_first() {
@@ -373,7 +416,7 @@ fn build_road_network(map: &mut MapGrid, rng: &mut SimpleRng) {
                 _ => None,
             }
         } else {
-            shortest_passable_path(map, a_center, b_center)
+            shortest_passable_path(map, a_center, b_center, &mut astar_scratch)
         };
 
         if let Some(path) = path_opt {
@@ -838,8 +881,9 @@ pub fn generate_map(seed: u64) -> MapGrid {
     stamp_terrain_blobs(&mut map, &mut rng, &center_cells, Terrain::Hills, HILLS_BLOB_COUNT);
     build_road_network(&mut map, &mut rng);
 
-    // 10. Compute initial supply flags from each Capital.
+    // 10. Compute initial supply flags from each Capital and cache wall-adjacency mask.
     map.recompute_supply();
+    map.recompute_wall_adj();
 
     map
 }

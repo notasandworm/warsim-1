@@ -1,51 +1,60 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::map::grid::{MapGrid, accent_color};
-use crate::sim::army::NationState;
-use crate::sim::combat::ArrowTracer;
-use crate::sim::ecs::{UnitKind, UnitPools};
+use crate::map::grid::{FactionId, MapGrid, accent_color};
+use crate::sim::army::{Army, ArmyOrder, NationState};
+use crate::sim::ecs::{ArmyLink, UnitPools};
 
-/// Draws units as high-saturation solid silhouettes and faction-tinted arrow tracers.
-pub fn draw_units(pools: &UnitPools, tracers: &[ArrowTracer]) {
+/// World-space position of an Army's floating Banner pushpin.
+pub fn banner_pin_pos(army: &Army) -> Vec2 {
+    let offset_x = if army.id == 0 { -18.0 } else { 18.0 };
+    army.banner_world + vec2(offset_x, -26.0)
+}
+
+/// Generous world-space hit rectangle covering both the flag head and nameplate badge.
+pub fn banner_hit_rect(army: &Army) -> Rect {
+    let pin = banner_pin_pos(army);
+    Rect::new(pin.x - 28.0, pin.y - 36.0, 56.0, 50.0)
+}
+
+/// Returns `(faction, army_idx)` if `world_pos` hits a visible Army Banner pin.
+pub fn hit_test_banner(
+    nations: &[NationState],
+    player_faction: usize,
+    world_pos: Vec2,
+) -> Option<(FactionId, usize)> {
+    for nation in nations {
+        if !nation.alive {
+            continue;
+        }
+        let is_player = nation.faction.index() == player_faction;
+        for army in &nation.armies {
+            if !is_player && army.current == 0 {
+                continue;
+            }
+            if banner_hit_rect(army).contains(world_pos) {
+                return Some((nation.faction, army.id));
+            }
+        }
+    }
+    None
+}
+
+/// Draws Soldiers as solid faction-colored squares, with a bright white-gold halo around units
+/// belonging to the currently selected player Army.
+pub fn draw_units(pools: &UnitPools, player_faction: usize, selected_army: usize) {
+    let halo_color = Color::from_rgba(255, 250, 210, 235);
     for (id, unit) in pools.units.iter() {
         let Some(&pos) = pools.positions.get(id) else {
             continue;
         };
         let color = accent_color(Some(unit.faction));
-        match unit.kind {
-            UnitKind::Swordsman => {
-                draw_rectangle(pos.x - 2.5, pos.y - 2.5, 5.0, 5.0, color);
-            }
-            UnitKind::Spearman => {
-                draw_rectangle(pos.x - 4.0, pos.y - 2.0, 8.0, 4.0, color);
-            }
-            UnitKind::Archer => {
-                let top = vec2(pos.x, pos.y - 3.0);
-                let right = vec2(pos.x + 3.0, pos.y);
-                let bottom = vec2(pos.x, pos.y + 3.0);
-                let left = vec2(pos.x - 3.0, pos.y);
-                draw_triangle(top, right, bottom, color);
-                draw_triangle(top, bottom, left, color);
-            }
-        }
-    }
+        draw_rectangle(pos.x - 2.5, pos.y - 2.5, 5.0, 5.0, color);
 
-    for tracer in tracers {
-        let fc = accent_color(Some(tracer.faction));
-        let color = Color::new(
-            (fc.r + 1.0) * 0.5,
-            (fc.g + 1.0) * 0.5,
-            (fc.b + 0.85) * 0.5,
-            0.9,
-        );
-        draw_line(
-            tracer.start.x,
-            tracer.start.y,
-            tracer.end.x,
-            tracer.end.y,
-            1.2,
-            color,
-        );
+        if unit.faction.index() == player_faction
+            && pools.army_links.get(id) == Some(&ArmyLink::Army(selected_army))
+        {
+            draw_circle_lines(pos.x, pos.y, 4.8, 1.4, halo_color);
+        }
     }
 }
 
@@ -66,7 +75,8 @@ pub fn draw_stronghold_bars(map: &MapGrid, theme: &UiTheme) {
     }
 }
 
-/// Draws floating Army Banner pushpins (18x24) with live `A1: cur/want` nameplate badges.
+/// Draws floating Army Banner pushpins (18x24) with live `A1: count` / `CUT` nameplate badges
+/// and a target reticle on any enemy Banner being intercepted by the player.
 pub fn draw_banners(
     nations: &[NationState],
     player_faction: usize,
@@ -74,24 +84,41 @@ pub fn draw_banners(
     fonts: &FontRegistry,
     theme: &UiTheme,
 ) {
+    let intercept_color = Color::from_rgba(255, 110, 70, 255);
+    let cutoff_border = Color::from_rgba(255, 130, 60, 255);
+
+    let player_intercepts: Vec<(FactionId, usize)> = nations
+        .get(player_faction)
+        .map(|p| {
+            p.armies
+                .iter()
+                .filter_map(|a| match a.order {
+                    ArmyOrder::Intercept {
+                        target_faction,
+                        target_army,
+                    } => Some((target_faction, target_army)),
+                    ArmyOrder::Region(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     for nation in nations {
         if !nation.alive {
             continue;
         }
         let color = accent_color(Some(nation.faction));
+        let is_player = nation.faction.index() == player_faction;
+
         for army in &nation.armies {
             // Hide empty enemy armies for cleaner map sightlines.
-            if nation.faction.index() != player_faction
-                && army.current.total() == 0
-                && army.wanted.total() == 0
-            {
+            if !is_player && army.current == 0 {
                 continue;
             }
 
-            let is_selected =
-                nation.faction.index() == player_faction && army.id == selected_army;
-            let offset_x = if army.id == 0 { -18.0 } else { 18.0 };
-            let pin_pos = army.banner_world + vec2(offset_x, -26.0);
+            let is_selected = is_player && army.id == selected_army;
+            let is_targeted = !is_player && player_intercepts.contains(&(nation.faction, army.id));
+            let pin_pos = banner_pin_pos(army);
 
             // Pushpin stem + flag head.
             draw_line(
@@ -113,13 +140,38 @@ pub fn draw_banners(
                     Color::from_rgba(255, 250, 210, 255),
                 );
             }
+            if is_targeted {
+                draw_circle_lines(pin_pos.x, pin_pos.y - 6.0, 14.0, 2.0, intercept_color);
+                draw_line(
+                    pin_pos.x - 17.0,
+                    pin_pos.y - 6.0,
+                    pin_pos.x - 11.0,
+                    pin_pos.y - 6.0,
+                    2.0,
+                    intercept_color,
+                );
+                draw_line(
+                    pin_pos.x + 11.0,
+                    pin_pos.y - 6.0,
+                    pin_pos.x + 17.0,
+                    pin_pos.y - 6.0,
+                    2.0,
+                    intercept_color,
+                );
+            }
 
-            let badge = format!(
-                "A{}: {}/{}",
-                army.id + 1,
-                army.current.total(),
-                army.wanted.total()
-            );
+            let badge = if army.supplied {
+                format!("A{}: {}", army.id + 1, army.current)
+            } else {
+                format!("A{}: {} CUT", army.id + 1, army.current)
+            };
+            let badge_border = if is_targeted {
+                intercept_color
+            } else if !army.supplied {
+                cutoff_border
+            } else {
+                color
+            };
             draw_hover_nameplate(
                 &badge,
                 vec2(pin_pos.x, pin_pos.y - 16.0),
@@ -127,7 +179,7 @@ pub fn draw_banners(
                 fonts,
                 12.0,
                 theme.text,
-                color,
+                badge_border,
             );
         }
     }

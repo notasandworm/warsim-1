@@ -3,9 +3,14 @@ use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2
 use crate::app::{WORLD_HEIGHT, WORLD_WIDTH};
 use crate::map::flow_field::FlowField;
 use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionKind};
-use crate::sim::army::NationState;
-use crate::sim::ecs::{ArmyLink, CombatState, UnitKind, UnitPools};
+use crate::sim::army::{NationState, recompute_army_supply, resolve_intercept_orders};
+use crate::sim::ecs::{
+    ArmyLink, CombatState, SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE,
+    SOLDIER_ATTACK_RANGE, SOLDIER_MOVE_SPEED, UnitPools,
+};
 use crate::sim::events::GameEvent;
+
+pub const UNSUPPLIED_DAMAGE_MULTIPLIER: f32 = 0.75;
 
 const SEP_GRID_CELL: f32 = 12.0;
 const TARGET_GRID_CELL: f32 = 96.0;
@@ -20,20 +25,10 @@ const STRONGHOLD_REGEN_DURATION: f32 = 20.0;
 const STRONGHOLD_CAPTURE_HP_RATIO: f32 = 0.30;
 const DEFAULT_STRONGHOLD_MAX_HP: f32 = 100.0;
 const CAPITAL_MAX_HP: f32 = 200.0;
-const TRACER_TTL: f32 = 0.14;
-
-#[derive(Clone, Copy, Debug)]
-pub struct ArrowTracer {
-    pub start: Vec2,
-    pub end: Vec2,
-    pub ttl: f32,
-    pub faction: FactionId,
-}
 
 pub struct CombatWorld {
     sep_grid: SpatialGrid<EntityId>,
     target_grids: [SpatialGrid<EntityId>; FACTION_COUNT],
-    pub tracers: Vec<ArrowTracer>,
     pub tick: u64,
     query_buf: Vec<EntityId>,
 }
@@ -49,7 +44,6 @@ impl CombatWorld {
                 SpatialGrid::new(bounds, TARGET_GRID_CELL),
                 SpatialGrid::new(bounds, TARGET_GRID_CELL),
             ],
-            tracers: Vec::new(),
             tick: 0,
             query_buf: Vec::with_capacity(64),
         }
@@ -87,8 +81,8 @@ struct PendingDamage {
     amount: f32,
 }
 
-/// Runs one fixed simulation step of flow-field updates, spatial grid rebuilds,
-/// staggered target acquisition, 4-state unit micro AI, and Stronghold siege/regen.
+/// Runs one fixed simulation step of intercept resolution, supply refresh, flow-field updates,
+/// spatial grid rebuilds, staggered target acquisition, 4-state micro AI, and Stronghold siege.
 pub fn step_combat(
     dt: f32,
     map: &mut MapGrid,
@@ -99,13 +93,10 @@ pub fn step_combat(
 ) {
     combat.tick = combat.tick.wrapping_add(1);
 
-    // Decay visual arrow tracers.
-    for tracer in &mut combat.tracers {
-        tracer.ttl -= dt;
-    }
-    combat.tracers.retain(|t| t.ttl > 0.0);
+    // 1. Update dynamic Intercept targets, Army supply status, and dirty flow fields.
+    resolve_intercept_orders(map, nations);
+    recompute_army_supply(map, nations);
 
-    // 1. Recompute dirty Army flow fields (only when Banner moved).
     for nation in nations.iter_mut() {
         for army in &mut nation.armies {
             if army.flow_dirty {
@@ -165,12 +156,16 @@ pub fn step_combat(
         }
 
         let fi = unit.faction.index();
-        let (anchor_pos, flow_dir) = match link {
+        let (anchor_pos, flow_dir, army_supplied) = match link {
             ArmyLink::Army(a_idx) => {
                 if let Some(army) = nations.get(fi).and_then(|n| n.armies.get(a_idx)) {
-                    (army.banner_world, army.flow_field.sample_world(map, pos))
+                    (
+                        army.banner_world,
+                        army.flow_field.sample_world(map, pos),
+                        army.supplied,
+                    )
                 } else {
-                    (pos, Vec2::ZERO)
+                    (pos, Vec2::ZERO, true)
                 }
             }
             ArmyLink::Reserve => {
@@ -179,7 +174,7 @@ pub fn step_combat(
                     .map(|n| map.region(n.capital_region).center_world)
                     .unwrap_or(pos);
                 let dir = (cap_pos - pos).normalize_or_zero();
-                (cap_pos, dir)
+                (cap_pos, dir, true)
             }
         };
 
@@ -204,13 +199,13 @@ pub fn step_combat(
         }
 
         // Staggered target acquisition (every 10 ticks per entity slot).
-        let should_acquire = state == CombatState::Marching
-            && (combat.tick % 10 == (id.index as u64 % 10));
+        let should_acquire =
+            state == CombatState::Marching && (combat.tick % 10 == (id.index as u64 % 10));
         if should_acquire {
-            let aggro = unit.kind.aggro_radius();
+            let aggro = SOLDIER_AGGRO_RADIUS;
             let search = Rect::new(pos.x - aggro, pos.y - aggro, aggro * 2.0, aggro * 2.0);
             let mut best_target = None;
-            let mut best_score = f32::INFINITY;
+            let mut best_dist = f32::INFINITY;
 
             for enemy_fi in 0..FACTION_COUNT {
                 if enemy_fi == fi {
@@ -225,23 +220,9 @@ pub fn step_combat(
                     let Some(&cpos) = pools.positions.get(cand) else {
                         continue;
                     };
-                    let Some(&cunit) = pools.units.get(cand) else {
-                        continue;
-                    };
                     let d = pos.distance(cpos);
-                    if d > aggro {
-                        continue;
-                    }
-                    // Swordsmen naturally bias toward flanking Archers.
-                    let bias = if unit.kind == UnitKind::Swordsman && cunit.kind == UnitKind::Archer
-                    {
-                        0.75
-                    } else {
-                        1.0
-                    };
-                    let score = d * bias;
-                    if score < best_score {
-                        best_score = score;
+                    if d <= aggro && d < best_dist {
+                        best_dist = d;
                         best_target = Some(cand);
                     }
                 }
@@ -254,8 +235,8 @@ pub fn step_combat(
 
         // 4-state Micro AI steering and attack logic.
         let mut desired_vel = Vec2::ZERO;
-        let speed = unit.kind.move_speed();
-        let range = unit.kind.attack_range();
+        let speed = SOLDIER_MOVE_SPEED;
+        let range = SOLDIER_ATTACK_RANGE;
 
         match state {
             CombatState::Retreating => {
@@ -299,34 +280,22 @@ pub fn step_combat(
                 }
             }
             CombatState::Fighting(target) => {
-                if let (Some(&tpos), Some(&tunit)) =
-                    (pools.positions.get(target), pools.units.get(target))
-                {
+                if let Some(&tpos) = pools.positions.get(target) {
                     let to_target = tpos - pos;
                     let dist = to_target.length();
                     if dist > range * 1.25 {
                         state = CombatState::Engaging(target);
-                    } else {
-                        if atk_timer <= 0.0 {
-                            let dmg = unit.kind.attack_damage()
-                                * unit.kind.counter_multiplier(tunit.kind);
-                            pending_damage.push(PendingDamage {
-                                target,
-                                amount: dmg,
-                            });
-                            atk_timer = unit.kind.attack_cooldown();
-                            if unit.kind == UnitKind::Archer {
-                                combat.tracers.push(ArrowTracer {
-                                    start: pos,
-                                    end: tpos,
-                                    ttl: TRACER_TTL,
-                                    faction: unit.faction,
-                                });
-                            }
-                        } else if unit.kind == UnitKind::Archer && dist < range * 0.65 {
-                            // Archers kite back while on cooldown when enemies close in.
-                            desired_vel = -to_target.normalize_or_zero() * (speed * 0.6);
-                        }
+                    } else if atk_timer <= 0.0 {
+                        let dmg = if army_supplied {
+                            SOLDIER_ATTACK_DAMAGE
+                        } else {
+                            SOLDIER_ATTACK_DAMAGE * UNSUPPLIED_DAMAGE_MULTIPLIER
+                        };
+                        pending_damage.push(PendingDamage {
+                            target,
+                            amount: dmg,
+                        });
+                        atk_timer = SOLDIER_ATTACK_COOLDOWN;
                     }
                 } else {
                     state = CombatState::Marching;
@@ -336,7 +305,6 @@ pub fn step_combat(
 
         // Soft local separation via 12x12 SpatialGrid.
         let mut sep = Vec2::ZERO;
-        let my_weight = unit.kind.separation_weight();
         combat.query_buf.clear();
         let sep_rect = Rect::new(
             pos.x - SEPARATION_DIAMETER,
@@ -356,13 +324,8 @@ pub fn step_combat(
             let dist_sq = diff.length_squared();
             if dist_sq > 0.001 && dist_sq < SEPARATION_DIAMETER * SEPARATION_DIAMETER {
                 let dist = dist_sq.sqrt();
-                let other_weight = pools
-                    .units
-                    .get(other)
-                    .map(|u| u.kind.separation_weight())
-                    .unwrap_or(1.0);
                 let push = (SEPARATION_DIAMETER - dist) / SEPARATION_DIAMETER;
-                sep += (diff / dist) * push * 42.0 * (other_weight / my_weight);
+                sep += (diff / dist) * push * 42.0;
             }
         }
 
@@ -474,6 +437,7 @@ pub fn step_combat(
 
     if supply_dirty {
         map.recompute_supply();
+        recompute_army_supply(map, nations);
         events.send(GameEvent::SupplyUpdated);
     }
 }
@@ -485,40 +449,83 @@ mod tests {
     use crate::sim::army::{init_nations, move_banner};
 
     #[test]
-    fn test_rock_paper_scissors_counter_bonus_outcomes() {
-        assert!((UnitKind::Spearman.counter_multiplier(UnitKind::Swordsman) - 1.4).abs() < 1e-4);
-        assert!((UnitKind::Swordsman.counter_multiplier(UnitKind::Archer) - 1.4).abs() < 1e-4);
-        assert!((UnitKind::Archer.counter_multiplier(UnitKind::Spearman) - 1.4).abs() < 1e-4);
-        assert!((UnitKind::Swordsman.counter_multiplier(UnitKind::Spearman) - 1.0).abs() < 1e-4);
-
-        // Duel verification: Spearman beats Swordsman with HP remaining.
+    fn test_unsupplied_army_deals_reduced_combat_damage() {
         let mut map = generate_map(10);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
         let mut combat = CombatWorld::new();
         let mut events = EventQueue::new();
 
-        let cap_region = nations[0].capital_region;
-        let arena = map.region(cap_region).center_world;
-        move_banner(&mut nations[0], 0, cap_region, &map);
-        move_banner(&mut nations[1], 0, cap_region, &map);
+        // Arena is a neutral region adjacent to Faction 0's Capital (so Faction 0 is supplied)
+        // and not adjacent to Faction 1's Capital (so Faction 1 is unsupplied), keeping both
+        // soldiers within their Banner leash radius.
+        let cap0 = nations[0].capital_region;
+        let cap1 = nations[1].capital_region;
+        let cap1_neighbors = map.region(cap1).neighbors.clone();
+        let arena_region = map
+            .region(cap0)
+            .neighbors
+            .iter()
+            .copied()
+            .find(|&n| {
+                let nr = map.region(n);
+                nr.owner.is_none() && n != cap1 && !cap1_neighbors.contains(&n)
+            })
+            .expect("map has a neutral region adjacent to faction 0 capital only");
+        let arena = map.region(arena_region).center_world;
+        move_banner(&mut nations[0], 0, arena_region, &map);
+        move_banner(&mut nations[1], 0, arena_region, &map);
 
-        let sp = pools.spawn_unit(FactionId(0), UnitKind::Spearman, arena, ArmyLink::Army(0));
-        let sw = pools.spawn_unit(FactionId(1), UnitKind::Swordsman, arena + vec2(8.0, 0.0), ArmyLink::Army(0));
-        pools.combat_states.insert(sp, CombatState::Fighting(sw));
-        pools.combat_states.insert(sw, CombatState::Fighting(sp));
+        let sup = pools.spawn_unit(FactionId(0), arena, ArmyLink::Army(0));
+        let unsup = pools.spawn_unit(FactionId(1), arena + vec2(8.0, 0.0), ArmyLink::Army(0));
+        pools.combat_states.insert(sup, CombatState::Fighting(unsup));
+        pools.combat_states.insert(unsup, CombatState::Fighting(sup));
+
+        // First tick should deal exact supplied vs unsupplied damage.
+        step_combat(
+            1.0 / 60.0,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+        let sup_hp = pools.health.get(sup).unwrap().hp;
+        let unsup_hp = pools.health.get(unsup).unwrap().hp;
+        let dmg_to_sup = SOLDIER_MAX_HP_REF - sup_hp;
+        let dmg_to_unsup = SOLDIER_MAX_HP_REF - unsup_hp;
+        assert!(
+            (dmg_to_unsup - SOLDIER_ATTACK_DAMAGE).abs() < 1e-3,
+            "supplied soldier should deal full damage"
+        );
+        assert!(
+            (dmg_to_sup - SOLDIER_ATTACK_DAMAGE * UNSUPPLIED_DAMAGE_MULTIPLIER).abs() < 1e-3,
+            "unsupplied soldier should deal 75% damage"
+        );
 
         for _ in 0..400 {
-            if !pools.allocator.is_alive(sp) || !pools.allocator.is_alive(sw) {
+            if !pools.allocator.is_alive(sup) || !pools.allocator.is_alive(unsup) {
                 break;
             }
-            step_combat(1.0 / 60.0, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
         }
 
-        assert!(pools.allocator.is_alive(sp), "spearman should defeat swordsman");
-        assert!(!pools.allocator.is_alive(sw), "swordsman should be defeated");
+        assert!(pools.allocator.is_alive(sup), "supplied soldier should win 1v1");
+        assert!(
+            !pools.allocator.is_alive(unsup),
+            "unsupplied soldier should lose 1v1"
+        );
         pools.audit_no_leaks();
     }
+
+    const SOLDIER_MAX_HP_REF: f32 = crate::sim::ecs::SOLDIER_MAX_HP;
 
     #[test]
     fn test_stronghold_capture_30_percent_reset_and_20s_regen() {
@@ -535,14 +542,21 @@ mod tests {
         // Spawn 6 besiegers right on the neutral Stronghold.
         for i in 0..6 {
             let offset = vec2((i as f32 - 2.5) * 4.0, 0.0);
-            pools.spawn_unit(FactionId(0), UnitKind::Swordsman, center + offset, ArmyLink::Army(0));
+            pools.spawn_unit(FactionId(0), center + offset, ArmyLink::Army(0));
         }
 
         for _ in 0..300 {
             if map.region(target).owner == Some(FactionId(0)) {
                 break;
             }
-            step_combat(1.0 / 60.0, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
         }
 
         let reg = map.region(target);
@@ -558,7 +572,7 @@ mod tests {
             GameEvent::RegionCaptured { region_id, new_owner: FactionId(0), .. } if *region_id == target
         )));
 
-        // Move besiegers out (wait - they now own it so it is clear of enemies!) and regen 20s.
+        // Region is now owned and clear of enemies, so regen 20s.
         let dt = 0.5;
         for _ in 0..42 {
             step_combat(dt, &mut map, &mut nations, &mut pools, &mut combat, &mut events);

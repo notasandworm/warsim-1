@@ -2,8 +2,7 @@ use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{MapGrid, RegionId, RegionKind, accent_color};
 use crate::sim::ai::MatchOutcome;
-use crate::sim::army::NationState;
-use crate::sim::ecs::UnitKind;
+use crate::sim::army::{ArmyOrder, NationState, SPLIT_PRESETS};
 
 pub const TOP_BAR_RECT: Rect = Rect {
     x: 16.0,
@@ -22,17 +21,8 @@ pub const BOTTOM_BAR_RECT: Rect = Rect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudCommand {
     SelectArmy(usize),
-    AdjustWanted {
-        army_idx: usize,
-        kind: UnitKind,
-        delta_squads: i32,
-    },
-    AssignUnassigned {
-        army_idx: usize,
-    },
-    RetreatArmy {
-        army_idx: usize,
-    },
+    SetForceSplit(u8),
+    RetreatArmy { army_idx: usize },
     NewMatch,
 }
 
@@ -66,16 +56,12 @@ pub fn draw_war_room_hud(
     let active_mines = map
         .regions
         .iter()
-        .filter(|r| {
-            r.kind == RegionKind::Mine && r.owner == Some(player.faction) && r.supplied
-        })
+        .filter(|r| r.kind == RegionKind::Mine && r.owner == Some(player.faction) && r.supplied)
         .count();
     let cutoff_mines = map
         .regions
         .iter()
-        .filter(|r| {
-            r.kind == RegionKind::Mine && r.owner == Some(player.faction) && !r.supplied
-        })
+        .filter(|r| r.kind == RegionKind::Mine && r.owner == Some(player.faction) && !r.supplied)
         .count();
 
     let mine_text = if cutoff_mines > 0 {
@@ -127,12 +113,22 @@ pub fn draw_war_room_hud(
                 decor: FrameDecor::Plain,
             },
         );
-        draw_rectangle(rect.x + 8.0, rect.y + 9.0, 12.0, 12.0, if nation.alive { color } else { GRAY });
+        draw_rectangle(
+            rect.x + 8.0,
+            rect.y + 9.0,
+            12.0,
+            12.0,
+            if nation.alive { color } else { GRAY },
+        );
         draw_ui_text_in_rect(
             &label,
             Rect::new(rect.x + 26.0, rect.y, rect.w - 30.0, rect.h),
             13.0,
-            if nation.alive { theme.text } else { theme.text_muted },
+            if nation.alive {
+                theme.text
+            } else {
+                theme.text_muted
+            },
             TextAlign::Left,
             Some(fonts),
         );
@@ -158,7 +154,7 @@ pub fn draw_war_room_hud(
             reg.stronghold_max_hp
         )
     } else {
-        "Right-click region to order Army".to_string()
+        "Right-click region or enemy banner".to_string()
     };
     draw_ui_text_in_rect(
         &hover_text,
@@ -173,16 +169,29 @@ pub fn draw_war_room_hud(
     draw_panel(BOTTOM_BAR_RECT, &theme.panel);
     let army = &player.armies[selected_army];
 
-    // Army 1 / Army 2 tabs
+    // Left: Army 1 / Army 2 tabs
     for a_idx in 0..player.armies.len().min(2) {
         let a = &player.armies[a_idx];
         let tab_rect = Rect::new(
             BOTTOM_BAR_RECT.x + 20.0,
             BOTTOM_BAR_RECT.y + 16.0 + a_idx as f32 * 48.0,
-            230.0,
+            290.0,
             40.0,
         );
-        let label = format!("Army {} ({}/{}) R{}", a_idx + 1, a.current.total(), a.wanted.total(), a.banner_region);
+        let mut status = String::new();
+        if !a.supplied {
+            status.push_str(" CUT");
+        }
+        if matches!(a.order, ArmyOrder::Intercept { .. }) {
+            status.push_str(" INT");
+        }
+        let label = format!(
+            "Army {} ({}) R{}{}",
+            a_idx + 1,
+            a.current,
+            a.banner_region,
+            status
+        );
         let hint = format!("[{}]", a_idx + 1);
         let style = if selected_army == a_idx {
             &theme.button_primary
@@ -206,118 +215,61 @@ pub fn draw_war_room_hud(
         }
     }
 
-    // Sw / Sp / Ar current / wanted strip with +/- buttons
-    let kinds = [
-        (UnitKind::Swordsman, "Sw", "[Q]"),
-        (UnitKind::Spearman, "Sp", "[W]"),
-        (UnitKind::Archer, "Ar", "[E]"),
-    ];
-    let mut card_x = BOTTOM_BAR_RECT.x + 280.0;
-    for (kind, name, hint) in kinds {
-        let card_rect = Rect::new(card_x, BOTTOM_BAR_RECT.y + 16.0, 224.0, 90.0);
-        draw_panel(
-            card_rect,
-            &PanelStyle {
-                bg_color: Color::from_rgba(14, 16, 22, 240),
-                border_color: theme.panel.border_color,
-                border_thickness: 1.0,
-                shadow_offset: Vec2::ZERO,
-                shadow_color: BLANK,
-                decor: FrameDecor::Plain,
-            },
-        );
-
-        let header = format!("{}  {}", name, hint);
-        draw_ui_text_in_rect(
-            &header,
-            Rect::new(card_rect.x + 12.0, card_rect.y + 6.0, card_rect.w - 24.0, 24.0),
-            14.0,
-            theme.text_muted,
-            TextAlign::Center,
-            Some(fonts),
-        );
-
-        let cur = army.current.get(kind);
-        let want = army.wanted.get(kind);
-        let count_text = format!("{} / {}", cur, want);
-        draw_ui_text_in_rect(
-            &count_text,
-            Rect::new(card_rect.x + 56.0, card_rect.y + 38.0, card_rect.w - 112.0, 38.0),
-            20.0,
-            theme.text,
-            TextAlign::CenterXY,
-            Some(fonts),
-        );
-
-        let minus_rect = Rect::new(card_rect.x + 12.0, card_rect.y + 39.0, 38.0, 36.0);
-        let plus_rect = Rect::new(card_rect.x + card_rect.w - 50.0, card_rect.y + 39.0, 38.0, 36.0);
-        if draw_button(
-            minus_rect,
-            "-",
-            20.0,
-            &theme.button,
-            Some(fonts),
-            bar_input,
-            player.alive && want > 0,
+    // Center: Force Split Ratio presets (A1 / A2)
+    let split_area_x = BOTTOM_BAR_RECT.x + 340.0;
+    let split_header = if player.reserve > 0 {
+        format!(
+            "Force Split (A1 / A2)  [Q / E]   |   Reserve: {}",
+            player.reserve
         )
-        .clicked
-        {
-            commands.push(HudCommand::AdjustWanted {
-                army_idx: selected_army,
-                kind,
-                delta_squads: -1,
-            });
-        }
+    } else {
+        "Force Split (A1 / A2)  [Q / E]".to_string()
+    };
+    draw_ui_text_in_rect(
+        &split_header,
+        Rect::new(split_area_x, BOTTOM_BAR_RECT.y + 14.0, 680.0, 26.0),
+        14.0,
+        theme.text_muted,
+        TextAlign::Center,
+        Some(fonts),
+    );
+
+    let mut btn_x = split_area_x;
+    let btn_w = 126.0;
+    let btn_gap = 12.0;
+    for &pct in &SPLIT_PRESETS {
+        let btn_rect = Rect::new(btn_x, BOTTOM_BAR_RECT.y + 48.0, btn_w, 50.0);
+        let label = format!("{}/{}", pct, 100 - pct);
+        let is_active = player.split_a1_pct == pct;
+        let style = if is_active {
+            &theme.button_primary
+        } else {
+            &theme.button
+        };
         if draw_button(
-            plus_rect,
-            "+",
-            20.0,
-            &theme.button,
+            btn_rect,
+            &label,
+            16.0,
+            style,
             Some(fonts),
             bar_input,
             player.alive,
         )
         .clicked
         {
-            commands.push(HudCommand::AdjustWanted {
-                army_idx: selected_army,
-                kind,
-                delta_squads: 1,
-            });
+            commands.push(HudCommand::SetForceSplit(pct));
         }
-
-        card_x += 242.0;
+        btn_x += btn_w + btn_gap;
     }
 
-    // Action buttons: Assign Unassigned [A] and Retreat [R]
-    let reserve_total = player.reserve.total();
-    let assign_rect = Rect::new(BOTTOM_BAR_RECT.x + 1020.0, BOTTOM_BAR_RECT.y + 18.0, 396.0, 40.0);
-    let assign_label = format!("Assign Unassigned ({})", reserve_total);
-    if draw_button_with_hint(
-        assign_rect,
-        &assign_label,
-        "[A]",
-        15.0,
-        theme.text_muted,
-        &theme.button,
-        Some(fonts),
-        bar_input,
-        player.alive && reserve_total > 0,
-    )
-    .clicked
-    {
-        commands.push(HudCommand::AssignUnassigned {
-            army_idx: selected_army,
-        });
-    }
-
+    // Right: Retreat Army [R]
     let can_retreat = player.alive && army.banner_region != player.capital_region;
-    let retreat_rect = Rect::new(BOTTOM_BAR_RECT.x + 1020.0, BOTTOM_BAR_RECT.y + 66.0, 396.0, 40.0);
+    let retreat_rect = Rect::new(BOTTOM_BAR_RECT.x + 1060.0, BOTTOM_BAR_RECT.y + 48.0, 356.0, 50.0);
     if draw_button_with_hint(
         retreat_rect,
         "Retreat Army",
         "[R]",
-        15.0,
+        16.0,
         theme.text_muted,
         &theme.button_danger,
         Some(fonts),

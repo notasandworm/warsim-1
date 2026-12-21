@@ -3,8 +3,10 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::{EventQueue, Timer};
 
 use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionId, RegionKind};
-use crate::sim::army::{NationState, adjust_wanted, move_banner, recount_rosters, retreat_army};
-use crate::sim::ecs::{SQUAD_SIZE, UnitKind, UnitPools};
+use crate::sim::army::{
+    NationState, move_banner, recompute_army_supply, recount_rosters, retreat_army, set_force_split,
+};
+use crate::sim::ecs::UnitPools;
 use crate::sim::events::GameEvent;
 
 const CAPITULATION_REGION_RATIO: f32 = 0.15;
@@ -100,31 +102,6 @@ fn graph_distances_from(map: &MapGrid, start: RegionId) -> Vec<u32> {
     dist
 }
 
-fn counter_kind(enemy_counts: [u16; 3]) -> UnitKind {
-    // Pick the enemy unit type with highest count and return its hard counter.
-    let mut best_kind = UnitKind::Swordsman;
-    let mut best_val = 0u16;
-    for kind in UnitKind::ALL {
-        let val = enemy_counts[kind.index()];
-        if val > best_val {
-            best_val = val;
-            best_kind = kind;
-        }
-    }
-    if best_val == 0 {
-        return UnitKind::Swordsman;
-    }
-    match best_kind {
-        UnitKind::Spearman => UnitKind::Archer,
-        UnitKind::Swordsman => UnitKind::Spearman,
-        UnitKind::Archer => UnitKind::Swordsman,
-    }
-}
-
-fn round_to_squad(value: u16) -> u16 {
-    ((value + SQUAD_SIZE / 2) / SQUAD_SIZE) * SQUAD_SIZE
-}
-
 /// Runs staggered utility-scoring Macro AI for each enabled, alive nation.
 pub fn update_macro_ai(
     dt: f32,
@@ -149,8 +126,6 @@ pub fn update_macro_ai(
 
         let region_count = map.regions.len();
         let mut units_in_region = vec![[0u16; FACTION_COUNT]; region_count];
-        let mut enemy_kinds_in_region = vec![[0u16; 3]; region_count];
-        let mut total_enemy_kinds = [0u16; 3];
 
         for (id, unit) in pools.units.iter() {
             let Some(&pos) = pools.positions.get(id) else {
@@ -164,10 +139,6 @@ pub fn update_macro_ai(
                 units_in_region[rid as usize][ufi] =
                     units_in_region[rid as usize][ufi].saturating_add(1);
             }
-            if unit.faction != brain.faction {
-                enemy_kinds_in_region[rid as usize][unit.kind.index()] += 1;
-                total_enemy_kinds[unit.kind.index()] += 1;
-            }
         }
 
         // Detect which enemy nations are currently fighting a third nation.
@@ -180,8 +151,8 @@ pub fn update_macro_ai(
                 }
                 let other_enemy_present = (0..FACTION_COUNT)
                     .any(|o| o != fi && o != f && units_in_region[rid][o] > 0);
-                let in_third_territory = reg_owner
-                    .is_some_and(|o| o != brain.faction && o.index() != f);
+                let in_third_territory =
+                    reg_owner.is_some_and(|o| o != brain.faction && o.index() != f);
                 if other_enemy_present || in_third_territory {
                     fighting_third_party[f] = true;
                 }
@@ -298,33 +269,25 @@ pub fn update_macro_ai(
             }
         }
 
-        // Adjust wanted composition templates (~60% Army 1, ~40% Army 2 of 75% pop cap).
-        let target_total = ((nation.pop_cap as f32 * 0.75).round() as u16).max(20);
-        let a1_budget = round_to_squad(((target_total as f32 * 0.60) as u16).max(12));
-        let a2_budget = round_to_squad(((target_total as f32 * 0.40) as u16).max(8));
-        let budgets = [a1_budget, a2_budget];
+        recompute_army_supply(map, std::slice::from_mut(nation));
 
-        for (a_idx, &budget) in budgets.iter().enumerate() {
-            if a_idx >= nation.armies.len() {
-                break;
-            }
-            let target_reg = nation.armies[a_idx].banner_region as usize;
-            let mut threat = enemy_kinds_in_region[target_reg];
-            if threat[0] + threat[1] + threat[2] == 0 {
-                threat = total_enemy_kinds;
-            }
-            let favored = counter_kind(threat);
-
-            for kind in UnitKind::ALL {
-                let share = if kind == favored { 0.50 } else { 0.25 };
-                let desired = round_to_squad((budget as f32 * share) as u16);
-                let cur_want = nation.armies[a_idx].wanted.get(kind);
-                let delta_squads = (desired as i32 - cur_want as i32) / SQUAD_SIZE as i32;
-                if delta_squads != 0 {
-                    adjust_wanted(nation, a_idx, kind, delta_squads, pools);
-                }
-            }
-        }
+        // Adjust Force Split ratio based on threat concentration.
+        let cap_enemy: u16 = (0..FACTION_COUNT)
+            .filter(|&f| f != fi)
+            .map(|f| units_in_region[my_cap as usize][f])
+            .sum();
+        let target_enemy: u16 = (0..FACTION_COUNT)
+            .filter(|&f| f != fi)
+            .map(|f| units_in_region[army1_target as usize][f])
+            .sum();
+        let desired_split = if army1_target == army2_target {
+            100
+        } else if cap_enemy > 0 || target_enemy >= 12 {
+            75
+        } else {
+            50
+        };
+        set_force_split(nation, desired_split, pools);
     }
 }
 
@@ -406,6 +369,7 @@ pub fn check_eliminations(
 
     if any_eliminated {
         map.recompute_supply();
+        recompute_army_supply(map, nations);
         events.send(GameEvent::SupplyUpdated);
     }
 
@@ -447,8 +411,8 @@ mod tests {
             .id;
         map.region_mut(extra).owner = Some(FactionId(1));
 
-        pools.spawn_unit(FactionId(1), UnitKind::Swordsman, vec2(40.0, 40.0), ArmyLink::Army(0));
-        pools.spawn_unit(FactionId(1), UnitKind::Archer, vec2(46.0, 40.0), ArmyLink::Reserve);
+        pools.spawn_unit(FactionId(1), vec2(40.0, 40.0), ArmyLink::Army(0));
+        pools.spawn_unit(FactionId(1), vec2(46.0, 40.0), ArmyLink::Reserve);
 
         // Capture Faction 1's Capital.
         map.region_mut(f1_cap).owner = Some(FactionId(0));

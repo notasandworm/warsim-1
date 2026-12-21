@@ -1,6 +1,6 @@
 # Controls & Input Bindings
 
-**Design Philosophy:** Zero individual unit micromanagement. You never box-select soldiers or right-click targets for individual squads. All interaction happens at the **Army** and **Region** level.
+**Design Philosophy:** Zero individual unit micromanagement. You never box-select soldiers or right-click targets for individual squads. All interaction happens at the **Army**, **Banner**, and **Region** level.
 
 > Related docs: [PLAN.md](PLAN.md) (technical architecture & v0.1 implementation plan), [core-rules.md](core-rules.md) (gameplay rules & mechanics).
 
@@ -10,16 +10,17 @@
 
 | Input | Action | Behavior |
 | :--- | :--- | :--- |
-| **`1`, `2`** *(`3` on larger maps)* | Select Army | Selects which Army receives Banner move orders, `wanted` template edits, Retreat, and Reserve assignments. |
-| **`Right-Click` on Region** | Move Selected Banner | **Owned Region:** Defend Stronghold / Mine.<br>**Enemy / Neutral Region:** March and Attack. |
-| **`Q`, `W`, `E`** | Increase `Wanted` (+1 Squad) | Increments `wanted` by 1 squad for **Swordsmen (`Q`)**, **Spearmen (`W`)**, or **Archers (`E`)** on the selected Army. Capital auto-reinforces when Gold and Population Cap allow. |
-| **`Shift + Q / W / E`** | Decrease `Wanted` (-1 Squad) | Decrements `wanted` by 1 squad on the selected Army. Excess units auto-transfer to another Army with an open deficit, or return to Reserve at the Capital. |
-| **`A`** *(or HUD button)* | Assign All Unassigned | Immediately assigns all Reserve units at the Capital to the selected Army (raising `wanted` to match if needed). |
-| **`R`** | Retreat Army | Moves the selected Army's Banner one hop toward your Capital along the Region Graph and sets its units to `Retreating`. |
-| **`Left-Click` HUD** | Roster & Army UI | Select Army tabs, click `+` / `-` buttons on the `Sw / Sp / Ar` `current / wanted` strip, or click `Assign Unassigned`. |
-| **Mouse Wheel / Middle-Drag / `WASD` or Arrows** | Camera Pan & Zoom *(optional at 1x, required at 2x+)* | Controls `PanZoomCamera` zoom and panning across the war-room map. |
+| **`1`, `2`** *(or `Left-Click` own Banner pin)* | Select Army | Selects which Army receives Banner move/intercept orders and Retreat, and highlights its Soldiers with a bright white-gold halo. |
+| **`Right-Click` on Region** | Move Selected Banner | **Owned Region:** Defend Stronghold / Mine.<br>**Enemy / Neutral Region:** March and Attack. Cancels any active Intercept order. |
+| **`Right-Click` on Enemy Banner** | Intercept Enemy Army | Dynamically follows that enemy Banner's region across the map until canceled, retreated, or the enemy Army is wiped out. |
+| **`Q`, `E`** *(or HUD Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
+| **`R`** | Retreat Army | Moves the selected Army's Banner one hop toward your Capital along the Region Graph, cancels Intercept, and sets its units to `Retreating`. |
+| **`Left-Click` HUD** | Army Tabs & Force Split | Select Army tabs, click any of the 5 Force Split presets (`100/0`..`0/100`), or click `Retreat Army`. |
+| **Mouse Wheel / Middle-Drag / Arrow Keys** | Camera Pan & Zoom | Controls `PanZoomCamera` zoom and panning across the war-room map. |
+| **`F5`** | Regenerate Map | Starts a new match with the next deterministic map seed. |
+| **`Esc`** | Quit | Closes the game. |
 
-*Note: Physical Miners are cut for v0.1, so there is no `M` hotkey.*
+*Note: Physical Miners and per-unit-type controls are cut, so there are no `M`, `W`, `A`, or `Shift` roster hotkeys.*
 
 ---
 
@@ -32,18 +33,17 @@ Bind discrete keys and mouse buttons through `coffeebean::toolkit::InputMapper<G
 pub enum GameAction {
     SelectArmy1,
     SelectArmy2,
-    // SelectArmy3, // unlocked on larger maps
+    SelectOnMap,
     OrderBanner,
-    SwordsmanDelta,
-    SpearmanDelta,
-    ArcherDelta,
-    ShiftModifier,
-    AssignUnassigned,
+    ShiftSplitA1,
+    ShiftSplitA2,
     RetreatArmy,
     CamLeft,
     CamRight,
     CamUp,
     CamDown,
+    RegenerateMap,
+    Quit,
 }
 ```
 
@@ -52,17 +52,15 @@ pub enum GameAction {
 | `GameAction` | Default `Bind` | Notes |
 | :--- | :--- | :--- |
 | `SelectArmy1` / `SelectArmy2` | `Bind::Key(KeyCode::Key1)` / `Bind::Key(KeyCode::Key2)` | Switches active Army index. |
-| `OrderBanner` | `Bind::Mouse(MouseButton::Right)` | Converted via `PanZoomCamera::screen_to_world` to resolve target `region_id`. |
-| `SwordsmanDelta` | `Bind::Key(KeyCode::Q)` | `+1` squad normally, `-1` squad while `ShiftModifier` is down. |
-| `SpearmanDelta` | `Bind::Key(KeyCode::W)` | `+1` squad normally, `-1` squad while `ShiftModifier` is down. |
-| `ArcherDelta` | `Bind::Key(KeyCode::E)` | `+1` squad normally, `-1` squad while `ShiftModifier` is down. |
-| `ShiftModifier` | `Bind::Key(KeyCode::LeftShift)`, `Bind::Key(KeyCode::RightShift)` | Checked with `is_down()`. |
-| `AssignUnassigned` | `Bind::Key(KeyCode::A)` | Also triggered by the HUD button. |
-| `RetreatArmy` | `Bind::Key(KeyCode::R)` | One hop toward Capital. |
-| `CamLeft / Right / Up / Down` | Arrow keys *(and `WASD` only if unbound or shifted later)* | Avoid conflicting with `A` (`AssignUnassigned`) and `W` (`SpearmanDelta`) while using default 1x layout. |
-
-*Important conflict note:* Because `W` is `SpearmanDelta` and `A` is `AssignUnassigned`, bind camera pan to **Arrow keys** and **Middle-Mouse drag** at default settings so hotkeys never fight camera controls.
+| `SelectOnMap` | `Bind::Mouse(MouseButton::Left)` | Selects a friendly Army when clicking its Banner pin on the map. |
+| `OrderBanner` | `Bind::Mouse(MouseButton::Right)` | Hits an enemy Banner for `Intercept`, otherwise resolves `region_id` for a `Region` order. |
+| `ShiftSplitA1` | `Bind::Key(KeyCode::Q)` | Steps Force Split toward Army 1. |
+| `ShiftSplitA2` | `Bind::Key(KeyCode::E)` | Steps Force Split toward Army 2. |
+| `RetreatArmy` | `Bind::Key(KeyCode::R)` | One hop toward Capital; cancels Intercept. |
+| `CamLeft / Right / Up / Down` | Arrow keys | Keeps camera pan separate from Army hotkeys. |
+| `RegenerateMap` | `Bind::Key(KeyCode::F5)` | Generates a fresh map seed. |
+| `Quit` | `Bind::Key(KeyCode::Escape)` | Exits the game. |
 
 ### UI Input Masking
 
-Use `UiInput::from_vscreen(&vscreen)` for all `coffeebean::toolkit::ui` widgets (Army tabs, `+` / `-` buttons, `Assign Unassigned`). Track whether the pointer hovers any HUD panel each frame, and ignore map `OrderBanner` right-clicks when the cursor is over the HUD so clicks never bleed through onto regions behind panels.
+Use `UiInput::from_vscreen(&vscreen)` for all `coffeebean::toolkit::ui` widgets (Army tabs, Force Split preset buttons, `Retreat Army`). Track whether the pointer hovers any HUD panel each frame, and ignore map `SelectOnMap` and `OrderBanner` clicks when the cursor is over the HUD so clicks never bleed through onto regions or Banners behind panels.

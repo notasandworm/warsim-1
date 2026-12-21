@@ -4,42 +4,28 @@ use coffeebean::toolkit::prelude::{EntityId, Vec2};
 
 use crate::map::flow_field::FlowField;
 use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionId, RegionKind};
-use crate::sim::ecs::{ArmyLink, CombatState, UnitKind, UnitPools};
+use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
 pub const STARTING_GOLD: f32 = 120.0;
 pub const STARTING_ARMIES: usize = 2;
+pub const SPLIT_PRESETS: [u8; 5] = [100, 75, 50, 25, 0];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UnitCounts(pub [u16; 3]);
-
-impl UnitCounts {
-    #[inline]
-    pub fn get(&self, kind: UnitKind) -> u16 {
-        self.0[kind.index()]
-    }
-
-    #[inline]
-    pub fn get_mut(&mut self, kind: UnitKind) -> &mut u16 {
-        &mut self.0[kind.index()]
-    }
-
-    #[inline]
-    pub fn set(&mut self, kind: UnitKind, value: u16) {
-        self.0[kind.index()] = value;
-    }
-
-    #[inline]
-    pub fn total(&self) -> u16 {
-        self.0[0] + self.0[1] + self.0[2]
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArmyOrder {
+    Region(RegionId),
+    Intercept {
+        target_faction: FactionId,
+        target_army: usize,
+    },
 }
 
 pub struct Army {
     pub id: usize,
+    pub order: ArmyOrder,
     pub banner_region: RegionId,
     pub banner_world: Vec2,
-    pub wanted: UnitCounts,
-    pub current: UnitCounts,
+    pub current: u16,
+    pub supplied: bool,
     pub flow_dirty: bool,
     pub flow_field: FlowField,
 }
@@ -53,7 +39,8 @@ pub struct NationState {
     pub pop_cap: usize,
     pub pop_used: usize,
     pub armies: Vec<Army>,
-    pub reserve: UnitCounts,
+    pub split_a1_pct: u8,
+    pub reserve: u16,
     pub train_cooldown: f32,
 }
 
@@ -73,10 +60,11 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
         let armies = (0..STARTING_ARMIES)
             .map(|id| Army {
                 id,
+                order: ArmyOrder::Region(cap_region),
                 banner_region: cap_region,
                 banner_world: cap_world,
-                wanted: UnitCounts::default(),
-                current: UnitCounts::default(),
+                current: 0,
+                supplied: true,
                 flow_dirty: true,
                 flow_field: FlowField::empty(map.width, map.height, cap_region),
             })
@@ -91,7 +79,8 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             pop_cap: 80,
             pop_used: 0,
             armies,
-            reserve: UnitCounts::default(),
+            split_a1_pct: 50,
+            reserve: 0,
             train_cooldown: 0.0,
         });
     }
@@ -102,9 +91,9 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
 pub fn recount_rosters(nations: &mut [NationState], pools: &UnitPools) {
     for nation in nations.iter_mut() {
         nation.pop_used = 0;
-        nation.reserve = UnitCounts::default();
+        nation.reserve = 0;
         for army in &mut nation.armies {
-            army.current = UnitCounts::default();
+            army.current = 0;
         }
     }
 
@@ -117,125 +106,201 @@ pub fn recount_rosters(nations: &mut [NationState], pools: &UnitPools) {
         nation.pop_used += 1;
         match pools.army_links.get(id).copied().unwrap_or(ArmyLink::Reserve) {
             ArmyLink::Reserve => {
-                *nation.reserve.get_mut(unit.kind) += 1;
+                nation.reserve = nation.reserve.saturating_add(1);
             }
             ArmyLink::Army(a_idx) => {
                 if let Some(army) = nation.armies.get_mut(a_idx) {
-                    *army.current.get_mut(unit.kind) += 1;
+                    army.current = army.current.saturating_add(1);
                 } else {
-                    *nation.reserve.get_mut(unit.kind) += 1;
+                    nation.reserve = nation.reserve.saturating_add(1);
                 }
             }
         }
     }
 }
 
-/// Adjusts an Army's `wanted` count for `kind` by `delta_squads` squads.
-/// When lowered below `current`, excess units auto-transfer to another Army with an open
-/// deficit for the same unit type, or fall back to Capital `Reserve`.
-pub fn adjust_wanted(
-    nation: &mut NationState,
-    army_idx: usize,
-    kind: UnitKind,
-    delta_squads: i32,
-    pools: &mut UnitPools,
-) {
-    if army_idx >= nation.armies.len() || delta_squads == 0 {
+/// Returns true if an Army at `banner_region` is supplied: either in an owned supplied
+/// region, or in a neutral/enemy region adjacent to at least one owned supplied region.
+pub fn is_army_supplied(map: &MapGrid, faction: FactionId, banner_region: RegionId) -> bool {
+    let reg = map.region(banner_region);
+    if reg.owner == Some(faction) {
+        return reg.supplied;
+    }
+    reg.neighbors.iter().any(|&n| {
+        let nr = map.region(n);
+        nr.owner == Some(faction) && nr.supplied
+    })
+}
+
+/// Refreshes `army.supplied` for every Army belonging to an alive nation.
+pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState]) {
+    for nation in nations.iter_mut() {
+        if !nation.alive {
+            continue;
+        }
+        let faction = nation.faction;
+        for army in &mut nation.armies {
+            army.supplied = is_army_supplied(map, faction, army.banner_region);
+        }
+    }
+}
+
+/// Resolves all `ArmyOrder::Intercept` orders against the target enemy Banner's current region.
+/// Falls back to holding the current region if the target nation is eliminated or the target Army
+/// has no live units left.
+pub fn resolve_intercept_orders(map: &MapGrid, nations: &mut [NationState]) {
+    let snapshots: Vec<(bool, [(RegionId, u16); STARTING_ARMIES])> = nations
+        .iter()
+        .map(|n| {
+            let mut arr = [(0, 0); STARTING_ARMIES];
+            for (i, a) in n.armies.iter().enumerate().take(STARTING_ARMIES) {
+                arr[i] = (a.banner_region, a.current);
+            }
+            (n.alive, arr)
+        })
+        .collect();
+
+    for nation in nations.iter_mut() {
+        if !nation.alive {
+            continue;
+        }
+        let my_faction = nation.faction;
+        for army in &mut nation.armies {
+            let ArmyOrder::Intercept {
+                target_faction,
+                target_army,
+            } = army.order
+            else {
+                continue;
+            };
+            let tfi = target_faction.index();
+            let valid = target_faction != my_faction
+                && tfi < snapshots.len()
+                && snapshots[tfi].0
+                && target_army < STARTING_ARMIES
+                && snapshots[tfi].1[target_army].1 > 0;
+
+            if !valid {
+                army.order = ArmyOrder::Region(army.banner_region);
+                continue;
+            }
+
+            let target_region = snapshots[tfi].1[target_army].0;
+            if army.banner_region != target_region {
+                army.banner_region = target_region;
+                army.banner_world = map.region(target_region).center_world;
+                army.flow_dirty = true;
+            }
+        }
+    }
+}
+
+/// Immediately reassigns excess live Soldiers between Army 1 and Army 2 to match `split_a1_pct`.
+/// Never transfers Soldiers into a cut-off (`!supplied`) Army.
+pub fn rebalance_armies(nation: &mut NationState, pools: &mut UnitPools) {
+    if nation.armies.len() < 2 {
         return;
     }
 
     recount_rosters(std::slice::from_mut(nation), pools);
 
-    let delta_units = delta_squads * kind.squad_size() as i32;
-    let current_wanted = nation.armies[army_idx].wanted.get(kind) as i32;
-    let new_wanted = (current_wanted + delta_units).max(0) as u16;
-    nation.armies[army_idx].wanted.set(kind, new_wanted);
-
-    let current_count = nation.armies[army_idx].current.get(kind);
-    if current_count <= new_wanted {
+    let a0 = nation.armies[0].current;
+    let a1 = nation.armies[1].current;
+    let total = a0.saturating_add(a1);
+    if total == 0 {
         return;
     }
 
-    let excess = (current_count - new_wanted) as usize;
+    let target_a0 = ((total as f32) * (nation.split_a1_pct as f32 / 100.0)).round() as u16;
+    let (src_idx, dst_idx, move_count) = if a0 > target_a0 {
+        (0, 1, (a0 - target_a0) as usize)
+    } else if a0 < target_a0 {
+        (1, 0, (target_a0 - a0) as usize)
+    } else {
+        return;
+    };
+
+    if !nation.armies[dst_idx].supplied {
+        return;
+    }
+
     let candidates: Vec<EntityId> = pools
         .units
         .iter()
         .filter_map(|(id, unit)| {
             if unit.faction == nation.faction
-                && unit.kind == kind
-                && pools.army_links.get(id) == Some(&ArmyLink::Army(army_idx))
+                && pools.army_links.get(id) == Some(&ArmyLink::Army(src_idx))
             {
                 Some(id)
             } else {
                 None
             }
         })
-        .take(excess)
+        .take(move_count)
         .collect();
 
     for id in candidates {
-        // Prefer another Army with an open deficit for this unit type.
-        let deficit_army = nation.armies.iter().position(|a| {
-            a.id != army_idx && a.current.get(kind) < a.wanted.get(kind)
-        });
-
-        match deficit_army {
-            Some(target_idx) => {
-                pools.army_links.insert(id, ArmyLink::Army(target_idx));
-                pools.combat_states.insert(id, CombatState::Marching);
-                *nation.armies[army_idx].current.get_mut(kind) -= 1;
-                *nation.armies[target_idx].current.get_mut(kind) += 1;
-            }
-            None => {
-                pools.army_links.insert(id, ArmyLink::Reserve);
-                pools.combat_states.insert(id, CombatState::Marching);
-                *nation.armies[army_idx].current.get_mut(kind) -= 1;
-                *nation.reserve.get_mut(kind) += 1;
-            }
-        }
-    }
-}
-
-/// Immediately assigns all unassigned `Reserve` units of `nation` into `army_idx`,
-/// raising `wanted` counts to match if needed.
-pub fn assign_all_unassigned(nation: &mut NationState, army_idx: usize, pools: &mut UnitPools) {
-    if army_idx >= nation.armies.len() {
-        return;
-    }
-
-    let reserve_ids: Vec<(EntityId, UnitKind)> = pools
-        .units
-        .iter()
-        .filter_map(|(id, unit)| {
-            if unit.faction == nation.faction
-                && pools.army_links.get(id) == Some(&ArmyLink::Reserve)
-            {
-                Some((id, unit.kind))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    for (id, _kind) in reserve_ids {
-        pools.army_links.insert(id, ArmyLink::Army(army_idx));
+        pools.army_links.insert(id, ArmyLink::Army(dst_idx));
         pools.combat_states.insert(id, CombatState::Marching);
+        nation.armies[src_idx].current = nation.armies[src_idx].current.saturating_sub(1);
+        nation.armies[dst_idx].current = nation.armies[dst_idx].current.saturating_add(1);
     }
+}
 
-    recount_rosters(std::slice::from_mut(nation), pools);
+/// Sets the Force Split percentage for Army 1 (0..=100) and immediately rebalances live units.
+pub fn set_force_split(nation: &mut NationState, a1_pct: u8, pools: &mut UnitPools) {
+    nation.split_a1_pct = a1_pct.min(100);
+    rebalance_armies(nation, pools);
+}
 
-    for kind in UnitKind::ALL {
-        let cur = nation.armies[army_idx].current.get(kind);
-        let want = nation.armies[army_idx].wanted.get(kind);
-        if cur > want {
-            nation.armies[army_idx].wanted.set(kind, cur);
+/// Steps the Force Split ratio across `SPLIT_PRESETS` (`100, 75, 50, 25, 0`).
+/// When `toward_a1` is true, Army 1's share increases; otherwise Army 2's share increases.
+pub fn shift_force_split(nation: &mut NationState, toward_a1: bool, pools: &mut UnitPools) {
+    let cur_idx = SPLIT_PRESETS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, p)| (**p as i16 - nation.split_a1_pct as i16).abs())
+        .map(|(i, _)| i)
+        .unwrap_or(2);
+    let next_idx = if toward_a1 {
+        cur_idx.saturating_sub(1)
+    } else {
+        (cur_idx + 1).min(SPLIT_PRESETS.len() - 1)
+    };
+    set_force_split(nation, SPLIT_PRESETS[next_idx], pools);
+}
+
+/// Moves an Army's Banner to `target_region`, sets a `Region` order, and marks its flow field dirty.
+pub fn move_banner(
+    nation: &mut NationState,
+    army_idx: usize,
+    target_region: RegionId,
+    map: &MapGrid,
+) {
+    if let Some(army) = nation.armies.get_mut(army_idx) {
+        army.order = ArmyOrder::Region(target_region);
+        if army.banner_region != target_region {
+            army.banner_region = target_region;
+            army.banner_world = map.region(target_region).center_world;
+            army.flow_dirty = true;
         }
     }
 }
 
-/// Moves an Army's Banner to `target_region` and marks its flow field dirty.
-pub fn move_banner(nation: &mut NationState, army_idx: usize, target_region: RegionId, map: &MapGrid) {
+/// Orders an Army to dynamically intercept an enemy Army Banner.
+pub fn order_intercept(
+    nation: &mut NationState,
+    army_idx: usize,
+    target_faction: FactionId,
+    target_army: usize,
+    target_region: RegionId,
+    map: &MapGrid,
+) {
     if let Some(army) = nation.armies.get_mut(army_idx) {
+        army.order = ArmyOrder::Intercept {
+            target_faction,
+            target_army,
+        };
         if army.banner_region != target_region {
             army.banner_region = target_region;
             army.banner_world = map.region(target_region).center_world;
@@ -263,7 +328,7 @@ fn graph_distances_from(map: &MapGrid, start: RegionId) -> Vec<u32> {
 }
 
 /// Retreats an Army one hop along the Region Graph toward the nation's Capital.
-/// Prefers owned regions with no enemy units, then owned regions, then any closer neighbor.
+/// Cancels any active Intercept order and sets its units to `Retreating`.
 pub fn retreat_army(
     nation: &mut NationState,
     army_idx: usize,
@@ -304,7 +369,8 @@ pub fn retreat_army(
     move_banner(nation, army_idx, best_hop, map);
 
     for (id, unit) in pools.units.iter() {
-        if unit.faction == nation.faction && pools.army_links.get(id) == Some(&ArmyLink::Army(army_idx))
+        if unit.faction == nation.faction
+            && pools.army_links.get(id) == Some(&ArmyLink::Army(army_idx))
         {
             pools.combat_states.insert(id, CombatState::Retreating);
         }
@@ -320,38 +386,69 @@ mod tests {
     use coffeebean::toolkit::prelude::vec2;
 
     #[test]
-    fn test_excess_unit_auto_transfer_and_reserve_fallback() {
+    fn test_force_split_rebalances_live_units_and_respects_supply_cutoff() {
         let map = generate_map(42);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
 
-        // Army 0 wants 8 Swordsmen and has 8; Army 1 wants 4 Swordsmen and has 0.
-        nations[0].armies[0].wanted.set(UnitKind::Swordsman, 8);
-        nations[0].armies[1].wanted.set(UnitKind::Swordsman, 4);
         for _ in 0..8 {
-            pools.spawn_unit(FactionId(0), UnitKind::Swordsman, vec2(50.0, 50.0), ArmyLink::Army(0));
+            pools.spawn_unit(FactionId(0), vec2(50.0, 50.0), ArmyLink::Army(0));
         }
-
-        // Lower Army 0 by 1 squad (4 units) -> should transfer all 4 to Army 1.
-        adjust_wanted(&mut nations[0], 0, UnitKind::Swordsman, -1, &mut pools);
         recount_rosters(&mut nations, &pools);
-        assert_eq!(nations[0].armies[0].current.get(UnitKind::Swordsman), 4);
-        assert_eq!(nations[0].armies[1].current.get(UnitKind::Swordsman), 4);
-        assert_eq!(nations[0].reserve.get(UnitKind::Swordsman), 0);
+        assert_eq!(nations[0].armies[0].current, 8);
+        assert_eq!(nations[0].armies[1].current, 0);
 
-        // Lower Army 0 by another squad (4 units) -> Army 1 is full, so they go to Reserve.
-        adjust_wanted(&mut nations[0], 0, UnitKind::Swordsman, -1, &mut pools);
+        // Shift from default 50 -> 75 -> 100 and check rebalance.
+        set_force_split(&mut nations[0], 50, &mut pools);
         recount_rosters(&mut nations, &pools);
-        assert_eq!(nations[0].armies[0].current.get(UnitKind::Swordsman), 0);
-        assert_eq!(nations[0].armies[1].current.get(UnitKind::Swordsman), 4);
-        assert_eq!(nations[0].reserve.get(UnitKind::Swordsman), 4);
+        assert_eq!(nations[0].armies[0].current, 4);
+        assert_eq!(nations[0].armies[1].current, 4);
 
-        // Assign all unassigned pulls Reserve into Army 0 and raises its wanted count.
-        assign_all_unassigned(&mut nations[0], 0, &mut pools);
+        shift_force_split(&mut nations[0], true, &mut pools);
+        assert_eq!(nations[0].split_a1_pct, 75);
         recount_rosters(&mut nations, &pools);
-        assert_eq!(nations[0].reserve.get(UnitKind::Swordsman), 0);
-        assert_eq!(nations[0].armies[0].current.get(UnitKind::Swordsman), 4);
-        assert_eq!(nations[0].armies[0].wanted.get(UnitKind::Swordsman), 4);
+        assert_eq!(nations[0].armies[0].current, 6);
+        assert_eq!(nations[0].armies[1].current, 2);
+
+        // Cut off Army 1: shifting toward Army 2 must NOT transfer units into it.
+        nations[0].armies[1].supplied = false;
+        set_force_split(&mut nations[0], 0, &mut pools);
+        recount_rosters(&mut nations, &pools);
+        assert_eq!(nations[0].armies[0].current, 6);
+        assert_eq!(nations[0].armies[1].current, 2);
+    }
+
+    #[test]
+    fn test_intercept_follows_enemy_banner_and_falls_back_when_wiped() {
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        let enemy_start = nations[1].capital_region;
+        let enemy_next = map.region(enemy_start).neighbors[0];
+        let enemy_unit = pools.spawn_unit(
+            FactionId(1),
+            map.region(enemy_start).center_world,
+            ArmyLink::Army(0),
+        );
+        recount_rosters(&mut nations, &pools);
+
+        order_intercept(&mut nations[0], 0, FactionId(1), 0, enemy_start, &map);
+        assert_eq!(nations[0].armies[0].banner_region, enemy_start);
+
+        // Enemy Banner moves -> Intercept follows and marks flow_dirty.
+        nations[0].armies[0].flow_dirty = false;
+        move_banner(&mut nations[1], 0, enemy_next, &map);
+        resolve_intercept_orders(&map, &mut nations);
+        assert_eq!(nations[0].armies[0].banner_region, enemy_next);
+        assert!(nations[0].armies[0].flow_dirty);
+
+        // Enemy Army wiped -> Intercept falls back to holding current region.
+        pools.queue_despawn(enemy_unit);
+        pools.flush_despawns();
+        recount_rosters(&mut nations, &pools);
+        resolve_intercept_orders(&map, &mut nations);
+        assert_eq!(nations[0].armies[0].order, ArmyOrder::Region(enemy_next));
     }
 
     #[test]
@@ -369,10 +466,9 @@ mod tests {
             .expect("map has a region at least 2 hops from capital")
             .id;
 
-        move_banner(&mut nations[0], 0, far_region, &map);
+        order_intercept(&mut nations[0], 0, FactionId(1), 0, far_region, &map);
         let unit_id = pools.spawn_unit(
             FactionId(0),
-            UnitKind::Spearman,
             map.region(far_region).center_world,
             ArmyLink::Army(0),
         );
@@ -380,7 +476,11 @@ mod tests {
         let hop = retreat_army(&mut nations[0], 0, &map, &mut pools).expect("should retreat one hop");
         assert_eq!(dists[hop as usize], dists[far_region as usize] - 1);
         assert_eq!(nations[0].armies[0].banner_region, hop);
-        assert_eq!(pools.combat_states.get(unit_id), Some(&CombatState::Retreating));
+        assert_eq!(nations[0].armies[0].order, ArmyOrder::Region(hop));
+        assert_eq!(
+            pools.combat_states.get(unit_id),
+            Some(&CombatState::Retreating)
+        );
 
         // Already at Capital returns None.
         move_banner(&mut nations[0], 0, cap, &map);

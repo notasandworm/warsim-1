@@ -6,14 +6,14 @@ use crate::map::grid::{FactionId, MapGrid, RegionId};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, MatchOutcome, check_eliminations, update_macro_ai};
 use crate::sim::army::{
-    NationState, adjust_wanted, assign_all_unassigned, init_nations, move_banner, recount_rosters,
-    retreat_army,
+    NationState, init_nations, move_banner, order_intercept, recount_rosters, retreat_army,
+    set_force_split, shift_force_split,
 };
 use crate::sim::combat::{CombatWorld, step_combat};
 use crate::sim::economy::update_economy;
-use crate::sim::ecs::{UnitKind, UnitPools};
+use crate::sim::ecs::UnitPools;
 use crate::sim::events::GameEvent;
-use crate::ui::banners::{draw_banners, draw_stronghold_bars, draw_units};
+use crate::ui::banners::{draw_banners, draw_stronghold_bars, draw_units, hit_test_banner};
 use crate::ui::hud::{HudCommand, draw_war_room_hud};
 
 const CAMERA_PAN_SPEED: f32 = 540.0;
@@ -31,6 +31,7 @@ pub struct PlayScene {
     outcome: MatchOutcome,
     selected_army: usize,
     hovered_region: Option<RegionId>,
+    hovered_banner: Option<(FactionId, usize)>,
     middle_drag_last: Option<Vec2>,
     pointer_over_hud: bool,
 }
@@ -40,18 +41,7 @@ impl PlayScene {
         let map = generate_map(seed);
         let renderer = MapRenderer::new(&map);
         let pools = UnitPools::new();
-        let mut nations = init_nations(&map);
-
-        // Give the player a starting template on Army 1 so squads train immediately.
-        nations[PLAYER_FACTION].armies[0]
-            .wanted
-            .set(UnitKind::Swordsman, 8);
-        nations[PLAYER_FACTION].armies[0]
-            .wanted
-            .set(UnitKind::Spearman, 8);
-        nations[PLAYER_FACTION].armies[0]
-            .wanted
-            .set(UnitKind::Archer, 4);
+        let nations = init_nations(&map);
 
         Self {
             seed,
@@ -65,6 +55,7 @@ impl PlayScene {
             outcome: MatchOutcome::Ongoing,
             selected_army: 0,
             hovered_region: None,
+            hovered_banner: None,
             middle_drag_last: None,
             pointer_over_hud: false,
         }
@@ -84,23 +75,10 @@ impl PlayScene {
                         self.selected_army = idx;
                     }
                 }
-                HudCommand::AdjustWanted {
-                    army_idx,
-                    kind,
-                    delta_squads,
-                } => {
-                    adjust_wanted(
+                HudCommand::SetForceSplit(a1_pct) => {
+                    set_force_split(
                         &mut self.nations[PLAYER_FACTION],
-                        army_idx,
-                        kind,
-                        delta_squads,
-                        &mut self.pools,
-                    );
-                }
-                HudCommand::AssignUnassigned { army_idx } => {
-                    assign_all_unassigned(
-                        &mut self.nations[PLAYER_FACTION],
-                        army_idx,
+                        a1_pct,
                         &mut self.pools,
                     );
                 }
@@ -140,42 +118,11 @@ impl Scene<GameCtx> for PlayScene {
                 self.selected_army = 1;
             }
 
-            let shift = ctx.input.is_down(GameAction::ShiftModifier);
-            let delta = if shift { -1 } else { 1 };
-            if ctx.input.consume_pressed(GameAction::SwordsmanDelta) {
-                adjust_wanted(
-                    &mut self.nations[PLAYER_FACTION],
-                    self.selected_army,
-                    UnitKind::Swordsman,
-                    delta,
-                    &mut self.pools,
-                );
+            if ctx.input.consume_pressed(GameAction::ShiftSplitA1) {
+                shift_force_split(&mut self.nations[PLAYER_FACTION], true, &mut self.pools);
             }
-            if ctx.input.consume_pressed(GameAction::SpearmanDelta) {
-                adjust_wanted(
-                    &mut self.nations[PLAYER_FACTION],
-                    self.selected_army,
-                    UnitKind::Spearman,
-                    delta,
-                    &mut self.pools,
-                );
-            }
-            if ctx.input.consume_pressed(GameAction::ArcherDelta) {
-                adjust_wanted(
-                    &mut self.nations[PLAYER_FACTION],
-                    self.selected_army,
-                    UnitKind::Archer,
-                    delta,
-                    &mut self.pools,
-                );
-            }
-
-            if ctx.input.consume_pressed(GameAction::AssignUnassigned) {
-                assign_all_unassigned(
-                    &mut self.nations[PLAYER_FACTION],
-                    self.selected_army,
-                    &mut self.pools,
-                );
+            if ctx.input.consume_pressed(GameAction::ShiftSplitA2) {
+                shift_force_split(&mut self.nations[PLAYER_FACTION], false, &mut self.pools);
             }
 
             if ctx.input.consume_pressed(GameAction::RetreatArmy) {
@@ -187,8 +134,38 @@ impl Scene<GameCtx> for PlayScene {
                 );
             }
 
+            if ctx.input.consume_pressed(GameAction::SelectOnMap) && !self.pointer_over_hud {
+                if let Some((faction, army_idx)) = self.hovered_banner {
+                    if faction.index() == PLAYER_FACTION
+                        && army_idx < self.nations[PLAYER_FACTION].armies.len()
+                    {
+                        self.selected_army = army_idx;
+                    }
+                }
+            }
+
             if ctx.input.consume_pressed(GameAction::OrderBanner) && !self.pointer_over_hud {
-                if let Some(target_region) = self.hovered_region {
+                if let Some((target_faction, target_army)) = self.hovered_banner {
+                    if target_faction.index() != PLAYER_FACTION {
+                        let target_region =
+                            self.nations[target_faction.index()].armies[target_army].banner_region;
+                        order_intercept(
+                            &mut self.nations[PLAYER_FACTION],
+                            self.selected_army,
+                            target_faction,
+                            target_army,
+                            target_region,
+                            &self.map,
+                        );
+                    } else if let Some(target_region) = self.hovered_region {
+                        move_banner(
+                            &mut self.nations[PLAYER_FACTION],
+                            self.selected_army,
+                            target_region,
+                            &self.map,
+                        );
+                    }
+                } else if let Some(target_region) = self.hovered_region {
                     move_banner(
                         &mut self.nations[PLAYER_FACTION],
                         self.selected_army,
@@ -317,11 +294,13 @@ impl Scene<GameCtx> for PlayScene {
         }
 
         let world_mouse = ctx.camera.screen_to_world(mouse_vscreen, canvas_size);
-        self.hovered_region = if vscreen.is_mouse_inside() && !self.pointer_over_hud {
-            self.map.region_at_world(world_mouse)
+        if vscreen.is_mouse_inside() && !self.pointer_over_hud {
+            self.hovered_region = self.map.region_at_world(world_mouse);
+            self.hovered_banner = hit_test_banner(&self.nations, PLAYER_FACTION, world_mouse);
         } else {
-            None
-        };
+            self.hovered_region = None;
+            self.hovered_banner = None;
+        }
 
         // Draw world using PanZoomCamera while preserving VirtualScreen's render target.
         let mut world_cam = ctx.camera.to_camera2d(canvas_size);
@@ -331,7 +310,7 @@ impl Scene<GameCtx> for PlayScene {
         clear_background(Color::from_rgba(22, 24, 28, 255));
         self.renderer.draw(&self.map);
         MapRenderer::draw_structures(&self.map, self.hovered_region, &ctx.fonts);
-        draw_units(&self.pools, &self.combat.tracers);
+        draw_units(&self.pools, PLAYER_FACTION, self.selected_army);
         draw_stronghold_bars(&self.map, &ctx.theme);
         draw_banners(
             &self.nations,

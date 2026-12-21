@@ -1,8 +1,8 @@
 use coffeebean::toolkit::prelude::{EntityId, SimpleRng, Vec2, vec2};
 
 use crate::map::grid::{CELL_SIZE, MapGrid, RegionKind};
-use crate::sim::army::{NationState, recount_rosters};
-use crate::sim::ecs::{ArmyLink, CombatState, UnitKind, UnitPools};
+use crate::sim::army::{NationState, recompute_army_supply, recount_rosters};
+use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SQUAD_SIZE, UnitPools};
 
 pub const BASE_CAPITAL_GOLD_PER_SEC: f32 = 3.5;
 pub const MINE_MAX_GOLD_PER_SEC: f32 = 8.0;
@@ -24,6 +24,36 @@ fn pick_passable_spawn_pos(map: &MapGrid, center: Vec2, rng: &mut SimpleRng) -> 
         }
     }
     center + vec2(CELL_SIZE * 0.1, 0.0)
+}
+
+/// Chooses which Army receives reinforcements according to `split_a1_pct` and supply status.
+/// Cut-off Armies never receive reinforcements; if both are cut off, recruits hold in Reserve.
+pub fn pick_reinforce_link(nation: &NationState) -> ArmyLink {
+    let s0 = nation.armies.first().is_some_and(|a| a.supplied);
+    let s1 = nation.armies.get(1).is_some_and(|a| a.supplied);
+
+    match (s0, s1) {
+        (false, false) => ArmyLink::Reserve,
+        (true, false) => ArmyLink::Army(0),
+        (false, true) => ArmyLink::Army(1),
+        (true, true) => {
+            if nation.split_a1_pct == 100 {
+                return ArmyLink::Army(0);
+            }
+            if nation.split_a1_pct == 0 {
+                return ArmyLink::Army(1);
+            }
+            let a0 = nation.armies[0].current as f32;
+            let a1 = nation.armies[1].current as f32;
+            let total = (a0 + a1).max(1.0);
+            let target_ratio = nation.split_a1_pct as f32 / 100.0;
+            if a0 / total < target_ratio {
+                ArmyLink::Army(0)
+            } else {
+                ArmyLink::Army(1)
+            }
+        }
+    }
 }
 
 /// Updates Mine income ramp-up, Population Cap, Gold income, and Capital auto-training.
@@ -71,93 +101,80 @@ pub fn update_economy(
             nation.last_income_per_sec = 0.0;
             continue;
         }
-        nation.pop_cap = (POP_CAP_BASE + POP_CAP_PER_REGION * owned_counts[fi]).min(POP_CAP_SOFT_MAX);
+        nation.pop_cap =
+            (POP_CAP_BASE + POP_CAP_PER_REGION * owned_counts[fi]).min(POP_CAP_SOFT_MAX);
         nation.last_income_per_sec = income_per_sec[fi];
         nation.gold += income_per_sec[fi] * dt;
     }
 
-    // 3. Auto-reinforce Armies that have current < wanted.
+    // 3. Refresh Army supply and auto-reinforce according to Force Split Ratio.
+    recompute_army_supply(map, nations);
     recount_rosters(nations, pools);
 
     for nation in nations.iter_mut() {
         if !nation.alive {
             continue;
         }
+
+        let target_link = pick_reinforce_link(nation);
+
+        // Drain any Reserve units held at the Capital into a supplied Army for free.
+        if nation.reserve > 0 {
+            if let ArmyLink::Army(a_idx) = target_link {
+                let ids: Vec<EntityId> = pools
+                    .units
+                    .iter()
+                    .filter_map(|(id, u)| {
+                        if u.faction == nation.faction
+                            && pools.army_links.get(id) == Some(&ArmyLink::Reserve)
+                        {
+                            Some(id)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for id in ids {
+                    pools.army_links.insert(id, ArmyLink::Army(a_idx));
+                    pools.combat_states.insert(id, CombatState::Marching);
+                    nation.reserve = nation.reserve.saturating_sub(1);
+                    nation.armies[a_idx].current = nation.armies[a_idx].current.saturating_add(1);
+                }
+            }
+        }
+
         nation.train_cooldown -= dt;
         if nation.train_cooldown > 0.0 {
             continue;
         }
 
-        // First pull any matching Reserve units into deficit Armies for free.
-        let mut assigned_from_reserve = false;
-        'reserve_pass: for a_idx in 0..nation.armies.len() {
-            for kind in UnitKind::ALL {
-                let cur = nation.armies[a_idx].current.get(kind);
-                let want = nation.armies[a_idx].wanted.get(kind);
-                if cur < want && nation.reserve.get(kind) > 0 {
-                    let take = (want - cur).min(nation.reserve.get(kind)) as usize;
-                    let ids: Vec<EntityId> = pools
-                        .units
-                        .iter()
-                        .filter_map(|(id, u)| {
-                            if u.faction == nation.faction
-                                && u.kind == kind
-                                && pools.army_links.get(id) == Some(&ArmyLink::Reserve)
-                            {
-                                Some(id)
-                            } else {
-                                None
-                            }
-                        })
-                        .take(take)
-                        .collect();
-                    for id in ids {
-                        pools.army_links.insert(id, ArmyLink::Army(a_idx));
-                        pools.combat_states.insert(id, CombatState::Marching);
-                        *nation.reserve.get_mut(kind) -= 1;
-                        *nation.armies[a_idx].current.get_mut(kind) += 1;
-                        assigned_from_reserve = true;
-                    }
-                    if assigned_from_reserve {
-                        break 'reserve_pass;
-                    }
-                }
-            }
+        let open_pop = nation.pop_cap.saturating_sub(nation.pop_used);
+        if open_pop == 0 || nation.gold < SOLDIER_COST {
+            continue;
         }
 
-        // Train a small squad at Capital for the first Army with an open deficit.
+        let affordable = (nation.gold / SOLDIER_COST).floor() as usize;
+        let spawn_count = (SQUAD_SIZE as usize).min(open_pop).min(affordable);
+        if spawn_count == 0 {
+            continue;
+        }
+
         let cap_world = map.region(nation.capital_region).center_world;
-        'train_pass: for a_idx in 0..nation.armies.len() {
-            for kind in UnitKind::ALL {
-                let cur = nation.armies[a_idx].current.get(kind);
-                let want = nation.armies[a_idx].wanted.get(kind);
-                if cur >= want {
-                    continue;
+        nation.gold -= spawn_count as f32 * SOLDIER_COST;
+        for _ in 0..spawn_count {
+            let pos = pick_passable_spawn_pos(map, cap_world, rng);
+            pools.spawn_unit(nation.faction, pos, target_link);
+            nation.pop_used += 1;
+            match target_link {
+                ArmyLink::Army(a_idx) => {
+                    nation.armies[a_idx].current = nation.armies[a_idx].current.saturating_add(1);
                 }
-                let unit_cost = kind.cost_per_unit();
-                let open_pop = nation.pop_cap.saturating_sub(nation.pop_used);
-                if open_pop == 0 || nation.gold < unit_cost {
-                    continue;
+                ArmyLink::Reserve => {
+                    nation.reserve = nation.reserve.saturating_add(1);
                 }
-
-                let desired = (want - cur).min(kind.squad_size()) as usize;
-                let affordable = (nation.gold / unit_cost).floor() as usize;
-                let spawn_count = desired.min(open_pop).min(affordable);
-                if spawn_count == 0 {
-                    continue;
-                }
-
-                nation.gold -= spawn_count as f32 * unit_cost;
-                for _ in 0..spawn_count {
-                    let pos = pick_passable_spawn_pos(map, cap_world, rng);
-                    pools.spawn_unit(nation.faction, kind, pos, ArmyLink::Army(a_idx));
-                    nation.pop_used += 1;
-                    *nation.armies[a_idx].current.get_mut(kind) += 1;
-                }
-                nation.train_cooldown = TRAIN_INTERVAL_SEC;
-                break 'train_pass;
             }
         }
+        nation.train_cooldown = TRAIN_INTERVAL_SEC;
     }
 }
 
@@ -166,7 +183,7 @@ mod tests {
     use super::*;
     use crate::map::r#gen::generate_map;
     use crate::map::grid::FactionId;
-    use crate::sim::army::init_nations;
+    use crate::sim::army::{init_nations, move_banner};
 
     #[test]
     fn test_mine_ramp_supply_cutoff_and_auto_training() {
@@ -189,7 +206,11 @@ mod tests {
         let start_gold = nations[0].gold;
         update_economy(1.0, &mut map, &mut nations, &mut pools, &mut rng);
         assert_eq!(map.region(mine_id).mine_ramp, 0.0);
-        assert!((nations[0].gold - (start_gold + BASE_CAPITAL_GOLD_PER_SEC)).abs() < 1e-3);
+        // Auto-training spawned 1 squad (4 soldiers) on that tick, so check income rate directly.
+        assert!((nations[0].last_income_per_sec - BASE_CAPITAL_GOLD_PER_SEC).abs() < 1e-3);
+        assert!(nations[0].gold < start_gold + BASE_CAPITAL_GOLD_PER_SEC);
+        recount_rosters(&mut nations, &pools);
+        assert_eq!(nations[0].pop_used, SQUAD_SIZE as usize);
 
         // Reconnect supply: over 5 seconds mine ramps to 0.5 and income increases.
         map.region_mut(mine_id).supplied = true;
@@ -197,13 +218,28 @@ mod tests {
         assert!((map.region(mine_id).mine_ramp - 0.5).abs() < 1e-3);
         assert!(nations[0].last_income_per_sec > BASE_CAPITAL_GOLD_PER_SEC + 3.0);
 
-        // Request 1 squad of Swordsmen and tick economy -> spawns 4 units and deducts gold.
-        nations[0].armies[0].wanted.set(UnitKind::Swordsman, 4);
+        // Move both Armies to an unreachable (unsupplied) neutral/enemy region -> recruits go to Reserve.
+        let cap = nations[0].capital_region;
+        let cap_neighbors = map.region(cap).neighbors.clone();
+        let isolated = map
+            .regions
+            .iter()
+            .find(|r| {
+                r.id != cap
+                    && r.owner != Some(FactionId(0))
+                    && !cap_neighbors.contains(&r.id)
+                    && !r.neighbors.contains(&mine_id)
+            })
+            .expect("map has a region not adjacent to capital or mine")
+            .id;
+        move_banner(&mut nations[0], 0, isolated, &map);
+        move_banner(&mut nations[0], 1, isolated, &map);
         nations[0].train_cooldown = 0.0;
-        let gold_before = nations[0].gold;
+        let reserve_before = nations[0].reserve;
         update_economy(0.016, &mut map, &mut nations, &mut pools, &mut rng);
         recount_rosters(&mut nations, &pools);
-        assert_eq!(nations[0].armies[0].current.get(UnitKind::Swordsman), 4);
-        assert!((nations[0].gold - (gold_before - 4.0 * UnitKind::Swordsman.cost_per_unit())).abs() < 0.2);
+        assert!(!nations[0].armies[0].supplied);
+        assert!(!nations[0].armies[1].supplied);
+        assert!(nations[0].reserve > reserve_before);
     }
 }

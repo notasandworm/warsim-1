@@ -9,12 +9,10 @@ pub const WORLD_HEIGHT: f32 = 1080.0;
 pub enum GameAction {
     SelectArmy1,
     SelectArmy2,
+    SelectOnMap,
     OrderBanner,
-    SwordsmanDelta,
-    SpearmanDelta,
-    ArcherDelta,
-    ShiftModifier,
-    AssignUnassigned,
+    ShiftSplitA1,
+    ShiftSplitA2,
     RetreatArmy,
     CamLeft,
     CamRight,
@@ -28,15 +26,12 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     let mut input = InputMapper::new();
     input.bind(GameAction::SelectArmy1, KeyCode::Key1);
     input.bind(GameAction::SelectArmy2, KeyCode::Key2);
+    input.bind(GameAction::SelectOnMap, MouseButton::Left);
     input.bind(GameAction::OrderBanner, MouseButton::Right);
-    input.bind(GameAction::SwordsmanDelta, KeyCode::Q);
-    input.bind(GameAction::SpearmanDelta, KeyCode::W);
-    input.bind(GameAction::ArcherDelta, KeyCode::E);
-    input.bind(GameAction::ShiftModifier, KeyCode::LeftShift);
-    input.bind(GameAction::ShiftModifier, KeyCode::RightShift);
-    input.bind(GameAction::AssignUnassigned, KeyCode::A);
+    input.bind(GameAction::ShiftSplitA1, KeyCode::Q);
+    input.bind(GameAction::ShiftSplitA2, KeyCode::E);
     input.bind(GameAction::RetreatArmy, KeyCode::R);
-    // Arrow keys avoid conflicting with W (SpearmanDelta) and A (AssignUnassigned).
+    // Arrow keys keep camera pan separate from army hotkeys.
     input.bind(GameAction::CamLeft, KeyCode::Left);
     input.bind(GameAction::CamRight, KeyCode::Right);
     input.bind(GameAction::CamUp, KeyCode::Up);

@@ -5,115 +5,13 @@ use coffeebean::toolkit::prelude::{
 use crate::map::grid::FactionId;
 
 pub const SQUAD_SIZE: u16 = 4;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum UnitKind {
-    Swordsman,
-    Spearman,
-    Archer,
-}
-
-impl UnitKind {
-    pub const ALL: [UnitKind; 3] = [UnitKind::Swordsman, UnitKind::Spearman, UnitKind::Archer];
-
-    #[inline]
-    pub fn index(self) -> usize {
-        match self {
-            UnitKind::Swordsman => 0,
-            UnitKind::Spearman => 1,
-            UnitKind::Archer => 2,
-        }
-    }
-
-    #[inline]
-    pub fn squad_size(self) -> u16 {
-        SQUAD_SIZE
-    }
-
-    #[inline]
-    pub fn cost_per_unit(self) -> f32 {
-        match self {
-            UnitKind::Swordsman => 5.0,
-            UnitKind::Spearman => 5.0,
-            UnitKind::Archer => 6.0,
-        }
-    }
-
-    #[inline]
-    pub fn max_hp(self) -> f32 {
-        match self {
-            UnitKind::Swordsman => 42.0,
-            UnitKind::Spearman => 52.0,
-            UnitKind::Archer => 28.0,
-        }
-    }
-
-    #[inline]
-    pub fn move_speed(self) -> f32 {
-        match self {
-            UnitKind::Swordsman => 54.0,
-            UnitKind::Spearman => 42.0,
-            UnitKind::Archer => 48.0,
-        }
-    }
-
-    #[inline]
-    pub fn attack_damage(self) -> f32 {
-        match self {
-            UnitKind::Swordsman => 9.0,
-            UnitKind::Spearman => 8.0,
-            UnitKind::Archer => 7.0,
-        }
-    }
-
-    #[inline]
-    pub fn attack_range(self) -> f32 {
-        match self {
-            UnitKind::Swordsman => 11.0,
-            UnitKind::Spearman => 13.0,
-            UnitKind::Archer => 68.0,
-        }
-    }
-
-    #[inline]
-    pub fn attack_cooldown(self) -> f32 {
-        match self {
-            UnitKind::Swordsman => 0.75,
-            UnitKind::Spearman => 0.85,
-            UnitKind::Archer => 1.15,
-        }
-    }
-
-    #[inline]
-    pub fn aggro_radius(self) -> f32 {
-        match self {
-            UnitKind::Swordsman => 84.0,
-            UnitKind::Spearman => 64.0,
-            UnitKind::Archer => 80.0,
-        }
-    }
-
-    #[inline]
-    pub fn separation_weight(self) -> f32 {
-        match self {
-            UnitKind::Swordsman => 1.0,
-            UnitKind::Spearman => 1.35,
-            UnitKind::Archer => 0.9,
-        }
-    }
-
-    /// Rock-paper-scissors counter multiplier:
-    /// Spearmen > Swordsmen > Archers > Spearmen (~1.4x bonus).
-    #[inline]
-    pub fn counter_multiplier(self, defender: UnitKind) -> f32 {
-        match (self, defender) {
-            (UnitKind::Spearman, UnitKind::Swordsman)
-            | (UnitKind::Swordsman, UnitKind::Archer)
-            | (UnitKind::Archer, UnitKind::Spearman) => 1.4,
-            _ => 1.0,
-        }
-    }
-}
+pub const SOLDIER_COST: f32 = 5.0;
+pub const SOLDIER_MAX_HP: f32 = 45.0;
+pub const SOLDIER_MOVE_SPEED: f32 = 50.0;
+pub const SOLDIER_ATTACK_DAMAGE: f32 = 9.0;
+pub const SOLDIER_ATTACK_RANGE: f32 = 12.0;
+pub const SOLDIER_ATTACK_COOLDOWN: f32 = 0.80;
+pub const SOLDIER_AGGRO_RADIUS: f32 = 76.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CombatState {
@@ -132,7 +30,6 @@ pub enum ArmyLink {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unit {
     pub faction: FactionId,
-    pub kind: UnitKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -169,19 +66,18 @@ impl UnitPools {
         }
     }
 
-    pub fn spawn_unit(
-        &mut self,
-        faction: FactionId,
-        kind: UnitKind,
-        pos: Vec2,
-        army_link: ArmyLink,
-    ) -> EntityId {
+    pub fn spawn_unit(&mut self, faction: FactionId, pos: Vec2, army_link: ArmyLink) -> EntityId {
         let id = self.allocator.spawn();
-        let max_hp = kind.max_hp();
         self.positions.insert(id, pos);
         self.velocities.insert(id, Vec2::ZERO);
-        self.units.insert(id, Unit { faction, kind });
-        self.health.insert(id, Health { hp: max_hp, max_hp });
+        self.units.insert(id, Unit { faction });
+        self.health.insert(
+            id,
+            Health {
+                hp: SOLDIER_MAX_HP,
+                max_hp: SOLDIER_MAX_HP,
+            },
+        );
         self.combat_states.insert(id, CombatState::Marching);
         self.army_links.insert(id, army_link);
         self.attack_timers.insert(id, 0.0);
@@ -238,9 +134,9 @@ mod tests {
     #[test]
     fn test_ecs_despawn_no_leaks() {
         let mut pools = UnitPools::new();
-        let a = pools.spawn_unit(FactionId(0), UnitKind::Swordsman, vec2(10.0, 10.0), ArmyLink::Army(0));
-        let b = pools.spawn_unit(FactionId(0), UnitKind::Spearman, vec2(20.0, 10.0), ArmyLink::Reserve);
-        let c = pools.spawn_unit(FactionId(1), UnitKind::Archer, vec2(30.0, 10.0), ArmyLink::Army(0));
+        let a = pools.spawn_unit(FactionId(0), vec2(10.0, 10.0), ArmyLink::Army(0));
+        let b = pools.spawn_unit(FactionId(0), vec2(20.0, 10.0), ArmyLink::Reserve);
+        let c = pools.spawn_unit(FactionId(1), vec2(30.0, 10.0), ArmyLink::Army(0));
 
         assert_eq!(pools.units.len(), 3);
         pools.queue_despawn(a);

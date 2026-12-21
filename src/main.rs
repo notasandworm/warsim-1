@@ -2,6 +2,7 @@ mod app;
 mod map;
 mod scenes;
 mod sim;
+mod ui;
 
 use coffeebean::toolkit::prelude::*;
 

@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod army;
 pub mod combat;
 pub mod economy;

@@ -7,14 +7,97 @@ pub use crate::map::types_terrain::{
 };
 
 pub const CELL_SIZE: f32 = 12.0;
-pub const GRID_WIDTH: usize = 320;
-pub const GRID_HEIGHT: usize = 180;
+pub const GRID_WIDTH: usize = 400;
+pub const GRID_HEIGHT: usize = 225;
 pub const REGION_COUNT: usize = 48;
 pub const FACTION_COUNT: usize = 4;
 pub const MINE_COUNT: usize = 20;
 pub const BRIDGE_WIDTH_CELLS: usize = 5;
 
 pub type RegionId = u16;
+pub type LandmassId = u16;
+pub type WaterBodyId = u16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MapArchetype {
+    Classic,
+    InlandSea,
+}
+
+impl MapArchetype {
+    pub const fn name(self) -> &'static str {
+        match self {
+            MapArchetype::Classic => "Classic",
+            MapArchetype::InlandSea => "Inland Sea",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            MapArchetype::InlandSea => MapArchetype::Classic,
+            MapArchetype::Classic => MapArchetype::InlandSea,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MapConfig {
+    pub width: usize,
+    pub height: usize,
+    pub target_regions: usize,
+    pub mine_count: usize,
+    pub archetype: MapArchetype,
+    pub min_island_cells: usize,
+}
+
+impl MapConfig {
+    pub const fn for_archetype(archetype: MapArchetype) -> Self {
+        match archetype {
+            MapArchetype::Classic => Self {
+                width: 320,
+                height: 180,
+                target_regions: REGION_COUNT,
+                mine_count: MINE_COUNT,
+                archetype: MapArchetype::Classic,
+                min_island_cells: 500,
+            },
+            MapArchetype::InlandSea => Self {
+                width: GRID_WIDTH,
+                height: GRID_HEIGHT,
+                target_regions: REGION_COUNT,
+                mine_count: MINE_COUNT,
+                archetype: MapArchetype::InlandSea,
+                min_island_cells: 500,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Landmass {
+    pub id: LandmassId,
+    pub cell_count: usize,
+    pub region_ids: Vec<RegionId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaterBody {
+    pub id: WaterBodyId,
+    pub cell_count: usize,
+    pub touches_map_edge: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionKind {
+    Land,
+    Bridge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionConnection {
+    pub neighbor: RegionId,
+    pub kind: ConnectionKind,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FactionId(pub u8);
@@ -89,7 +172,7 @@ pub struct Cell {
     pub terrain: Terrain,
     pub overlay: Option<TileOverlay>,
     pub road_blueprint: bool,
-    pub region_id: RegionId,
+    pub region_id: Option<RegionId>,
 }
 
 impl Cell {
@@ -117,7 +200,10 @@ pub struct Region {
     pub mine_ramp: f32,
     #[allow(dead_code)]
     pub cell_count: usize,
-    pub neighbors: Vec<RegionId>,
+    pub landmass_id: LandmassId,
+    pub is_coastal: bool,
+    pub coastal_water_bodies: Vec<WaterBodyId>,
+    pub connections: Vec<RegionConnection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,7 +226,12 @@ pub struct RoadSegment {
 pub struct MapGrid {
     pub width: usize,
     pub height: usize,
+    pub archetype: MapArchetype,
     pub cells: Vec<Cell>,
+    pub water_body_ids: Vec<Option<WaterBodyId>>,
+    pub water_depth: Vec<u8>,
+    pub water_bodies: Vec<WaterBody>,
+    pub landmasses: Vec<Landmass>,
     pub wall_adj: Vec<bool>,
     pub regions: Vec<Region>,
     pub edges: Vec<BorderEdge>,
@@ -149,23 +240,69 @@ pub struct MapGrid {
 
 impl MapGrid {
     pub fn new(width: usize, height: usize) -> Self {
+        let total = width * height;
         Self {
             width,
             height,
+            archetype: MapArchetype::Classic,
             cells: vec![
                 Cell {
                     terrain: Terrain::Plains,
                     overlay: None,
                     road_blueprint: false,
-                    region_id: 0,
+                    region_id: None,
                 };
-                width * height
+                total
             ],
+            water_body_ids: vec![None; total],
+            water_depth: vec![0; total],
+            water_bodies: Vec::new(),
+            landmasses: Vec::new(),
             wall_adj: Vec::new(),
             regions: Vec::new(),
             edges: Vec::new(),
             road_segments: Vec::new(),
         }
+    }
+
+    #[inline]
+    pub fn world_width(&self) -> f32 {
+        self.width as f32 * CELL_SIZE
+    }
+
+    #[inline]
+    pub fn world_height(&self) -> f32 {
+        self.height as f32 * CELL_SIZE
+    }
+
+    /// Regions connected by land or bridge borders (excludes future Sea Lanes).
+    #[inline]
+    pub fn land_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+        self.region(rid).connections.iter().filter_map(|c| match c.kind {
+            ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
+        })
+    }
+
+    /// Regions reachable by army navigation (land and bridge borders in Phase 1).
+    #[inline]
+    pub fn navigable_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+        self.region(rid).connections.iter().filter_map(|c| match c.kind {
+            ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
+        })
+    }
+
+    /// Regions across which supply can flow (ownership is checked by callers).
+    #[inline]
+    pub fn supply_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
+        self.region(rid).connections.iter().filter_map(|c| match c.kind {
+            ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
+        })
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn has_neighbor(&self, a: RegionId, b: RegionId) -> bool {
+        self.navigable_neighbors(a).any(|n| n == b)
     }
 
     /// Precomputes whether each passable cell is 4-adjacent to an impassable cell.
@@ -235,10 +372,50 @@ impl MapGrid {
     #[inline]
     pub fn region_at_world(&self, world_pos: Vec2) -> Option<RegionId> {
         let (cx, cy) = self.world_to_cell(world_pos)?;
-        Some(self.cell(cx, cy).region_id)
+        self.cell(cx, cy).region_id
+    }
+
+    /// Returns the passable land-region cell at `world_pos`, or the nearest one within 8 cells.
+    /// Ensures army banners never anchor on water cells or unassigned terrain.
+    pub fn nearest_banner_cell(&self, world_pos: Vec2) -> Option<(usize, usize)> {
+        let (cx, cy) = self.world_to_cell(world_pos)?;
+        let c0 = self.cell(cx, cy);
+        if c0.is_passable() && c0.region_id.is_some() {
+            return Some((cx, cy));
+        }
+
+        for radius in 1..=8i32 {
+            let mut best: Option<((usize, usize), i32)> = None;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() != radius && dy.abs() != radius {
+                        continue;
+                    }
+                    let nx = cx as i32 + dx;
+                    let ny = cy as i32 + dy;
+                    if !self.in_bounds(nx, ny) {
+                        continue;
+                    }
+                    let (ux, uy) = (nx as usize, ny as usize);
+                    let cell = self.cell(ux, uy);
+                    if !cell.is_passable() || cell.region_id.is_none() {
+                        continue;
+                    }
+                    let d2 = dx * dx + dy * dy;
+                    if best.is_none_or(|(_, bd)| d2 < bd) {
+                        best = Some(((ux, uy), d2));
+                    }
+                }
+            }
+            if let Some((cell, _)) = best {
+                return Some(cell);
+            }
+        }
+        None
     }
 
     /// Returns the passable cell at `world_pos`, or the nearest passable cell within 8 cells.
+    #[allow(dead_code)]
     pub fn nearest_passable_cell(&self, world_pos: Vec2) -> Option<(usize, usize)> {
         let (cx, cy) = self.world_to_cell(world_pos)?;
         if self.cell(cx, cy).is_passable() {
@@ -343,7 +520,7 @@ impl MapGrid {
                     return false;
                 }
                 let cell = self.cell(x, y);
-                cell.region_id == region_id
+                cell.region_id == Some(region_id)
                     && cell.road_blueprint
                     && cell.is_passable()
                     && cell.overlay.is_none()
@@ -365,7 +542,7 @@ impl MapGrid {
         for (x, y) in to_stamp {
             if self.in_bounds(x as i32, y as i32) {
                 let cell = self.cell_mut(x, y);
-                if cell.region_id == region_id
+                if cell.region_id == Some(region_id)
                     && cell.road_blueprint
                     && cell.is_passable()
                     && cell.overlay.is_none()
@@ -425,7 +602,7 @@ impl MapGrid {
             queue.push_back(cap_id);
 
             while let Some(curr) = queue.pop_front() {
-                let neighbors = self.regions[curr as usize].neighbors.clone();
+                let neighbors: Vec<RegionId> = self.supply_neighbors(curr).collect();
                 for n_id in neighbors {
                     let n_reg = &mut self.regions[n_id as usize];
                     if !n_reg.supplied && n_reg.owner == Some(faction) {
@@ -460,10 +637,28 @@ mod tests {
                 stronghold_max_hp: 100.0,
                 mine_ramp: 1.0,
                 cell_count: 4,
-                neighbors: match id {
-                    0 => vec![1],
-                    1 => vec![0, 2],
-                    _ => vec![1],
+                landmass_id: 0,
+                is_coastal: false,
+                coastal_water_bodies: Vec::new(),
+                connections: match id {
+                    0 => vec![RegionConnection {
+                        neighbor: 1,
+                        kind: ConnectionKind::Land,
+                    }],
+                    1 => vec![
+                        RegionConnection {
+                            neighbor: 0,
+                            kind: ConnectionKind::Land,
+                        },
+                        RegionConnection {
+                            neighbor: 2,
+                            kind: ConnectionKind::Land,
+                        },
+                    ],
+                    _ => vec![RegionConnection {
+                        neighbor: 1,
+                        kind: ConnectionKind::Land,
+                    }],
                 },
             });
         }
@@ -495,10 +690,10 @@ mod tests {
     fn test_build_roads_for_region_stamps_blueprint_and_preserves_bridge() {
         let mut map = make_chain_map();
         // Assign cells (0,0) and (1,0) to region 0, and (2,0) and (3,0) to region 1.
-        map.cell_mut(0, 0).region_id = 0;
-        map.cell_mut(1, 0).region_id = 0;
-        map.cell_mut(2, 0).region_id = 1;
-        map.cell_mut(3, 0).region_id = 1;
+        map.cell_mut(0, 0).region_id = Some(0);
+        map.cell_mut(1, 0).region_id = Some(0);
+        map.cell_mut(2, 0).region_id = Some(1);
+        map.cell_mut(3, 0).region_id = Some(1);
 
         map.cell_mut(0, 0).road_blueprint = true;
         map.cell_mut(1, 0).terrain = Terrain::River;
@@ -531,5 +726,31 @@ mod tests {
         assert_eq!(map.cell(1, 0).overlay, Some(TileOverlay::Bridge));
         assert!(map.road_segments[0].built);
         assert_eq!(map.build_roads_for_region(1), 0);
+    }
+
+    #[test]
+    fn test_nearest_banner_cell_rejects_water_and_snaps_shoreline() {
+        let mut map = MapGrid::new(24, 6);
+        for x in 0..24 {
+            for y in 0..6 {
+                if x < 4 {
+                    map.cell_mut(x, y).terrain = Terrain::Plains;
+                    map.cell_mut(x, y).region_id = Some(0);
+                } else {
+                    map.cell_mut(x, y).terrain = Terrain::DeepWater;
+                    map.cell_mut(x, y).region_id = None;
+                }
+            }
+        }
+
+        // Shallow near-shore water snaps back onto passable land region.
+        let near_shore = map.cell_to_world_center(6, 2);
+        let snapped = map.nearest_banner_cell(near_shore).expect("near shore should snap to land");
+        assert_eq!(snapped.0, 3);
+        assert!(map.cell(snapped.0, snapped.1).region_id.is_some());
+
+        // Deep water beyond snap radius returns None.
+        let far_water = map.cell_to_world_center(18, 2);
+        assert_eq!(map.nearest_banner_cell(far_water), None);
     }
 }

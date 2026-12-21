@@ -273,7 +273,7 @@ mod tests {
 
         // Move both Armies to an unreachable (unsupplied) neutral/enemy region -> recruits go to Reserve.
         let cap = nations[0].capital_region;
-        let cap_neighbors = map.region(cap).neighbors.clone();
+        let cap_neighbors: Vec<_> = map.navigable_neighbors(cap).collect();
         let isolated = map
             .regions
             .iter()
@@ -281,7 +281,7 @@ mod tests {
                 r.id != cap
                     && r.owner != Some(FactionId(0))
                     && !cap_neighbors.contains(&r.id)
-                    && !r.neighbors.contains(&mine_id)
+                    && !map.has_neighbor(r.id, mine_id)
             })
             .expect("map has a region not adjacent to capital or mine")
             .id;
@@ -304,13 +304,16 @@ mod tests {
         let mut map = generate_map(42);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut events = EventQueue::new();
         let mut rng = SimpleRng::new(7);
 
         let cap = nations[0].capital_region;
         let cap_pos = map.region(cap).center_world;
-        let rally_region = map.region(cap).neighbors[0];
+        let rally_region = map
+            .navigable_neighbors(cap)
+            .next()
+            .expect("capital has neighbor");
         let rally_pos = map.region(rally_region).center_world;
         move_banner(&mut nations[0], 0, rally_region, &map);
 

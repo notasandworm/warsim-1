@@ -152,7 +152,7 @@ pub fn is_army_supplied(map: &MapGrid, faction: FactionId, banner_region: Region
     if reg.owner == Some(faction) {
         return reg.supplied;
     }
-    reg.neighbors.iter().any(|&n| {
+    map.supply_neighbors(banner_region).any(|n| {
         let nr = map.region(n);
         nr.owner == Some(faction) && nr.supplied
     })
@@ -392,8 +392,8 @@ pub fn move_banner_to_world(
     let (target_region, target_world, target_cell) = if let Some(reg) = snap_reg {
         (reg.id, reg.center_world, reg.center_cell)
     } else {
-        let cell = map.nearest_passable_cell(world_pos)?;
-        let rid = map.cell(cell.0, cell.1).region_id;
+        let cell = map.nearest_banner_cell(world_pos)?;
+        let rid = map.cell(cell.0, cell.1).region_id?;
         let world = if map.world_to_cell(world_pos) == Some(cell) {
             world_pos
         } else {
@@ -458,7 +458,7 @@ fn graph_distances_from(map: &MapGrid, start: RegionId) -> Vec<u32> {
 
     while let Some(curr) = queue.pop_front() {
         let d = dist[curr as usize];
-        for &n in &map.region(curr).neighbors {
+        for n in map.navigable_neighbors(curr) {
             if dist[n as usize] == u32::MAX {
                 dist[n as usize] = d + 1;
                 queue.push_back(n);
@@ -495,10 +495,7 @@ pub fn retreat_army(
     }
 
     let best_hop = map
-        .region(current_region)
-        .neighbors
-        .iter()
-        .copied()
+        .navigable_neighbors(current_region)
         .filter(|&n| dist_to_cap[n as usize] < curr_dist)
         .max_by_key(|&n| {
             let owned = map.region(n).owner == Some(nation.faction);
@@ -565,7 +562,10 @@ mod tests {
         let mut pools = UnitPools::new();
 
         let enemy_start = nations[1].capital_region;
-        let enemy_next = map.region(enemy_start).neighbors[0];
+        let enemy_next = map
+            .navigable_neighbors(enemy_start)
+            .next()
+            .expect("enemy capital has neighbor");
         let enemy_unit = pools.spawn_unit(
             FactionId(1),
             map.region(enemy_start).center_world,

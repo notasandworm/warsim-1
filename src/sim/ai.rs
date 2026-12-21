@@ -92,7 +92,7 @@ fn graph_distances_from(map: &MapGrid, start: RegionId) -> Vec<u32> {
 
     while let Some(curr) = queue.pop_front() {
         let d = dist[curr as usize];
-        for &n in &map.region(curr).neighbors {
+        for n in map.navigable_neighbors(curr) {
             if dist[n as usize] == u32::MAX {
                 dist[n as usize] = d + 1;
                 queue.push_back(n);
@@ -185,10 +185,9 @@ pub fn update_macro_ai(
             };
 
             if region.owner == Some(brain.faction) {
-                let is_border = region
-                    .neighbors
-                    .iter()
-                    .any(|&n| map.region(n).owner != Some(brain.faction));
+                let is_border = map
+                    .navigable_neighbors(rid)
+                    .any(|n| map.region(n).owner != Some(brain.faction));
                 if !is_border && enemy_units == 0.0 && rid != my_cap {
                     continue;
                 }
@@ -209,10 +208,9 @@ pub fn update_macro_ai(
                 }
                 candidates.push((rid, score));
             } else {
-                let touches_mine = region
-                    .neighbors
-                    .iter()
-                    .any(|&n| map.region(n).owner == Some(brain.faction));
+                let touches_mine = map
+                    .navigable_neighbors(rid)
+                    .any(|n| map.region(n).owner == Some(brain.faction));
                 if !touches_mine {
                     continue;
                 }
@@ -529,7 +527,7 @@ mod tests {
         let mut map = generate_map(1337);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut ai = MacroAiState::new(None);
         let mut events = EventQueue::new();
         let mut rng = SimpleRng::new(999);
@@ -572,7 +570,7 @@ mod tests {
         let mut map = generate_map(42);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut ai = MacroAiState::new(None);
         let mut events = EventQueue::new();
         let mut rng = SimpleRng::new(123);
@@ -584,10 +582,7 @@ mod tests {
 
         let cap = nations[0].capital_region;
         let mine_pair: Vec<RegionId> = map
-            .region(cap)
-            .neighbors
-            .iter()
-            .copied()
+            .navigable_neighbors(cap)
             .filter(|&n| map.region(n).owner.is_none())
             .take(2)
             .collect();

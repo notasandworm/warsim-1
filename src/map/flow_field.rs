@@ -17,15 +17,18 @@ pub struct FlowField {
     #[allow(dead_code)]
     pub target_region: RegionId,
     dirs: Vec<Vec2>,
+    reachable: Vec<bool>,
 }
 
 impl FlowField {
     pub fn empty(width: usize, height: usize, target_region: RegionId) -> Self {
+        let total = width * height;
         Self {
             width,
             height,
             target_region,
-            dirs: vec![Vec2::ZERO; width * height],
+            dirs: vec![Vec2::ZERO; total],
+            reachable: vec![false; total],
         }
     }
 
@@ -159,12 +162,26 @@ impl FlowField {
             }
         }
 
+        let reachable: Vec<bool> = dist.iter().map(|&d| d != u32::MAX).collect();
+
         Self {
             width,
             height,
             target_region,
             dirs,
+            reachable,
         }
+    }
+
+    #[inline]
+    pub fn is_reachable_world(&self, map: &MapGrid, pos: Vec2) -> bool {
+        let Some((cx, cy)) = map.world_to_cell(pos) else {
+            return false;
+        };
+        if cx >= self.width || cy >= self.height {
+            return false;
+        }
+        self.reachable[cy * self.width + cx]
     }
 
     #[inline]

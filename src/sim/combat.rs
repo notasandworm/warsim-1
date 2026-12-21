@@ -1,6 +1,5 @@
 use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2, vec2};
 
-use crate::app::{WORLD_HEIGHT, WORLD_WIDTH};
 use crate::map::flow_field::FlowField;
 use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionKind, Terrain};
 use crate::sim::army::{NationState, recompute_army_supply, resolve_intercept_orders};
@@ -46,8 +45,8 @@ pub struct CombatWorld {
 }
 
 impl CombatWorld {
-    pub fn new() -> Self {
-        let bounds = Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT);
+    pub fn new(world_width: f32, world_height: f32) -> Self {
+        let bounds = Rect::new(0.0, 0.0, world_width, world_height);
         Self {
             sep_grid: SpatialGrid::new(bounds, SEP_GRID_CELL),
             target_grids: [
@@ -70,7 +69,7 @@ impl CombatWorld {
 
 impl Default for CombatWorld {
     fn default() -> Self {
-        Self::new()
+        Self::new(crate::app::WORLD_WIDTH, crate::app::WORLD_HEIGHT)
     }
 }
 
@@ -189,17 +188,18 @@ pub fn step_combat(
         }
 
         let fi = unit.faction.index();
-        let (anchor_pos, flow_dir, army_supplied, army_disengaging) = match link {
+        let (anchor_pos, flow_dir, flow_reachable, army_supplied, army_disengaging) = match link {
             ArmyLink::Army(a_idx) => {
                 if let Some(army) = nations.get(fi).and_then(|n| n.armies.get(a_idx)) {
                     (
                         army.banner_world,
                         army.flow_field.sample_world(map, pos),
+                        army.flow_field.is_reachable_world(map, pos),
                         army.supplied,
                         army.disengage_timer > 0.0,
                     )
                 } else {
-                    (pos, Vec2::ZERO, true, false)
+                    (pos, Vec2::ZERO, false, true, false)
                 }
             }
             ArmyLink::Reserve => {
@@ -208,7 +208,7 @@ pub fn step_combat(
                     .map(|n| map.region(n.capital_region).center_world)
                     .unwrap_or(pos);
                 let dir = (cap_pos - pos).normalize_or_zero();
-                (cap_pos, dir, true, false)
+                (cap_pos, dir, true, true, false)
             }
         };
 
@@ -281,8 +281,10 @@ pub fn step_combat(
                 } else {
                     let dir = if flow_dir.length_squared() > 0.01 {
                         flow_dir
-                    } else {
+                    } else if flow_reachable {
                         to_anchor.normalize_or_zero()
+                    } else {
+                        Vec2::ZERO
                     };
                     desired_vel = dir * (speed * 1.25);
                 }
@@ -293,11 +295,13 @@ pub fn step_combat(
                 if dist > BANNER_HOLD_RADIUS {
                     let dir = if flow_dir.length_squared() > 0.01 {
                         flow_dir
-                    } else {
+                    } else if flow_reachable {
                         to_anchor.normalize_or_zero()
+                    } else {
+                        Vec2::ZERO
                     };
                     desired_vel = dir * speed;
-                } else if dist > 12.0 {
+                } else if flow_reachable && dist > 12.0 {
                     desired_vel = to_anchor.normalize_or_zero() * (speed * 0.35);
                 }
             }
@@ -497,7 +501,7 @@ mod tests {
         let mut map = generate_map(10);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut events = EventQueue::new();
 
         // Arena is a neutral region adjacent to Faction 0's Capital (so Faction 0 is supplied)
@@ -505,12 +509,9 @@ mod tests {
         // soldiers within their Banner leash radius.
         let cap0 = nations[0].capital_region;
         let cap1 = nations[1].capital_region;
-        let cap1_neighbors = map.region(cap1).neighbors.clone();
+        let cap1_neighbors: Vec<_> = map.navigable_neighbors(cap1).collect();
         let arena_region = map
-            .region(cap0)
-            .neighbors
-            .iter()
-            .copied()
+            .navigable_neighbors(cap0)
             .find(|&n| {
                 let nr = map.region(n);
                 nr.owner.is_none() && n != cap1 && !cap1_neighbors.contains(&n)
@@ -576,7 +577,7 @@ mod tests {
         let mut map = generate_map(19);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut events = EventQueue::new();
 
         let target = map.regions.iter().find(|r| r.owner.is_none()).unwrap().id;
@@ -633,7 +634,7 @@ mod tests {
         let mut map = generate_map(42);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut events = EventQueue::new();
 
         // Pick a meeting region that is far (> 300px) from both Armies' Banners.
@@ -684,7 +685,7 @@ mod tests {
         let mut map = generate_map(42);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut events = EventQueue::new();
 
         let cap = nations[0].capital_region;
@@ -746,7 +747,7 @@ mod tests {
         let mut map = MapGrid::new(width, height);
         for y in 0..height {
             for x in 0..width {
-                map.cell_mut(x, y).region_id = 0;
+                map.cell_mut(x, y).region_id = Some(0);
             }
         }
         let center_cell = (width / 2, height / 2);
@@ -762,7 +763,10 @@ mod tests {
             stronghold_max_hp: 200.0,
             mine_ramp: 0.0,
             cell_count: width * height,
-            neighbors: Vec::new(),
+            landmass_id: 0,
+            is_coastal: false,
+            coastal_water_bodies: Vec::new(),
+            connections: Vec::new(),
         });
         let nations = init_nations(&map);
         (map, nations)
@@ -784,7 +788,7 @@ mod tests {
         }
 
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut events = EventQueue::new();
 
         // Point Army 0 Banner far to the east so flow field marches east on each lane.
@@ -840,7 +844,7 @@ mod tests {
         map.cell_mut(7, 8).overlay = Some(TileOverlay::Road);
 
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut events = EventQueue::new();
 
         let make_duel = |pools: &mut UnitPools, y: usize| {
@@ -884,6 +888,92 @@ mod tests {
         assert!(
             (dmg_forest_road - dmg_base * FOREST_DAMAGE_TAKEN_MULT).abs() < 0.01,
             "forest+road defender should keep forest cover (base={dmg_base}, forest_road={dmg_forest_road})"
+        );
+    }
+
+    #[test]
+    fn test_unreachable_island_holds_position_instead_of_ramming_shore() {
+        use crate::map::grid::Region;
+
+        let mut map = MapGrid::new(24, 10);
+        // Island A: x in 1..=7, y in 2..=7; Island B: x in 16..=22, y in 2..=7; water in between.
+        for y in 0..10 {
+            for x in 0..24 {
+                if (1..=7).contains(&x) && (2..=7).contains(&y) {
+                    map.cell_mut(x, y).terrain = Terrain::Plains;
+                    map.cell_mut(x, y).region_id = Some(0);
+                } else if (16..=22).contains(&x) && (2..=7).contains(&y) {
+                    map.cell_mut(x, y).terrain = Terrain::Plains;
+                    map.cell_mut(x, y).region_id = Some(1);
+                } else {
+                    map.cell_mut(x, y).terrain = Terrain::DeepWater;
+                    map.cell_mut(x, y).region_id = None;
+                }
+            }
+        }
+        map.regions.push(Region {
+            id: 0,
+            center_cell: (4, 5),
+            center_world: map.cell_to_world_center(4, 5),
+            kind: RegionKind::Capital,
+            owner: Some(FactionId(0)),
+            supplied: true,
+            stronghold_hp: 200.0,
+            stronghold_max_hp: 200.0,
+            mine_ramp: 0.0,
+            cell_count: 42,
+            landmass_id: 0,
+            is_coastal: true,
+            coastal_water_bodies: Vec::new(),
+            connections: Vec::new(),
+        });
+        map.regions.push(Region {
+            id: 1,
+            center_cell: (19, 5),
+            center_world: map.cell_to_world_center(19, 5),
+            kind: RegionKind::Standard,
+            owner: None,
+            supplied: false,
+            stronghold_hp: 60.0,
+            stronghold_max_hp: 60.0,
+            mine_ramp: 0.0,
+            cell_count: 42,
+            landmass_id: 1,
+            is_coastal: true,
+            coastal_water_bodies: Vec::new(),
+            connections: Vec::new(),
+        });
+
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        // Point Army 0 banner onto disconnected Island B.
+        move_banner(&mut nations[0], 0, 1, &map);
+        let start_pos = map.cell_to_world_center(7, 5);
+        let soldier = pools.spawn_unit(FactionId(0), start_pos, ArmyLink::Army(0));
+
+        // Step combat multiple times to rebuild the flow field and run steering.
+        for _ in 0..10 {
+            step_combat(
+                0.05,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+
+        assert!(
+            !nations[0].armies[0].flow_field.is_reachable_world(&map, start_pos),
+            "soldier on disconnected Island A must see Island B target as unreachable"
+        );
+        let end_pos = *pools.positions.get(soldier).unwrap();
+        assert!(
+            end_pos.distance(start_pos) < 1.0,
+            "unreachable soldier should hold position instead of ramming shoreline (moved from {start_pos:?} to {end_pos:?})"
         );
     }
 }

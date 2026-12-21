@@ -11,6 +11,36 @@ const RIVER_COLOR: Color = Color {
     b: 0.46,
     a: 1.0,
 };
+const WATER_FOAM_COLOR: Color = Color {
+    r: 0.48,
+    g: 0.62,
+    b: 0.70,
+    a: 1.0,
+};
+const WATER_SHALLOW_COLOR: Color = Color {
+    r: 0.32,
+    g: 0.47,
+    b: 0.58,
+    a: 1.0,
+};
+const WATER_MID_COLOR: Color = Color {
+    r: 0.19,
+    g: 0.30,
+    b: 0.41,
+    a: 1.0,
+};
+const WATER_DEEP_COLOR: Color = Color {
+    r: 0.12,
+    g: 0.19,
+    b: 0.28,
+    a: 1.0,
+};
+const COASTLINE_EDGE_COLOR: Color = Color {
+    r: 0.18,
+    g: 0.16,
+    b: 0.14,
+    a: 1.0,
+};
 const CLIFF_COLOR: Color = Color {
     r: 0.22,
     g: 0.20,
@@ -70,7 +100,8 @@ pub struct MapRenderer {
     texture: Option<Texture2D>,
     dirty: bool,
     floods: Vec<CaptureFlood>,
-    border_mask: Vec<bool>,
+    region_border_mask: Vec<bool>,
+    coastline_mask: Vec<bool>,
     region_cells: Vec<Vec<(usize, usize)>>,
 }
 
@@ -79,22 +110,32 @@ impl MapRenderer {
     pub fn new(map: &MapGrid) -> Self {
         let image = Image::gen_image_color(map.width as u16, map.height as u16, BLACK);
         let total = map.width * map.height;
-        let mut border_mask = vec![false; total];
+        let mut region_border_mask = vec![false; total];
+        let mut coastline_mask = vec![false; total];
         let mut region_cells = vec![Vec::new(); map.regions.len()];
 
         for y in 0..map.height {
             for x in 0..map.width {
-                let rid = map.cell(x, y).region_id;
                 let idx = map.idx(x, y);
-                let is_border = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)]
-                    .iter()
-                    .any(|&(dx, dy)| {
-                        let nx = x as i32 + dx;
-                        let ny = y as i32 + dy;
-                        map.in_bounds(nx, ny)
-                            && map.cell(nx as usize, ny as usize).region_id != rid
-                    });
-                border_mask[idx] = is_border;
+                let Some(rid) = map.cell(x, y).region_id else {
+                    continue;
+                };
+                let mut is_region_border = false;
+                let mut is_coastline = false;
+                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if !map.in_bounds(nx, ny) {
+                        continue;
+                    }
+                    match map.cell(nx as usize, ny as usize).region_id {
+                        Some(nrid) if nrid != rid => is_region_border = true,
+                        None => is_coastline = true,
+                        _ => {}
+                    }
+                }
+                region_border_mask[idx] = is_region_border;
+                coastline_mask[idx] = is_coastline;
                 if let Some(cells) = region_cells.get_mut(rid as usize) {
                     cells.push((x, y));
                 }
@@ -106,7 +147,8 @@ impl MapRenderer {
             texture: None,
             dirty: true,
             floods: Vec::new(),
-            border_mask,
+            region_border_mask,
+            coastline_mask,
             region_cells,
         };
         renderer.rebuild_full(map);
@@ -117,8 +159,15 @@ impl MapRenderer {
     pub fn rebuild_full(&mut self, map: &MapGrid) {
         for y in 0..map.height {
             for x in 0..map.width {
-                let is_border = self.border_mask[map.idx(x, y)];
-                let c = Self::compute_cell_color(map, x, y, is_border, None);
+                let idx = map.idx(x, y);
+                let c = Self::compute_cell_color(
+                    map,
+                    x,
+                    y,
+                    self.region_border_mask[idx],
+                    self.coastline_mask[idx],
+                    None,
+                );
                 self.image.set_pixel(x as u32, y as u32, c);
             }
         }
@@ -133,8 +182,15 @@ impl MapRenderer {
         }
         if let Some(cells) = self.region_cells.get(region_id as usize) {
             for &(x, y) in cells {
-                let is_border = self.border_mask[map.idx(x, y)];
-                let c = Self::compute_cell_color(map, x, y, is_border, None);
+                let idx = map.idx(x, y);
+                let c = Self::compute_cell_color(
+                    map,
+                    x,
+                    y,
+                    self.region_border_mask[idx],
+                    self.coastline_mask[idx],
+                    None,
+                );
                 self.image.set_pixel(x as u32, y as u32, c);
             }
             self.dirty = true;
@@ -150,8 +206,15 @@ impl MapRenderer {
                 continue;
             }
             for &(x, y) in cells {
-                let is_border = self.border_mask[map.idx(x, y)];
-                let c = Self::compute_cell_color(map, x, y, is_border, None);
+                let idx = map.idx(x, y);
+                let c = Self::compute_cell_color(
+                    map,
+                    x,
+                    y,
+                    self.region_border_mask[idx],
+                    self.coastline_mask[idx],
+                    None,
+                );
                 self.image.set_pixel(x as u32, y as u32, c);
             }
         }
@@ -206,8 +269,15 @@ impl MapRenderer {
         for flood in &self.floods {
             if let Some(cells) = self.region_cells.get(flood.region_id as usize) {
                 for &(x, y) in cells {
-                    let is_border = self.border_mask[map.idx(x, y)];
-                    let c = Self::compute_cell_color(map, x, y, is_border, Some(flood));
+                    let idx = map.idx(x, y);
+                    let c = Self::compute_cell_color(
+                        map,
+                        x,
+                        y,
+                        self.region_border_mask[idx],
+                        self.coastline_mask[idx],
+                        Some(flood),
+                    );
                     self.image.set_pixel(x as u32, y as u32, c);
                 }
             }
@@ -226,18 +296,37 @@ impl MapRenderer {
         map: &MapGrid,
         x: usize,
         y: usize,
-        is_border: bool,
+        is_region_border: bool,
+        is_coastline: bool,
         active_flood: Option<&CaptureFlood>,
     ) -> Color {
-        let cell = map.cell(x, y);
+        let idx = map.idx(x, y);
+        let cell = &map.cells[idx];
         if cell.overlay == Some(TileOverlay::Bridge) {
             return BRIDGE_COLOR;
         }
         match cell.terrain {
+            Terrain::ShallowWater | Terrain::DeepWater => {
+                let depth = map.water_depth.get(idx).copied().unwrap_or(1);
+                let mut water = match depth {
+                    0 | 1 => WATER_FOAM_COLOR,
+                    2 => WATER_SHALLOW_COLOR,
+                    3..=5 => WATER_MID_COLOR,
+                    _ => WATER_DEEP_COLOR,
+                };
+                // Subtle cartographic ripple variation in deeper water.
+                if depth >= 3 && ((x + y * 3) % 11 == 0) {
+                    water = lerp_color(water, WATER_SHALLOW_COLOR, 0.08);
+                }
+                water
+            }
             Terrain::River => RIVER_COLOR,
             Terrain::Cliff => CLIFF_COLOR,
             Terrain::Plains | Terrain::Forest | Terrain::Hills => {
-                let region = map.region(cell.region_id);
+                let Some(rid) = cell.region_id else {
+                    return WATER_SHALLOW_COLOR;
+                };
+                let region = map.region(rid);
                 let mut color = if let Some(flood) = active_flood {
                     let dx = x as f32 + 0.5 - flood.origin_cell.x;
                     let dy = y as f32 + 0.5 - flood.origin_cell.y;
@@ -279,10 +368,14 @@ impl MapRenderer {
                     color = lerp_color(color, ROAD_TINT, 0.62);
                 }
 
-                if is_border {
+                if is_region_border {
                     color.r *= BORDER_DARKEN;
                     color.g *= BORDER_DARKEN;
                     color.b *= BORDER_DARKEN;
+                }
+
+                if is_coastline {
+                    color = lerp_color(color, COASTLINE_EDGE_COLOR, 0.65);
                 }
 
                 color
@@ -475,16 +568,13 @@ mod tests {
             .find(|r| r.kind == RegionKind::Capital && r.owner == Some(FactionId(0)))
             .expect("map has faction 0 capital")
             .id;
-        let cap_neighbors = map.region(cap).neighbors.clone();
+        let cap_neighbors: Vec<_> = map.navigable_neighbors(cap).collect();
         let (mid, outer) = cap_neighbors
             .iter()
             .copied()
             .find_map(|m| {
                 let o = map
-                    .region(m)
-                    .neighbors
-                    .iter()
-                    .copied()
+                    .navigable_neighbors(m)
                     .find(|&n| n != cap && !cap_neighbors.contains(&n))?;
                 Some((m, o))
             })

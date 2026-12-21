@@ -1,8 +1,8 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::app::{GameAction, GameCtx};
-use crate::map::r#gen::generate_map;
-use crate::map::grid::{FactionId, MapGrid, ROAD_BUILD_COST, RegionId};
+use crate::app::{GameAction, GameCtx, SCREEN_HEIGHT, SCREEN_WIDTH};
+use crate::map::r#gen::generate_map_with;
+use crate::map::grid::{FactionId, MapArchetype, MapGrid, ROAD_BUILD_COST, RegionId};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, MatchOutcome, check_eliminations, update_macro_ai};
 use crate::sim::army::{
@@ -26,6 +26,7 @@ const PLAYER_FACTION: usize = 0;
 
 pub struct PlayScene {
     seed: u64,
+    archetype: MapArchetype,
     map: MapGrid,
     renderer: MapRenderer,
     pools: UnitPools,
@@ -51,18 +52,24 @@ pub struct PlayScene {
 
 impl PlayScene {
     pub fn new(seed: u64) -> Self {
-        let map = generate_map(seed);
+        Self::new_with_archetype(seed, MapArchetype::InlandSea)
+    }
+
+    pub fn new_with_archetype(seed: u64, archetype: MapArchetype) -> Self {
+        let map = generate_map_with(seed, archetype);
         let renderer = MapRenderer::new(&map);
         let pools = UnitPools::new();
         let nations = init_nations(&map);
+        let combat = CombatWorld::new(map.world_width(), map.world_height());
 
         Self {
             seed,
+            archetype,
             map,
             renderer,
             pools,
             nations,
-            combat: CombatWorld::new(),
+            combat,
             ai: MacroAiState::new(Some(FactionId(PLAYER_FACTION as u8))),
             rng: SimpleRng::new(seed.wrapping_mul(31).wrapping_add(7)),
             outcome: MatchOutcome::Ongoing,
@@ -82,11 +89,32 @@ impl PlayScene {
         }
     }
 
+    fn sync_camera(&self, ctx: &mut GameCtx) {
+        let w = self.map.world_width();
+        let h = self.map.world_height();
+        let min_zoom = (SCREEN_WIDTH / w).min(SCREEN_HEIGHT / h);
+        let bounds = Rect::new(0.0, 0.0, w, h);
+        ctx.camera = PanZoomCamera::new(vec2(w * 0.5, h * 0.5), min_zoom, bounds)
+            .with_zoom_limits(min_zoom, 2.5);
+    }
+
     fn regenerate(&mut self, ctx: &mut GameCtx) {
         let keep_debug = self.debug_overlay;
+        let arch = self.archetype;
         self.seed = self.seed.wrapping_add(1);
-        *self = Self::new(self.seed);
+        *self = Self::new_with_archetype(self.seed, arch);
         self.debug_overlay = keep_debug;
+        self.sync_camera(ctx);
+        ctx.events.clear();
+    }
+
+    fn cycle_archetype(&mut self, ctx: &mut GameCtx) {
+        let keep_debug = self.debug_overlay;
+        let next_arch = self.archetype.next();
+        let seed = self.seed;
+        *self = Self::new_with_archetype(seed, next_arch);
+        self.debug_overlay = keep_debug;
+        self.sync_camera(ctx);
         ctx.events.clear();
     }
 
@@ -163,6 +191,10 @@ impl PlayScene {
 }
 
 impl Scene<GameCtx> for PlayScene {
+    fn on_enter(&mut self, ctx: &mut GameCtx) {
+        self.sync_camera(ctx);
+    }
+
     fn update(&mut self, dt: f32, ctx: &mut GameCtx) -> SceneAction<GameCtx> {
         if ctx.input.consume_pressed(GameAction::Quit) {
             return SceneAction::Quit;
@@ -170,6 +202,11 @@ impl Scene<GameCtx> for PlayScene {
 
         if ctx.input.consume_pressed(GameAction::RegenerateMap) {
             self.regenerate(ctx);
+            return SceneAction::None;
+        }
+
+        if ctx.input.consume_pressed(GameAction::CycleArchetype) {
+            self.cycle_archetype(ctx);
             return SceneAction::None;
         }
 
@@ -398,7 +435,7 @@ impl Scene<GameCtx> for PlayScene {
             self.hovered_cell = self.map.world_to_cell(world_mouse);
             self.hovered_region = self
                 .hovered_cell
-                .map(|(cx, cy)| self.map.cell(cx, cy).region_id);
+                .and_then(|(cx, cy)| self.map.cell(cx, cy).region_id);
             self.hovered_banner = hit_test_banner(&self.nations, PLAYER_FACTION, world_mouse);
             self.hovered_unit_army =
                 hit_test_unit_army(&self.pools, &self.nations, world_mouse, 18.0);

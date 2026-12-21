@@ -4,8 +4,8 @@ use crate::sim::events::GameEvent;
 
 pub const SCREEN_WIDTH: f32 = 1920.0;
 pub const SCREEN_HEIGHT: f32 = 1080.0;
-pub const WORLD_WIDTH: f32 = 3840.0;
-pub const WORLD_HEIGHT: f32 = 2160.0;
+pub const WORLD_WIDTH: f32 = 4800.0;
+pub const WORLD_HEIGHT: f32 = 2700.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GameAction {
@@ -22,6 +22,7 @@ pub enum GameAction {
     CamUp,
     CamDown,
     RegenerateMap,
+    CycleArchetype,
     TogglePause,
     ToggleDebugOverlay,
     Quit,
@@ -43,6 +44,7 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     input.bind(GameAction::CamUp, KeyCode::Up);
     input.bind(GameAction::CamDown, KeyCode::Down);
     input.bind(GameAction::RegenerateMap, KeyCode::F5);
+    input.bind(GameAction::CycleArchetype, KeyCode::F6);
     input.bind(GameAction::TogglePause, KeyCode::Space);
     input.bind(GameAction::ToggleDebugOverlay, KeyCode::F3);
     input.bind(GameAction::Quit, KeyCode::Escape);
@@ -77,8 +79,8 @@ impl GameCtx {
             .with_msdf_title(msdf_bold, 28.0);
 
         let bounds = Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT);
-        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 0.5, bounds)
-            .with_zoom_limits(0.5, 2.5);
+        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 0.4, bounds)
+            .with_zoom_limits(0.4, 2.5);
 
         Self {
             input: build_default_input_mapper(),
@@ -92,8 +94,8 @@ impl GameCtx {
     #[allow(dead_code)]
     pub fn new_headless() -> Self {
         let bounds = Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT);
-        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 0.5, bounds)
-            .with_zoom_limits(0.5, 2.5);
+        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 0.4, bounds)
+            .with_zoom_limits(0.4, 2.5);
 
         Self {
             input: build_default_input_mapper(),

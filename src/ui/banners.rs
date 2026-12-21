@@ -295,7 +295,10 @@ mod tests {
         // Move Army 2's Banner away from Army 1's Banner so hit rects do not overlap,
         // and place Army 1 Soldiers inside Army 2's Banner box.
         let cap = nations[0].capital_region;
-        let other = map.region(cap).neighbors[0];
+        let other = map
+            .navigable_neighbors(cap)
+            .next()
+            .expect("capital has neighbor");
         crate::sim::army::move_banner(&mut nations[0], 1, other, &map);
         let pin2 = banner_pin_pos(&nations[0].armies[1]);
         pools.spawn_unit(FactionId(0), pin2, ArmyLink::Army(0));

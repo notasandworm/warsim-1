@@ -36,6 +36,19 @@ pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const BRIDGE_PATH_COST: u32 = 10;
 pub const BRIDGE_MOVE_SPEED_MULT: f32 = 1.0;
 
+// --- Reserved Phase 2 Naval Tuning Constants ---
+
+#[allow(dead_code)]
+pub const PORT_BUILD_COST: f32 = 60.0;
+#[allow(dead_code)]
+pub const SEA_LANE_WIDTH_CELLS: usize = 5;
+#[allow(dead_code)]
+pub const SEA_LANE_PATH_COST: u32 = 16;
+#[allow(dead_code)]
+pub const SEA_LANE_MOVE_SPEED_MULT: f32 = 0.75;
+#[allow(dead_code)]
+pub const SEA_LANE_DAMAGE_TAKEN_MULT: f32 = 1.40;
+
 /// Base ground layer stored on every map cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Terrain {
@@ -44,6 +57,8 @@ pub enum Terrain {
     Hills,
     River,
     Cliff,
+    ShallowWater,
+    DeepWater,
 }
 
 /// Optional infrastructure or structure layer placed on top of base `Terrain`.
@@ -81,6 +96,8 @@ impl Terrain {
             Terrain::Hills => "Hills",
             Terrain::River => "River",
             Terrain::Cliff => "Cliff",
+            Terrain::ShallowWater => "Shallow Water",
+            Terrain::DeepWater => "Deep Water",
         }
     }
 
@@ -107,13 +124,15 @@ impl Terrain {
                 damage_dealt_mult: HILLS_DAMAGE_DEALT_MULT,
                 damage_taken_mult: HILLS_DAMAGE_TAKEN_MULT,
             },
-            Terrain::River | Terrain::Cliff => TerrainProps {
-                passable: false,
-                path_cost: IMPASSABLE_PATH_COST,
-                move_speed_mult: IMPASSABLE_MOVE_SPEED_MULT,
-                damage_dealt_mult: 1.0,
-                damage_taken_mult: 1.0,
-            },
+            Terrain::River | Terrain::Cliff | Terrain::ShallowWater | Terrain::DeepWater => {
+                TerrainProps {
+                    passable: false,
+                    path_cost: IMPASSABLE_PATH_COST,
+                    move_speed_mult: IMPASSABLE_MOVE_SPEED_MULT,
+                    damage_dealt_mult: 1.0,
+                    damage_taken_mult: 1.0,
+                }
+            }
         }
     }
 }

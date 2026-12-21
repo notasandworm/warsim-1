@@ -19,6 +19,7 @@
 | **`Left-Click` HUD** | Army Tabs & Force Split | Select Army tabs, click any of the 5 Force Split presets (`100/0`..`0/100`), or click `Retreat Army`. |
 | **Mouse Wheel / Middle-Drag / Arrow Keys** | Camera Pan & Zoom | Controls `PanZoomCamera` zoom and panning across the war-room map. |
 | **`F5`** | Regenerate Map | Starts a new match with the next deterministic map seed. |
+| **`F6`** | Cycle Archetype (Dev) | Cycles between `Inland Sea` (`400x225`) and `Classic` (`320x180`) map archetypes while keeping the current seed. |
 | **`Space`** | Pause / Resume (Dev) | Freezes/resumes fixed simulation ticks while keeping camera pan/zoom and `[F3]` active. |
 | **`F3`** | Debug Overlay (Dev) | Toggles world-space overlay showing unbuilt road blueprints, enemy Army target arrows, and enemy Order/State labels. |
 | **`Esc`** | Quit | Closes the game. |
@@ -47,6 +48,7 @@ pub enum GameAction {
     CamUp,
     CamDown,
     RegenerateMap,
+    CycleArchetype,
     TogglePause,
     ToggleDebugOverlay,
     Quit,
@@ -66,6 +68,7 @@ pub enum GameAction {
 | `BuildRoad` | `Bind::Key(KeyCode::B)` | Paves, queues (pausing auto-training), or cancels road paving on the target owned, supplied region. |
 | `CamLeft / Right / Up / Down` | Arrow keys | Keeps camera pan separate from Army hotkeys. |
 | `RegenerateMap` | `Bind::Key(KeyCode::F5)` | Generates a fresh map seed. |
+| `CycleArchetype` | `Bind::Key(KeyCode::F6)` | Cycles map archetype (`Inland Sea` / `Classic`) keeping the current seed. |
 | `TogglePause` | `Bind::Key(KeyCode::Space)` | Pauses/resumes simulation updates. |
 | `ToggleDebugOverlay` | `Bind::Key(KeyCode::F3)` | Toggles the debug overlay (`src/ui/debug_overlay.rs`). |
 | `Quit` | `Bind::Key(KeyCode::Escape)` | Exits the game. |

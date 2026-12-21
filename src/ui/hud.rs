@@ -78,12 +78,18 @@ pub fn draw_war_room_hud(
     };
 
     let stats_text = format!(
-        "WAR-1  |  Seed {}  |  Gold: {:.0} (+{:.1}/s)  |  Pop: {}/{}  |  {}",
-        seed, player.gold, player.last_income_per_sec, player.pop_used, player.pop_cap, mine_text
+        "WAR-1  |  Seed {} ({})  |  Gold: {:.0} (+{:.1}/s)  |  Pop: {}/{}  |  {}",
+        seed,
+        map.archetype.name(),
+        player.gold,
+        player.last_income_per_sec,
+        player.pop_used,
+        player.pop_cap,
+        mine_text
     );
     draw_ui_text_in_rect(
         &stats_text,
-        Rect::new(TOP_BAR_RECT.x + 18.0, TOP_BAR_RECT.y, 760.0, TOP_BAR_RECT.h),
+        Rect::new(TOP_BAR_RECT.x + 18.0, TOP_BAR_RECT.y, 780.0, TOP_BAR_RECT.h),
         16.0,
         theme.accent,
         TextAlign::Left,
@@ -167,6 +173,9 @@ pub fn draw_war_room_hud(
             reg.stronghold_hp,
             reg.stronghold_max_hp
         )
+    } else if let Some((cx, cy)) = hovered_cell {
+        let c = map.cell(cx, cy);
+        format_tile_label(c.terrain, c.overlay)
     } else {
         "Right-click region or enemy banner".to_string()
     };

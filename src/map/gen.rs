@@ -6,7 +6,7 @@ use coffeebean::toolkit::prelude::SimpleRng;
 use crate::map::grid::{
     BRIDGE_WIDTH_CELLS, BorderEdge, ConnectionKind, FACTION_COUNT, FactionId, Landmass,
     LandmassId, MapArchetype, MapConfig, MapGrid, PortSite, Region, RegionConnection, RegionId,
-    RegionKind, RoadSegment, SeaLaneId, SeaLaneSegment, Terrain, TileOverlay, WaterBody,
+    RegionKind, RoadSegment, Terrain, TileOverlay, WaterBody,
     WaterBodyId,
 };
 
@@ -913,7 +913,10 @@ fn compute_reachable_mask_from(map: &MapGrid, start: (usize, usize)) -> Vec<bool
             }
             let (ux, uy) = (nx as usize, ny as usize);
             let nidx = map.idx(ux, uy);
-            if !visited[nidx] && map.cells[nidx].is_passable() {
+            if !visited[nidx]
+                && map.cells[nidx].is_passable()
+                && map.cells[nidx].region_id.is_some()
+            {
                 visited[nidx] = true;
                 queue.push_back((ux, uy));
             }
@@ -1579,345 +1582,44 @@ fn find_coastal_port_cell(
     Some((land_cell, water_cell))
 }
 
-/// 8-neighbor A* routed strictly through water cells belonging to `wid`.
-/// Favors deeper water (`depth >= 2`) so Sea Lanes curve away from unrelated shorelines.
-fn route_water_lane(
-    map: &MapGrid,
-    start: (usize, usize),
-    goal: (usize, usize),
-    wid: WaterBodyId,
-    scratch: &mut AStarScratch,
-) -> Option<Vec<(usize, usize)>> {
-    let start_idx = map.idx(start.0, start.1);
-    let goal_idx = map.idx(goal.0, goal.1);
-    if map.water_body_ids[start_idx] != Some(wid) || map.water_body_ids[goal_idx] != Some(wid) {
-        return None;
-    }
-    if start == goal {
-        return Some(vec![start]);
-    }
-
-    scratch.begin_search();
-    scratch.set_g(start_idx, 0, start_idx as u32);
-    let h0 = octile_heuristic(start.0, start.1, goal.0, goal.1);
-    scratch.heap.push(Reverse((h0, 0u32, start_idx)));
-
-    const DIRS_8: [(i32, i32, u32); 8] = [
-        (-1, 0, 10),
-        (1, 0, 10),
-        (0, -1, 10),
-        (0, 1, 10),
-        (-1, -1, 14),
-        (1, -1, 14),
-        (-1, 1, 14),
-        (1, 1, 14),
-    ];
-
-    while let Some(Reverse((_f, g, cur_idx))) = scratch.heap.pop() {
-        if g > scratch.get_g(cur_idx) {
-            continue;
-        }
-        if cur_idx == goal_idx {
-            let mut path = Vec::new();
-            let mut trace = goal_idx;
-            loop {
-                let px = trace % map.width;
-                let py = trace / map.width;
-                path.push((px, py));
-                if trace == start_idx {
-                    break;
-                }
-                trace = scratch.parent[trace] as usize;
-            }
-            path.reverse();
-            return Some(path);
-        }
-
-        let x = cur_idx % map.width;
-        let y = cur_idx / map.width;
-        for &(dx, dy, base_cost) in &DIRS_8 {
-            let nx = x as i32 + dx;
-            let ny = y as i32 + dy;
-            if !map.in_bounds(nx, ny) {
-                continue;
-            }
-            let (ux, uy) = (nx as usize, ny as usize);
-            let nidx = map.idx(ux, uy);
-            if map.cells[nidx].region_id.is_some() || map.water_body_ids[nidx] != Some(wid) {
-                continue;
-            }
-            if dx != 0 && dy != 0 {
-                let c1 = map.water_body_ids[map.idx(ux, y)] == Some(wid);
-                let c2 = map.water_body_ids[map.idx(x, uy)] == Some(wid);
-                if !c1 || !c2 {
-                    continue;
-                }
-            }
-            let depth_penalty = if map.water_depth[nidx] <= 1 { 4 } else { 0 };
-            let next_g = g.saturating_add(base_cost + depth_penalty);
-            if next_g < scratch.get_g(nidx) {
-                scratch.set_g(nidx, next_g, cur_idx as u32);
-                let f = next_g.saturating_add(octile_heuristic(ux, uy, goal.0, goal.1));
-                scratch.heap.push(Reverse((f, next_g, nidx)));
-            }
-        }
-    }
-    None
-}
-
-/// Expands a water centerline into a 5-cell-wide navigable Sea Lane corridor.
-fn expand_sea_lane_corridor(
-    map: &MapGrid,
-    centerline: &[(usize, usize)],
-    land_a: (usize, usize),
-    land_b: (usize, usize),
-    wid: WaterBodyId,
-) -> Vec<(usize, usize)> {
-    let mut cells = Vec::with_capacity(centerline.len() * 12);
-    for &(cx, cy) in centerline.iter().chain([land_a, land_b].iter()) {
-        for dy in -2i32..=2 {
-            for dx in -2i32..=2 {
-                if dx * dx + dy * dy > 5 {
-                    continue;
-                }
-                let nx = cx as i32 + dx;
-                let ny = cy as i32 + dy;
-                if !map.in_bounds(nx, ny) {
-                    continue;
-                }
-                let (ux, uy) = (nx as usize, ny as usize);
-                let idx = map.idx(ux, uy);
-                if map.cells[idx].region_id.is_none() && map.water_body_ids[idx] == Some(wid) {
-                    cells.push((ux, uy));
-                }
-            }
-        }
-    }
-    cells.sort_unstable();
-    cells.dedup();
-    cells
-}
-
-/// Stage 8: Place orthogonal coastal `PortSite`s and inactive 5-cell-wide `SeaLaneSegment`s.
-fn place_ports_and_sea_lanes(map: &mut MapGrid) {
+/// Stage 8: Assign a shoreline `PortSite` to every coastal region so players can turn any
+/// owned coastal beachhead into a Port-to-Port supply hub.
+fn assign_coastal_port_sites(map: &mut MapGrid) {
     if map.water_bodies.is_empty() {
         return;
     }
 
-    let mut pairs: Vec<(RegionId, RegionId, WaterBodyId)> = Vec::new();
-    let mut used_regions: BTreeSet<RegionId> = BTreeSet::new();
-
-    match map.archetype {
-        MapArchetype::Classic => return,
-        MapArchetype::TwinContinents if map.landmasses.len() >= 2 => {
-            // Find the largest water body touching both continents.
-            let mut best_wid: Option<(WaterBodyId, usize)> = None;
-            for wb in &map.water_bodies {
-                let touches_0 = map
-                    .regions
-                    .iter()
-                    .any(|r| r.landmass_id == 0 && r.coastal_water_bodies.contains(&wb.id));
-                let touches_1 = map
-                    .regions
-                    .iter()
-                    .any(|r| r.landmass_id == 1 && r.coastal_water_bodies.contains(&wb.id));
-                if touches_0 && touches_1 && best_wid.is_none_or(|(_, c)| wb.cell_count > c) {
-                    best_wid = Some((wb.id, wb.cell_count));
-                }
-            }
-            let Some((wid, _)) = best_wid else {
-                return;
-            };
-
-            let side_a: Vec<RegionId> = map
-                .regions
-                .iter()
-                .filter(|r| r.landmass_id == 0 && r.coastal_water_bodies.contains(&wid))
-                .map(|r| r.id)
-                .collect();
-            let side_b: Vec<RegionId> = map
-                .regions
-                .iter()
-                .filter(|r| r.landmass_id == 1 && r.coastal_water_bodies.contains(&wid))
-                .map(|r| r.id)
-                .collect();
-
-            // Select up to 3 well-spaced crossing pairs across north, center, and south bands.
-            let h = map.height as f32;
-            let bands = [(0.08 * h, 0.36 * h), (0.36 * h, 0.64 * h), (0.64 * h, 0.92 * h)];
-            for &(y_lo, y_hi) in &bands {
-                let mut best: Option<(RegionId, RegionId, f32)> = None;
-                for &ra in &side_a {
-                    if used_regions.contains(&ra) {
-                        continue;
-                    }
-                    let ca = map.region(ra).center_cell;
-                    let ay = ca.1 as f32;
-                    if ay < y_lo || ay > y_hi {
-                        continue;
-                    }
-                    for &rb in &side_b {
-                        if used_regions.contains(&rb) {
-                            continue;
-                        }
-                        let cb = map.region(rb).center_cell;
-                        let by = cb.1 as f32;
-                        if by < y_lo || by > y_hi {
-                            continue;
-                        }
-                        let d2 = dist_sq_f32(ca.0 as f32, ay, cb.0 as f32, by);
-                        if best.is_none_or(|(_, _, bd)| d2 < bd) {
-                            best = Some((ra, rb, d2));
-                        }
-                    }
-                }
-                if let Some((ra, rb, _)) = best {
-                    used_regions.insert(ra);
-                    used_regions.insert(rb);
-                    pairs.push((ra, rb, wid));
-                }
-            }
-
-            // Fallback if any band was sparse: ensure at least 2 crossing pairs.
-            while pairs.len() < 2 {
-                let mut best: Option<(RegionId, RegionId, f32)> = None;
-                for &ra in &side_a {
-                    if used_regions.contains(&ra) {
-                        continue;
-                    }
-                    let ca = map.region(ra).center_cell;
-                    for &rb in &side_b {
-                        if used_regions.contains(&rb) {
-                            continue;
-                        }
-                        let cb = map.region(rb).center_cell;
-                        let d2 = dist_sq_f32(ca.0 as f32, ca.1 as f32, cb.0 as f32, cb.1 as f32);
-                        if best.is_none_or(|(_, _, bd)| d2 < bd) {
-                            best = Some((ra, rb, d2));
-                        }
-                    }
-                }
-                let Some((ra, rb, _)) = best else {
-                    break;
-                };
-                used_regions.insert(ra);
-                used_regions.insert(rb);
-                pairs.push((ra, rb, wid));
-            }
-        }
-        MapArchetype::InlandSea | MapArchetype::TwinContinents => {
-            // Pick the largest interior water body (inland sea).
-            let wid = map
-                .water_bodies
-                .iter()
-                .filter(|wb| !wb.touches_map_edge)
-                .max_by_key(|wb| wb.cell_count)
-                .map(|wb| wb.id)
-                .or_else(|| {
-                    map.water_bodies
-                        .iter()
-                        .max_by_key(|wb| wb.cell_count)
-                        .map(|wb| wb.id)
-                });
-            let Some(wid) = wid else {
-                return;
-            };
-
-            let coastal: Vec<RegionId> = map
-                .regions
-                .iter()
-                .filter(|r| r.coastal_water_bodies.contains(&wid))
-                .map(|r| r.id)
-                .collect();
-            if coastal.len() < 2 {
-                return;
-            }
-
-            let cx = map.width as f32 * 0.5;
-            let cy = map.height as f32 * 0.5;
-            let pick_nearest_dir = |dx: f32, dy: f32, used: &BTreeSet<RegionId>| -> Option<RegionId> {
-                coastal
-                    .iter()
-                    .copied()
-                    .filter(|rid| !used.contains(rid))
-                    .max_by(|&a, &b| {
-                        let ca = map.region(a).center_cell;
-                        let cb = map.region(b).center_cell;
-                        let pa = (ca.0 as f32 - cx) * dx + (ca.1 as f32 - cy) * dy;
-                        let pb = (cb.0 as f32 - cx) * dx + (cb.1 as f32 - cy) * dy;
-                        pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
-                    })
-            };
-
-            if let (Some(w_r), Some(e_r)) = (
-                pick_nearest_dir(-1.0, 0.0, &used_regions),
-                pick_nearest_dir(1.0, 0.0, &used_regions),
-            ) && w_r != e_r
-            {
-                used_regions.insert(w_r);
-                used_regions.insert(e_r);
-                pairs.push((w_r, e_r, wid));
-            }
-
-            if let Some(n_r) = pick_nearest_dir(0.0, -1.0, &used_regions) {
-                used_regions.insert(n_r);
-                if let Some(s_r) = pick_nearest_dir(0.0, 1.0, &used_regions) {
-                    used_regions.insert(s_r);
-                    pairs.push((n_r, s_r, wid));
-                }
-            }
-        }
-    }
-
-    let mut scratch = AStarScratch::new(map.width * map.height);
-    for (a, b, wid) in pairs {
-        let b_center = map.region(b).center_cell;
-        let Some((land_a, water_a)) = find_coastal_port_cell(map, a, wid, b_center) else {
-            continue;
+    for rid in 0..map.regions.len() {
+        let (is_coastal, center_cell, wbs) = {
+            let r = &map.regions[rid];
+            (r.is_coastal, r.center_cell, r.coastal_water_bodies.clone())
         };
-        let Some((land_b, water_b)) = find_coastal_port_cell(map, b, wid, land_a) else {
-            continue;
-        };
-        let Some(centerline) = route_water_lane(map, water_a, water_b, wid, &mut scratch) else {
-            continue;
-        };
-        let cells = expand_sea_lane_corridor(map, &centerline, land_a, land_b, wid);
-        if cells.is_empty() {
+        if !is_coastal || wbs.is_empty() {
             continue;
         }
+        // Prefer the largest bordering water body for each coastal region.
+        let primary_wid = wbs
+            .iter()
+            .copied()
+            .max_by_key(|&wid| {
+                map.water_bodies
+                    .iter()
+                    .find(|wb| wb.id == wid)
+                    .map_or(0, |wb| wb.cell_count)
+            })
+            .unwrap_or(wbs[0]);
 
-        let lane_id = map.sea_lanes.len() as SeaLaneId;
-        map.sea_lanes.push(SeaLaneSegment {
-            id: lane_id,
-            a,
-            b,
-            water_body_id: wid,
-            centerline,
-            cells,
-            active: false,
-        });
-
-        let world_a = map.cell_to_world_center(land_a.0, land_a.1);
-        let world_b = map.cell_to_world_center(land_b.0, land_b.1);
-        map.regions[a as usize].port = Some(PortSite {
-            cell: land_a,
-            world: world_a,
-            water_body_id: wid,
+        let Some((land_cell, _water_cell)) =
+            find_coastal_port_cell(map, rid as RegionId, primary_wid, center_cell)
+        else {
+            continue;
+        };
+        let world = map.cell_to_world_center(land_cell.0, land_cell.1);
+        map.regions[rid].port = Some(PortSite {
+            cell: land_cell,
+            world,
+            water_body_id: primary_wid,
             built: false,
-        });
-        map.regions[b as usize].port = Some(PortSite {
-            cell: land_b,
-            world: world_b,
-            water_body_id: wid,
-            built: false,
-        });
-        map.regions[a as usize].connections.push(RegionConnection {
-            neighbor: b,
-            kind: ConnectionKind::SeaLane(lane_id),
-        });
-        map.regions[b as usize].connections.push(RegionConnection {
-            neighbor: a,
-            kind: ConnectionKind::SeaLane(lane_id),
         });
     }
 }
@@ -1940,7 +1642,7 @@ pub fn generate_map_with(seed: u64, archetype: MapArchetype) -> MapGrid {
     let center_cells: Vec<(usize, usize)> = map.regions.iter().map(|r| r.center_cell).collect();
     carve_land_barriers_and_bridges(&mut map, &edge_cells, &edge_keys, &center_cells, &mut rng);
     build_typed_connections(&mut map);
-    place_ports_and_sea_lanes(&mut map);
+    assign_coastal_port_sites(&mut map);
 
     stamp_terrain_blobs(&mut map, &mut rng, &center_cells, Terrain::Forest, FOREST_BLOB_COUNT);
     stamp_terrain_blobs(&mut map, &mut rng, &center_cells, Terrain::Hills, HILLS_BLOB_COUNT);
@@ -2096,18 +1798,13 @@ mod tests {
     }
 
     #[test]
-    fn test_twin_continents_ports_and_cross_water_connectivity() {
+    fn test_twin_continents_ports_and_free_cross_water_reachability() {
         for seed in [1337u64, 42, 2025, 777] {
-            let mut map = generate_map_with(seed, MapArchetype::TwinContinents);
+            let map = generate_map_with(seed, MapArchetype::TwinContinents);
             assert_eq!(map.landmasses.len(), 2, "seed {seed}: expected 2 continents");
             assert!(
-                !map.is_all_regions_reachable(),
-                "seed {seed}: continents should start disconnected before building a port"
-            );
-            assert!(
-                map.sea_lanes.len() >= 2,
-                "seed {seed}: expected at least 2 crossing sea lanes, got {}",
-                map.sea_lanes.len()
+                map.is_all_regions_reachable(),
+                "seed {seed}: free amphibious water should allow reaching both continents without ports"
             );
 
             // Each continent should host 2 Capitals.
@@ -2124,14 +1821,24 @@ mod tests {
             assert_eq!(caps_lm0, 2, "seed {seed}: expected 2 capitals on continent 0");
             assert_eq!(caps_lm1, 2, "seed {seed}: expected 2 capitals on continent 1");
 
-            // Building a Port at either endpoint activates its Sea Lane and connects the continents.
-            let port_a = map.sea_lanes[0].a;
-            assert!(map.build_port_for_region(port_a) > 0);
-            assert!(map.sea_lanes[0].active);
-            assert!(
-                map.is_all_regions_reachable(),
-                "seed {seed}: building a port should make both continents reachable"
-            );
+            // Every coastal region should receive an unbuilt shoreline PortSite.
+            for r in &map.regions {
+                if r.is_coastal {
+                    let port = r.port.expect("coastal region must have a PortSite");
+                    assert!(!port.built);
+                    assert_eq!(
+                        map.cell(port.cell.0, port.cell.1).region_id,
+                        Some(r.id),
+                        "port cell must sit inside its own region"
+                    );
+                    assert!(
+                        map.cell(port.cell.0, port.cell.1).is_passable(),
+                        "port cell must be passable"
+                    );
+                } else {
+                    assert!(r.port.is_none(), "inland region should not have a PortSite");
+                }
+            }
         }
     }
 

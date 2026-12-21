@@ -183,7 +183,27 @@ pub fn update_macro_ai(
         let dist_from_cap = graph_distances_from(map, my_cap);
         let p = brain.personality;
 
-        // Score every candidate region (owned border regions + adjacent neutral/enemy regions).
+        // Precompute coastal WaterBodyIds touched by owned regions and whether land targets exist.
+        let mut my_coastal_wbs: Vec<u16> = Vec::new();
+        let mut has_land_expansion = false;
+        for region in &map.regions {
+            if region.owner == Some(brain.faction) {
+                for &wb in &region.coastal_water_bodies {
+                    if !my_coastal_wbs.contains(&wb) {
+                        my_coastal_wbs.push(wb);
+                    }
+                }
+                if map
+                    .land_neighbors(region.id)
+                    .any(|n| map.region(n).owner != Some(brain.faction))
+                {
+                    has_land_expansion = true;
+                }
+            }
+        }
+
+        // Score every candidate region (owned border regions, land neighbors, and opportunistic
+        // amphibious targets across shared WaterBodyIds).
         let mut candidates: Vec<(RegionId, f32)> = Vec::new();
         for region in &map.regions {
             let rid = region.id;
@@ -201,7 +221,7 @@ pub fn update_macro_ai(
 
             if region.owner == Some(brain.faction) {
                 let is_border = map
-                    .navigable_neighbors(rid)
+                    .land_neighbors(rid)
                     .any(|n| map.region(n).owner != Some(brain.faction));
                 if !is_border && enemy_units == 0.0 && rid != my_cap {
                     continue;
@@ -224,9 +244,16 @@ pub fn update_macro_ai(
                 candidates.push((rid, score));
             } else {
                 let touches_mine = map
-                    .navigable_neighbors(rid)
+                    .land_neighbors(rid)
                     .any(|n| map.region(n).owner == Some(brain.faction));
-                if !touches_mine {
+                let shares_water_body = !touches_mine
+                    && region
+                        .coastal_water_bodies
+                        .iter()
+                        .any(|wb| my_coastal_wbs.contains(wb));
+                let allow_amphibious =
+                    shares_water_body && (!has_land_expansion || enemy_units == 0.0);
+                if !touches_mine && !allow_amphibious {
                     continue;
                 }
 
@@ -251,6 +278,10 @@ pub fn update_macro_ai(
                     }
                 };
 
+                if allow_amphibious && has_land_expansion {
+                    // Land-first penalty so amphibious raids are opportunistic rather than constant.
+                    score -= 18.0;
+                }
                 score -= enemy_units * 1.4;
                 score += my_units * 0.6;
                 score -= dist * 3.0;
@@ -340,14 +371,10 @@ pub fn update_macro_ai(
         };
         set_force_split(nation, desired_split, pools);
 
-        // Queue a Port build order when holding a supplied unbuilt Port site and seeking
-        // cross-water expansion (or when flush with Gold).
+        // Queue a Port build order on both shores to establish Port-to-Port overseas Supply:
+        // 1. Prioritize an unsupplied coastal beachhead with an unbuilt Port.
+        // 2. Otherwise build a home coastal Port when crossing a WaterBodyId or flush with Gold.
         if nation.build_queue.is_empty() {
-            let owned_count = map
-                .regions
-                .iter()
-                .filter(|r| r.owner == Some(brain.faction))
-                .count();
             let my_landmasses: Vec<u16> = map
                 .regions
                 .iter()
@@ -358,29 +385,47 @@ pub fn update_macro_ai(
                 r.owner != Some(brain.faction) && my_landmasses.contains(&r.landmass_id)
             });
 
-            if !has_local_expansion
-                || nation.gold >= crate::map::grid::PORT_BUILD_COST
-                || (owned_count >= 3 && nation.gold >= 45.0)
+            let unsupplied_beachhead_port = map
+                .regions
+                .iter()
+                .find(|r| !r.supplied && map.is_port_buildable(r.id, brain.faction))
+                .map(|r| r.id);
+
+            let home_port = if unsupplied_beachhead_port.is_none()
+                && (!has_local_expansion || nation.gold >= crate::map::grid::PORT_BUILD_COST)
             {
-                let best_port = map
+                let my_cap_lm = map.region(my_cap).landmass_id;
+                let overseas_wbs: Vec<u16> = map
                     .regions
                     .iter()
-                    .filter(|r| map.is_port_buildable(r.id, brain.faction))
-                    .filter_map(|r| {
-                        let lane = map
-                            .sea_lanes
-                            .iter()
-                            .find(|s| !s.active && (s.a == r.id || s.b == r.id))?;
-                        let other_rid = if lane.a == r.id { lane.b } else { lane.a };
-                        let cross_landmass = map.region(other_rid).landmass_id != r.landmass_id;
-                        Some((r.id, cross_landmass))
-                    })
-                    .max_by_key(|&(_, cross)| cross)
-                    .map(|(rid, _)| rid);
+                    .filter(|r| r.owner == Some(brain.faction) && r.landmass_id != my_cap_lm)
+                    .flat_map(|r| r.coastal_water_bodies.iter().copied())
+                    .collect();
 
-                if let Some(port_rid) = best_port {
-                    nation.build_queue.push_back(BuildOrder::Port(port_rid));
-                }
+                map.regions
+                    .iter()
+                    .filter(|r| r.supplied && map.is_port_buildable(r.id, brain.faction))
+                    .filter_map(|r| {
+                        let wb = r.port?.water_body_id;
+                        let already_built_on_wb = map.regions.iter().any(|o| {
+                            o.owner == Some(brain.faction)
+                                && o.landmass_id == r.landmass_id
+                                && o.port.is_some_and(|p| p.built && p.water_body_id == wb)
+                        });
+                        if already_built_on_wb {
+                            return None;
+                        }
+                        let priority = if overseas_wbs.contains(&wb) { 2 } else { 1 };
+                        Some((r.id, priority))
+                    })
+                    .max_by_key(|&(_, prio)| prio)
+                    .map(|(rid, _)| rid)
+            } else {
+                None
+            };
+
+            if let Some(port_rid) = unsupplied_beachhead_port.or(home_port) {
+                nation.build_queue.push_back(BuildOrder::Port(port_rid));
             }
         }
     }
@@ -698,9 +743,14 @@ mod tests {
         let mut events = EventQueue::new();
         let mut rng = SimpleRng::new(77);
 
-        // Give the faction whose Capital shares a landmass with port_rid a supplied coastal Port
-        // site and enough Gold so the skirmish reliably tests AI Port queueing and activation.
-        let port_rid = map.sea_lanes[0].a;
+        // Give the faction whose Capital shares a landmass with port_rid a coastal Port site
+        // and enough Gold so the skirmish reliably tests AI Port queueing and activation.
+        let port_rid = map
+            .regions
+            .iter()
+            .find(|r| r.port.is_some() && r.kind != RegionKind::Capital)
+            .expect("TwinContinents has a non-capital coastal port site")
+            .id;
         let port_lm = map.region(port_rid).landmass_id;
         let port_faction = map
             .regions
@@ -725,8 +775,10 @@ mod tests {
         }
 
         assert!(
-            map.sea_lanes.iter().any(|s| s.active),
-            "expected AI to build a port and activate at least one sea lane on TwinContinents"
+            map.regions
+                .iter()
+                .any(|r| r.port.is_some_and(|p| p.built)),
+            "expected AI to build at least one port on TwinContinents"
         );
         for (_, pos) in pools.positions.iter() {
             assert!(pos.x.is_finite() && pos.y.is_finite(), "unit position became non-finite");

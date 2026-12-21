@@ -50,6 +50,9 @@ pub struct UnitPools {
     pub army_links: SparseSet<ArmyLink>,
     pub attack_timers: SparseSet<f32>,
     pub hit_flashes: SparseSet<f32>,
+    /// Remaining seconds of post-landing disembark debuff.
+    /// Only inserted for units crossing water or recently landed on non-friendly-Port land.
+    pub disembark_debuff: SparseSet<f32>,
 }
 
 impl UnitPools {
@@ -65,6 +68,7 @@ impl UnitPools {
             army_links: SparseSet::new(),
             attack_timers: SparseSet::new(),
             hit_flashes: SparseSet::new(),
+            disembark_debuff: SparseSet::new(),
         }
     }
 
@@ -100,6 +104,7 @@ impl UnitPools {
         let army_links = &mut self.army_links;
         let attack_timers = &mut self.attack_timers;
         let hit_flashes = &mut self.hit_flashes;
+        let disembark_debuff = &mut self.disembark_debuff;
 
         self.despawns.flush(&mut self.allocator, |id| {
             positions.remove(id);
@@ -110,6 +115,7 @@ impl UnitPools {
             army_links.remove(id);
             attack_timers.remove(id);
             hit_flashes.remove(id);
+            disembark_debuff.remove(id);
         });
     }
 
@@ -123,6 +129,7 @@ impl UnitPools {
         assert_no_leaks(&self.allocator, &self.army_links, "army_links");
         assert_no_leaks(&self.allocator, &self.attack_timers, "attack_timers");
         assert_no_leaks(&self.allocator, &self.hit_flashes, "hit_flashes");
+        assert_no_leaks(&self.allocator, &self.disembark_debuff, "disembark_debuff");
     }
 }
 

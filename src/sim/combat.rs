@@ -2,6 +2,10 @@ use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2
 
 use crate::map::flow_field::FlowField;
 use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionKind, Terrain};
+use crate::map::types_terrain::{
+    DISEMBARK_DAMAGE_DEALT_MULT, DISEMBARK_DAMAGE_TAKEN_MULT, DISEMBARK_DEBUFF_DURATION,
+    DISEMBARK_MOVE_SPEED_MULT,
+};
 use crate::sim::army::{NationState, recompute_army_supply, resolve_intercept_orders};
 use crate::sim::ecs::{
     ArmyLink, CombatState, SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE,
@@ -40,6 +44,7 @@ pub struct CombatWorld {
     pending_damage: Vec<PendingDamage>,
     next_positions: Vec<(EntityId, Vec2, Vec2)>,
     next_states: Vec<(EntityId, CombatState)>,
+    expired_debuffs: Vec<EntityId>,
     enemy_in_region: Vec<bool>,
     besiegers: Vec<[u16; FACTION_COUNT]>,
 }
@@ -61,6 +66,7 @@ impl CombatWorld {
             pending_damage: Vec::with_capacity(64),
             next_positions: Vec::with_capacity(256),
             next_states: Vec::with_capacity(128),
+            expired_debuffs: Vec::with_capacity(64),
             enemy_in_region: Vec::with_capacity(64),
             besiegers: Vec::with_capacity(64),
         }
@@ -88,6 +94,13 @@ fn has_clear_path(map: &MapGrid, a: Vec2, b: Vec2) -> bool {
         }
     }
     true
+}
+
+fn is_friendly_built_port_region(map: &MapGrid, pos: Vec2, faction: FactionId) -> bool {
+    map.region_at_world(pos).is_some_and(|rid| {
+        let reg = map.region(rid);
+        reg.owner == Some(faction) && reg.port.is_some_and(|p| p.built)
+    })
 }
 
 fn slide_move(map: &MapGrid, pos: Vec2, delta: Vec2) -> Vec2 {
@@ -265,12 +278,20 @@ pub fn step_combat(
         }
 
         // 4-state Micro AI steering and attack logic.
-        let unit_props = map
+        let (unit_terrain, unit_props) = map
             .world_to_cell(pos)
-            .map(|(cx, cy)| map.cell(cx, cy).props())
-            .unwrap_or_else(|| Terrain::Plains.props());
+            .map(|(cx, cy)| {
+                let c = map.cell(cx, cy);
+                (c.terrain, c.props())
+            })
+            .unwrap_or_else(|| (Terrain::Plains, Terrain::Plains.props()));
+        let unit_on_water = unit_terrain.is_water();
+        let unit_disembarking = !unit_on_water && pools.disembark_debuff.get(id).is_some();
         let mut desired_vel = Vec2::ZERO;
-        let speed = SOLDIER_MOVE_SPEED * unit_props.move_speed_mult;
+        let mut speed = SOLDIER_MOVE_SPEED * unit_props.move_speed_mult;
+        if unit_disembarking {
+            speed *= DISEMBARK_MOVE_SPEED_MULT;
+        }
         let range = SOLDIER_ATTACK_RANGE;
 
         match state {
@@ -325,13 +346,24 @@ pub fn step_combat(
                     if dist > range * 1.25 {
                         state = CombatState::Engaging(target);
                     } else if atk_timer <= 0.0 {
-                        let target_props = map
+                        let (target_terrain, target_props) = map
                             .world_to_cell(tpos)
-                            .map(|(cx, cy)| map.cell(cx, cy).props())
-                            .unwrap_or_else(|| Terrain::Plains.props());
+                            .map(|(cx, cy)| {
+                                let c = map.cell(cx, cy);
+                                (c.terrain, c.props())
+                            })
+                            .unwrap_or_else(|| (Terrain::Plains, Terrain::Plains.props()));
+                        let target_disembarking = !target_terrain.is_water()
+                            && pools.disembark_debuff.get(target).is_some();
                         let mut dmg = SOLDIER_ATTACK_DAMAGE
                             * unit_props.damage_dealt_mult
                             * target_props.damage_taken_mult;
+                        if unit_disembarking {
+                            dmg *= DISEMBARK_DAMAGE_DEALT_MULT;
+                        }
+                        if target_disembarking {
+                            dmg *= DISEMBARK_DAMAGE_TAKEN_MULT;
+                        }
                         if !army_supplied {
                             dmg *= UNSUPPLIED_DAMAGE_MULTIPLIER;
                         }
@@ -386,6 +418,32 @@ pub fn step_combat(
     }
     for &(id, state) in &combat.next_states {
         pools.combat_states.insert(id, state);
+    }
+
+    // 3b. Sparse-set disembark debuff lifecycle: tick existing entries only (O(active)),
+    // refresh for units currently on water, and clear immediately in friendly built-Port regions.
+    combat.expired_debuffs.clear();
+    for (id, timer) in pools.disembark_debuff.iter_mut() {
+        *timer -= dt;
+        if *timer <= 0.0 {
+            combat.expired_debuffs.push(id);
+        }
+    }
+    for &id in &combat.expired_debuffs {
+        pools.disembark_debuff.remove(id);
+    }
+    for &(id, pos, _) in &combat.next_positions {
+        let on_water = map
+            .world_to_cell(pos)
+            .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
+        if on_water {
+            pools.disembark_debuff.insert(id, DISEMBARK_DEBUFF_DURATION);
+        } else if pools.disembark_debuff.get(id).is_some()
+            && let Some(unit) = pools.units.get(id)
+            && is_friendly_built_port_region(map, pos, unit.faction)
+        {
+            pools.disembark_debuff.remove(id);
+        }
     }
 
     // 4. Apply combat damage, trigger hit flash, and despawn dead units.
@@ -897,7 +955,7 @@ mod tests {
         use crate::map::grid::Region;
 
         let mut map = MapGrid::new(24, 10);
-        // Island A: x in 1..=7, y in 2..=7; Island B: x in 16..=22, y in 2..=7; water in between.
+        // Island A: x in 1..=7, y in 2..=7; Island B: x in 16..=22, y in 2..=7; impassable Cliff wall in between.
         for y in 0..10 {
             for x in 0..24 {
                 if (1..=7).contains(&x) && (2..=7).contains(&y) {
@@ -907,7 +965,7 @@ mod tests {
                     map.cell_mut(x, y).terrain = Terrain::Plains;
                     map.cell_mut(x, y).region_id = Some(1);
                 } else {
-                    map.cell_mut(x, y).terrain = Terrain::DeepWater;
+                    map.cell_mut(x, y).terrain = Terrain::Cliff;
                     map.cell_mut(x, y).region_id = None;
                 }
             }
@@ -924,7 +982,7 @@ mod tests {
             mine_ramp: 0.0,
             cell_count: 42,
             landmass_id: 0,
-            is_coastal: true,
+            is_coastal: false,
             coastal_water_bodies: Vec::new(),
             port: None,
             connections: Vec::new(),
@@ -941,7 +999,7 @@ mod tests {
             mine_ramp: 0.0,
             cell_count: 42,
             landmass_id: 1,
-            is_coastal: true,
+            is_coastal: false,
             coastal_water_bodies: Vec::new(),
             port: None,
             connections: Vec::new(),
@@ -976,23 +1034,27 @@ mod tests {
         let end_pos = *pools.positions.get(soldier).unwrap();
         assert!(
             end_pos.distance(start_pos) < 1.0,
-            "unreachable soldier should hold position instead of ramming shoreline (moved from {start_pos:?} to {end_pos:?})"
+            "unreachable soldier should hold position instead of ramming barrier (moved from {start_pos:?} to {end_pos:?})"
         );
     }
 
     #[test]
-    fn test_sea_lane_move_speed_and_damage_taken_modifiers() {
+    fn test_water_crossing_modifiers_and_disembark_debuff_lifecycle() {
+        use crate::map::grid::{PortSite, Region};
         use crate::map::types_terrain::{
-            SEA_LANE_DAMAGE_TAKEN_MULT, SEA_LANE_MOVE_SPEED_MULT, TileOverlay,
+            DEEP_WATER_MOVE_SPEED_MULT, SHALLOW_WATER_MOVE_SPEED_MULT, WATER_DAMAGE_DEALT_MULT,
+            WATER_DAMAGE_TAKEN_MULT,
         };
         use crate::sim::army::move_banner_to_world;
 
-        let (mut map, mut nations) = make_flat_combat_map(40, 12);
-        // Lane A (y=3): Plains baseline; Lane B (y=7): DeepWater with active SeaLane overlay.
+        let (mut map, mut nations) = make_flat_combat_map(40, 16);
+        // Lane y=3: Plains baseline
+        // Lane y=7: ShallowWater
+        // Lane y=11: DeepWater
         for x in 0..40 {
             map.cell_mut(x, 3).terrain = Terrain::Plains;
-            map.cell_mut(x, 7).terrain = Terrain::DeepWater;
-            map.cell_mut(x, 7).overlay = Some(TileOverlay::SeaLane);
+            map.cell_mut(x, 7).terrain = Terrain::ShallowWater;
+            map.cell_mut(x, 11).terrain = Terrain::DeepWater;
         }
 
         let mut pools = UnitPools::new();
@@ -1003,39 +1065,116 @@ mod tests {
         move_banner_to_world(&mut nations[0], 0, target_world, &map, &mut pools);
 
         let u_plains = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 3), ArmyLink::Army(0));
-        let u_sea = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 7), ArmyLink::Army(0));
+        let u_shallow = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 7), ArmyLink::Army(0));
+        let u_deep = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 11), ArmyLink::Army(0));
 
         step_combat(0.05, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
 
         let spd_plains = pools.velocities.get(u_plains).unwrap().length();
-        let spd_sea = pools.velocities.get(u_sea).unwrap().length();
+        let spd_shallow = pools.velocities.get(u_shallow).unwrap().length();
+        let spd_deep = pools.velocities.get(u_deep).unwrap().length();
         assert!(
-            (spd_sea / spd_plains - SEA_LANE_MOVE_SPEED_MULT).abs() < 0.05,
-            "expected sea lane speed ratio ~{SEA_LANE_MOVE_SPEED_MULT}, got {}",
-            spd_sea / spd_plains
+            (spd_shallow / spd_plains - SHALLOW_WATER_MOVE_SPEED_MULT).abs() < 0.05,
+            "unexpected shallow water speed ratio: {}",
+            spd_shallow / spd_plains
         );
+        assert!(
+            (spd_deep / spd_plains - DEEP_WATER_MOVE_SPEED_MULT).abs() < 0.05,
+            "unexpected deep water speed ratio: {}",
+            spd_deep / spd_plains
+        );
+        // Water units should have sparse-set disembark_debuff populated; land unit should not.
+        assert!(pools.disembark_debuff.get(u_plains).is_none());
+        assert!(pools.disembark_debuff.get(u_shallow).is_some());
+        assert!(pools.disembark_debuff.get(u_deep).is_some());
 
-        // Duel test: compare damage taken on Plains vs. SeaLane.
+        // Compare combat damage: Plains vs Plains, Water vs Water, Disembarking vs Plains.
         let mut pools2 = UnitPools::new();
         let mut combat2 = CombatWorld::new(map.world_width(), map.world_height());
         let a_p = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(10, 3), ArmyLink::Army(0));
         let d_p = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(10, 3) + vec2(4.0, 0.0), ArmyLink::Army(0));
-        let a_s = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(10, 7), ArmyLink::Army(0));
-        let d_s = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(10, 7) + vec2(4.0, 0.0), ArmyLink::Army(0));
+        let a_w = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(10, 11), ArmyLink::Army(0));
+        let d_w = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(10, 11) + vec2(4.0, 0.0), ArmyLink::Army(0));
+        let a_d = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(16, 3), ArmyLink::Army(0));
+        let d_d = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(16, 3) + vec2(4.0, 0.0), ArmyLink::Army(0));
+        let a_ds = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(22, 3), ArmyLink::Army(0));
+        let d_ds = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(22, 3) + vec2(4.0, 0.0), ArmyLink::Army(0));
+        pools2.disembark_debuff.insert(d_d, DISEMBARK_DEBUFF_DURATION);
+        pools2.disembark_debuff.insert(a_ds, DISEMBARK_DEBUFF_DURATION);
         pools2.combat_states.insert(a_p, CombatState::Fighting(d_p));
         pools2.combat_states.insert(d_p, CombatState::Fighting(a_p));
-        pools2.combat_states.insert(a_s, CombatState::Fighting(d_s));
-        pools2.combat_states.insert(d_s, CombatState::Fighting(a_s));
+        pools2.combat_states.insert(a_w, CombatState::Fighting(d_w));
+        pools2.combat_states.insert(d_w, CombatState::Fighting(a_w));
+        pools2.combat_states.insert(a_d, CombatState::Fighting(d_d));
+        pools2.combat_states.insert(d_d, CombatState::Fighting(a_d));
+        pools2.combat_states.insert(a_ds, CombatState::Fighting(d_ds));
+        pools2.combat_states.insert(d_ds, CombatState::Fighting(a_ds));
 
         let start_hp = pools2.health.get(d_p).unwrap().hp;
         step_combat(0.05, &mut map, &mut nations, &mut pools2, &mut combat2, &mut events);
 
         let dmg_plains = start_hp - pools2.health.get(d_p).unwrap().hp;
-        let dmg_sea = start_hp - pools2.health.get(d_s).unwrap().hp;
+        let dmg_water = start_hp - pools2.health.get(d_w).unwrap().hp;
+        let dmg_vs_disembark = start_hp - pools2.health.get(d_d).unwrap().hp;
+        let dmg_from_disembark = start_hp - pools2.health.get(d_ds).unwrap().hp;
         assert!(
-            (dmg_sea - dmg_plains * SEA_LANE_DAMAGE_TAKEN_MULT).abs() < 0.02,
-            "expected sea lane damage ~{} (got {dmg_sea}, plains={dmg_plains})",
-            dmg_plains * SEA_LANE_DAMAGE_TAKEN_MULT
+            (dmg_water - dmg_plains * WATER_DAMAGE_DEALT_MULT * WATER_DAMAGE_TAKEN_MULT).abs() < 0.03,
+            "unexpected water vs water damage (water={dmg_water}, plains={dmg_plains})"
         );
+        assert!(
+            (dmg_vs_disembark - dmg_plains * DISEMBARK_DAMAGE_TAKEN_MULT).abs() < 0.03,
+            "disembarking defender should take 1.35x damage (got {dmg_vs_disembark}, plains={dmg_plains})"
+        );
+        assert!(
+            (dmg_from_disembark - dmg_plains * DISEMBARK_DAMAGE_DEALT_MULT).abs() < 0.03,
+            "disembarking attacker should deal 0.75x damage (got {dmg_from_disembark}, plains={dmg_plains})"
+        );
+
+        // Expire disembark debuff over 3.5s+.
+        for _ in 0..80 {
+            step_combat(0.05, &mut map, &mut nations, &mut pools2, &mut combat2, &mut events);
+        }
+        assert!(
+            pools2.disembark_debuff.get(d_d).is_none(),
+            "disembark_debuff should expire and be removed from SparseSet"
+        );
+
+        // Landing in a friendly built-Port region clears disembark_debuff immediately.
+        map.regions.push(Region {
+            id: 1,
+            center_cell: (2, 1),
+            center_world: map.cell_to_world_center(2, 1),
+            kind: RegionKind::Standard,
+            owner: Some(FactionId(0)),
+            supplied: true,
+            stronghold_hp: 100.0,
+            stronghold_max_hp: 100.0,
+            mine_ramp: 0.0,
+            cell_count: 1,
+            landmass_id: 0,
+            is_coastal: true,
+            coastal_water_bodies: vec![0],
+            port: Some(PortSite {
+                cell: (2, 1),
+                world: map.cell_to_world_center(2, 1),
+                water_body_id: 0,
+                built: true,
+            }),
+            connections: Vec::new(),
+        });
+        map.cell_mut(2, 1).terrain = Terrain::Plains;
+        map.cell_mut(2, 1).region_id = Some(1);
+        let u_port = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(2, 1), ArmyLink::Army(0));
+        pools2.disembark_debuff.insert(u_port, DISEMBARK_DEBUFF_DURATION);
+        step_combat(0.05, &mut map, &mut nations, &mut pools2, &mut combat2, &mut events);
+        assert!(
+            pools2.disembark_debuff.get(u_port).is_none(),
+            "friendly built-Port region should clear disembark_debuff immediately"
+        );
+
+        // Despawning a debuffed unit keeps SparseSet leak-free.
+        pools2.queue_despawn(u_deep);
+        pools2.flush_despawns();
+        pools2.audit_no_leaks();
     }
 }

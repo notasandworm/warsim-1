@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::map::grid::{FactionId, MapGrid, TileOverlay, accent_color};
+use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, UnitPools};
 
@@ -128,8 +128,9 @@ pub fn select_army_in_rect(
 }
 
 /// Draws Soldiers as solid faction-colored squares on land, or compact transport boats
-/// when embarked on a `TileOverlay::SeaLane` cell. Flashes briefly white when hit, and
-/// adds a subtle 1px cream outline around units in the selected player Army.
+/// when embarked on `ShallowWater`/`DeepWater`. Flashes briefly white when hit, shows a
+/// subtle cyan outline during the post-landing disembark debuff, and adds a 1px cream
+/// outline around units in the selected player Army.
 pub fn draw_units(
     map: &MapGrid,
     pools: &UnitPools,
@@ -139,6 +140,7 @@ pub fn draw_units(
     let outline_color = Color::from_rgba(255, 250, 220, 190);
     let flash_color = Color::from_rgba(255, 252, 235, 255);
     let hull_color = Color::from_rgba(44, 34, 24, 245);
+    let wet_outline_color = Color::from_rgba(120, 215, 245, 220);
     for (id, unit) in pools.units.iter() {
         let Some(&pos) = pools.positions.get(id) else {
             continue;
@@ -151,7 +153,8 @@ pub fn draw_units(
         };
         let embarked = map
             .world_to_cell(pos)
-            .is_some_and(|(cx, cy)| map.cell(cx, cy).overlay == Some(TileOverlay::SeaLane));
+            .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
+        let disembarking = !embarked && pools.disembark_debuff.get(id).is_some();
         let selected = unit.faction.index() == player_faction
             && selected_army
                 .is_some_and(|sel| pools.army_links.get(id) == Some(&ArmyLink::Army(sel)));
@@ -170,7 +173,9 @@ pub fn draw_units(
             }
         } else {
             draw_rectangle(pos.x - 2.5, pos.y - 2.5, 5.0, 5.0, color);
-            if selected {
+            if disembarking {
+                draw_rectangle_lines(pos.x - 3.5, pos.y - 3.5, 7.0, 7.0, 1.0, wet_outline_color);
+            } else if selected {
                 draw_rectangle_lines(pos.x - 3.0, pos.y - 3.0, 6.0, 6.0, 1.0, outline_color);
             }
         }

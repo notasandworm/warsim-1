@@ -223,7 +223,6 @@ impl PlayScene {
                     army.flow_dirty = true;
                 }
             }
-            self.renderer.rebuild_sea_lanes(&self.map);
             self.renderer.rebuild_non_flooding(&self.map);
             return true;
         }
@@ -417,7 +416,6 @@ impl Scene<GameCtx> for PlayScene {
             &mut self.rng,
         );
         if any_built {
-            self.renderer.rebuild_sea_lanes(&self.map);
             self.renderer.rebuild_non_flooding(&self.map);
             if self.renderer.active_flood_count() > 0 {
                 self.pending_supply_rebuild = true;

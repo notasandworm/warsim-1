@@ -19,6 +19,7 @@ fn pick_passable_spawn_pos(map: &MapGrid, center: Vec2, rng: &mut SimpleRng) -> 
         let candidate = center + vec2(angle.cos() * radius, angle.sin() * radius);
         if let Some((cx, cy)) = map.world_to_cell(candidate)
             && map.cell(cx, cy).is_passable()
+            && map.cell(cx, cy).region_id.is_some()
         {
             return candidate;
         }
@@ -473,11 +474,17 @@ mod tests {
             .find(|r| r.kind != RegionKind::Capital && map.has_unbuilt_road(r.id))
             .expect("map has unbuilt road region")
             .id;
-        let port_rid = map.sea_lanes[0].a;
+        let port_rid = map
+            .regions
+            .iter()
+            .find(|r| r.id != road_rid && r.port.is_some())
+            .expect("TwinContinents has coastal port site")
+            .id;
         map.region_mut(road_rid).owner = Some(FactionId(0));
         map.region_mut(road_rid).supplied = true;
+        // Port should be buildable even when the coastal region is unsupplied.
         map.region_mut(port_rid).owner = Some(FactionId(0));
-        map.region_mut(port_rid).supplied = true;
+        map.region_mut(port_rid).supplied = false;
 
         assert!(nations[0].toggle_road_queue(road_rid));
         assert!(nations[0].toggle_port_queue(port_rid));
@@ -491,12 +498,12 @@ mod tests {
         assert_eq!(nations[0].build_queue.front(), Some(&BuildOrder::Port(port_rid)));
         assert!(nations[0].armies[0].flow_dirty);
 
-        // Once Gold reaches 60g, the Port builds and activates its Sea Lane.
+        // Once Gold reaches 60g, the Port builds even while unsupplied.
         nations[0].gold = PORT_BUILD_COST;
         nations[0].armies[0].flow_dirty = false;
         assert!(update_economy(0.01, &mut map, &mut nations, &mut pools, &mut rng));
         assert!(!map.is_port_buildable(port_rid, FactionId(0)));
-        assert!(map.sea_lanes[0].active);
+        assert!(map.region(port_rid).port.is_some_and(|p| p.built));
         assert!(nations[0].build_queue.is_empty());
         assert!(nations[0].armies[0].flow_dirty);
     }

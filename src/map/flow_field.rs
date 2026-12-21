@@ -265,4 +265,26 @@ mod tests {
             dir
         );
     }
+
+    #[test]
+    fn test_flow_field_prefers_land_detour_around_small_bay_over_water() {
+        use crate::map::types_terrain::Terrain;
+
+        let mut map = MapGrid::new(14, 9);
+        // Fill a small bay at y=3..=6, x=4..=9 with ShallowWater (cost 26 vs Plains cost 10).
+        for y in 3..=6 {
+            for x in 4..=9 {
+                map.cell_mut(x, y).terrain = Terrain::ShallowWater;
+            }
+        }
+        // Start at (2, 4), goal at (11, 4). Going straight east across 6 water cells costs 156;
+        // detouring slightly north along y=2 costs ~120, so the flow field should turn north.
+        let ff = FlowField::compute_to_cell(&map, (11, 4), 0);
+        let dir = ff.sample_world(&map, map.cell_to_world_center(2, 4));
+        assert!(
+            dir.y < -0.4,
+            "expected unit to route around the small bay by land, got {:?}",
+            dir
+        );
+    }
 }

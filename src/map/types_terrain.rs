@@ -36,14 +36,20 @@ pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const BRIDGE_PATH_COST: u32 = 10;
 pub const BRIDGE_MOVE_SPEED_MULT: f32 = 1.0;
 
-// --- Phase 2 Naval Tuning Constants ---
+// --- Phase 2B Naval & Disembark Tuning Constants ---
 
 pub const PORT_BUILD_COST: f32 = 60.0;
-#[allow(dead_code)]
-pub const SEA_LANE_WIDTH_CELLS: usize = 5;
-pub const SEA_LANE_PATH_COST: u32 = 16;
-pub const SEA_LANE_MOVE_SPEED_MULT: f32 = 0.75;
-pub const SEA_LANE_DAMAGE_TAKEN_MULT: f32 = 1.40;
+pub const SHALLOW_WATER_PATH_COST: u32 = 26;
+pub const SHALLOW_WATER_MOVE_SPEED_MULT: f32 = 0.55;
+pub const DEEP_WATER_PATH_COST: u32 = 36;
+pub const DEEP_WATER_MOVE_SPEED_MULT: f32 = 0.50;
+pub const WATER_DAMAGE_DEALT_MULT: f32 = 0.40;
+pub const WATER_DAMAGE_TAKEN_MULT: f32 = 1.60;
+
+pub const DISEMBARK_DEBUFF_DURATION: f32 = 3.5;
+pub const DISEMBARK_MOVE_SPEED_MULT: f32 = 0.75;
+pub const DISEMBARK_DAMAGE_DEALT_MULT: f32 = 0.75;
+pub const DISEMBARK_DAMAGE_TAKEN_MULT: f32 = 1.35;
 
 /// Base ground layer stored on every map cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -62,7 +68,6 @@ pub enum Terrain {
 pub enum TileOverlay {
     Road,
     Bridge,
-    SeaLane,
 }
 
 /// Resolved gameplay properties for a cell.
@@ -86,6 +91,11 @@ pub struct OverlayProps {
 }
 
 impl Terrain {
+    #[inline]
+    pub const fn is_water(self) -> bool {
+        matches!(self, Terrain::ShallowWater | Terrain::DeepWater)
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Terrain::Plains => "Plains",
@@ -121,15 +131,27 @@ impl Terrain {
                 damage_dealt_mult: HILLS_DAMAGE_DEALT_MULT,
                 damage_taken_mult: HILLS_DAMAGE_TAKEN_MULT,
             },
-            Terrain::River | Terrain::Cliff | Terrain::ShallowWater | Terrain::DeepWater => {
-                TerrainProps {
-                    passable: false,
-                    path_cost: IMPASSABLE_PATH_COST,
-                    move_speed_mult: IMPASSABLE_MOVE_SPEED_MULT,
-                    damage_dealt_mult: 1.0,
-                    damage_taken_mult: 1.0,
-                }
-            }
+            Terrain::ShallowWater => TerrainProps {
+                passable: true,
+                path_cost: SHALLOW_WATER_PATH_COST,
+                move_speed_mult: SHALLOW_WATER_MOVE_SPEED_MULT,
+                damage_dealt_mult: WATER_DAMAGE_DEALT_MULT,
+                damage_taken_mult: WATER_DAMAGE_TAKEN_MULT,
+            },
+            Terrain::DeepWater => TerrainProps {
+                passable: true,
+                path_cost: DEEP_WATER_PATH_COST,
+                move_speed_mult: DEEP_WATER_MOVE_SPEED_MULT,
+                damage_dealt_mult: WATER_DAMAGE_DEALT_MULT,
+                damage_taken_mult: WATER_DAMAGE_TAKEN_MULT,
+            },
+            Terrain::River | Terrain::Cliff => TerrainProps {
+                passable: false,
+                path_cost: IMPASSABLE_PATH_COST,
+                move_speed_mult: IMPASSABLE_MOVE_SPEED_MULT,
+                damage_dealt_mult: 1.0,
+                damage_taken_mult: 1.0,
+            },
         }
     }
 }
@@ -140,7 +162,6 @@ impl TileOverlay {
         match self {
             TileOverlay::Road => "Road",
             TileOverlay::Bridge => "Bridge",
-            TileOverlay::SeaLane => "Sea Lane",
         }
     }
 
@@ -159,13 +180,6 @@ impl TileOverlay {
                 move_speed_mult: Some(BRIDGE_MOVE_SPEED_MULT),
                 damage_dealt_mult: None,
                 damage_taken_mult: None,
-            },
-            TileOverlay::SeaLane => OverlayProps {
-                passable: Some(true),
-                path_cost: Some(SEA_LANE_PATH_COST),
-                move_speed_mult: Some(SEA_LANE_MOVE_SPEED_MULT),
-                damage_dealt_mult: None,
-                damage_taken_mult: Some(SEA_LANE_DAMAGE_TAKEN_MULT),
             },
         }
     }
@@ -206,7 +220,6 @@ pub const fn effective_props(terrain: Terrain, overlay: Option<TileOverlay>) -> 
 pub fn format_tile_label(terrain: Terrain, overlay: Option<TileOverlay>) -> String {
     match overlay {
         Some(TileOverlay::Bridge) => "Bridge".to_string(),
-        Some(TileOverlay::SeaLane) => "Sea Lane".to_string(),
         Some(TileOverlay::Road) => {
             if terrain == Terrain::Plains {
                 "Road".to_string()

@@ -18,7 +18,6 @@ pub const BRIDGE_WIDTH_CELLS: usize = 5;
 pub type RegionId = u16;
 pub type LandmassId = u16;
 pub type WaterBodyId = u16;
-pub type SeaLaneId = u16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MapArchetype {
@@ -102,31 +101,17 @@ pub struct WaterBody {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PortSite {
+    #[allow(dead_code)]
     pub cell: (usize, usize),
     pub world: Vec2,
-    #[allow(dead_code)]
     pub water_body_id: WaterBodyId,
     pub built: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SeaLaneSegment {
-    #[allow(dead_code)]
-    pub id: SeaLaneId,
-    pub a: RegionId,
-    pub b: RegionId,
-    #[allow(dead_code)]
-    pub water_body_id: WaterBodyId,
-    pub centerline: Vec<(usize, usize)>,
-    pub cells: Vec<(usize, usize)>,
-    pub active: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionKind {
     Land,
     Bridge,
-    SeaLane(SeaLaneId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,7 +258,6 @@ pub struct MapGrid {
     pub regions: Vec<Region>,
     pub edges: Vec<BorderEdge>,
     pub road_segments: Vec<RoadSegment>,
-    pub sea_lanes: Vec<SeaLaneSegment>,
 }
 
 impl MapGrid {
@@ -300,7 +284,6 @@ impl MapGrid {
             regions: Vec::new(),
             edges: Vec::new(),
             road_segments: Vec::new(),
-            sea_lanes: Vec::new(),
         }
     }
 
@@ -314,49 +297,36 @@ impl MapGrid {
         self.height as f32 * CELL_SIZE
     }
 
-    /// Regions connected by land or bridge borders (excludes Sea Lanes).
+    /// Regions connected by land or bridge borders.
     #[inline]
     pub fn land_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
         self.region(rid).connections.iter().filter_map(|c| match c.kind {
             ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
-            ConnectionKind::SeaLane(_) => None,
         })
     }
 
-    /// Regions reachable by army navigation (land, bridge, and active Sea Lanes).
+    /// Regions reachable directly over land/bridge borders.
+    /// Overseas amphibious targets are discovered via shared `coastal_water_bodies`.
     #[inline]
     pub fn navigable_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
-        self.region(rid).connections.iter().filter_map(|c| match c.kind {
-            ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
-            ConnectionKind::SeaLane(id) => self
-                .sea_lanes
-                .get(id as usize)
-                .is_some_and(|s| s.active)
-                .then_some(c.neighbor),
-        })
+        self.land_neighbors(rid)
     }
 
-    /// Regions across which supply can flow (ownership is checked by callers).
+    /// Land/bridge neighbors across which supply can flow directly.
+    /// Cross-water Port-to-Port supply is resolved inside `recompute_supply`.
     #[inline]
     pub fn supply_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
-        self.region(rid).connections.iter().filter_map(|c| match c.kind {
-            ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
-            ConnectionKind::SeaLane(id) => self
-                .sea_lanes
-                .get(id as usize)
-                .is_some_and(|s| s.active)
-                .then_some(c.neighbor),
-        })
+        self.land_neighbors(rid)
     }
 
-    /// Returns true if `region_id` is owned by `faction`, supplied, and has an unbuilt Port site.
+    /// Returns true if `region_id` is owned by `faction` and has an unbuilt Port site.
+    /// Allowed even when `!region.supplied` so players can build home and beachhead Ports in either order.
     pub fn is_port_buildable(&self, region_id: RegionId, faction: FactionId) -> bool {
         let reg = self.region(region_id);
-        reg.owner == Some(faction) && reg.supplied && reg.port.is_some_and(|p| !p.built)
+        reg.owner == Some(faction) && reg.port.is_some_and(|p| !p.built)
     }
 
-    /// Builds the Port in `region_id`, activates every `SeaLaneSegment` touching it,
-    /// stamps `TileOverlay::SeaLane` on their water cells, and refreshes wall adjacency and supply.
+    /// Builds the Port in `region_id` and refreshes Port-to-Port overseas supply.
     /// Returns `0` if the region has no Port site or it is already built.
     pub fn build_port_for_region(&mut self, region_id: RegionId) -> usize {
         let Some(ref mut port) = self.regions[region_id as usize].port else {
@@ -366,30 +336,8 @@ impl MapGrid {
             return 0;
         }
         port.built = true;
-
-        let mut to_stamp = Vec::new();
-        for seg in &mut self.sea_lanes {
-            if seg.a == region_id || seg.b == region_id {
-                seg.active = true;
-                to_stamp.extend_from_slice(&seg.cells);
-            }
-        }
-
-        let mut newly_stamped = 0usize;
-        for (x, y) in to_stamp {
-            if !self.in_bounds(x as i32, y as i32) {
-                continue;
-            }
-            let cell = self.cell_mut(x, y);
-            if cell.region_id.is_none() && cell.overlay != Some(TileOverlay::SeaLane) {
-                cell.overlay = Some(TileOverlay::SeaLane);
-                newly_stamped += 1;
-            }
-        }
-
-        self.recompute_wall_adj();
         self.recompute_supply();
-        newly_stamped.max(1)
+        1
     }
 
     /// Verifies that every region within each `Landmass` is reachable on foot via passable cells.
@@ -417,7 +365,10 @@ impl MapGrid {
                     }
                     let (ux, uy) = (nx as usize, ny as usize);
                     let nidx = self.idx(ux, uy);
-                    if !visited[nidx] && self.cells[nidx].is_passable() {
+                    if !visited[nidx]
+                        && self.cells[nidx].is_passable()
+                        && self.cells[nidx].region_id.is_some()
+                    {
                         visited[nidx] = true;
                         queue.push_back((ux, uy));
                     }
@@ -745,6 +696,23 @@ impl MapGrid {
                         queue.push_back(n_id);
                     }
                 }
+
+                // Port-to-Port overseas supply: owned built Ports link across shared WaterBodyIds.
+                if let Some(port) = self.regions[curr as usize].port
+                    && port.built
+                {
+                    let wb_id = port.water_body_id;
+                    for r in &mut self.regions {
+                        if !r.supplied
+                            && r.owner == Some(faction)
+                            && r.port
+                                .is_some_and(|p| p.built && p.water_body_id == wb_id)
+                        {
+                            r.supplied = true;
+                            queue.push_back(r.id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -895,12 +863,27 @@ mod tests {
         use crate::map::r#gen::generate_map_with;
 
         let mut map = generate_map_with(1337, MapArchetype::TwinContinents);
-        let lane = map.sea_lanes[0].clone();
-        let (port_a, port_b) = (lane.a, lane.b);
+        let lm_a = 0;
+        let lm_b = 1;
 
-        // Make Continent A's Capital connect to Port A by assigning all regions on landmass 0
-        // to faction 0, and Port B + one inland neighbor on landmass 1 to faction 0.
-        let lm_a = map.region(port_a).landmass_id;
+        let port_a = map
+            .regions
+            .iter()
+            .find(|r| r.landmass_id == lm_a && r.port.is_some())
+            .expect("continent A has a coastal port site")
+            .id;
+        let wid = map.region(port_a).port.unwrap().water_body_id;
+        let port_b = map
+            .regions
+            .iter()
+            .find(|r| {
+                r.landmass_id == lm_b && r.port.is_some_and(|p| p.water_body_id == wid)
+            })
+            .expect("continent B has a coastal port site on same water body")
+            .id;
+
+        // Assign all of Continent A to faction 0 (contains its Capital), and Port B + one
+        // inland neighbor on Continent B to faction 0.
         for r in &mut map.regions {
             if r.landmass_id == lm_a {
                 r.owner = Some(FactionId(0));
@@ -916,17 +899,26 @@ mod tests {
         map.region_mut(port_b).owner = Some(FactionId(0));
         map.region_mut(overseas_inland).owner = Some(FactionId(0));
 
-        // Before building the Port, overseas beachhead has no supply route across water.
+        // Raw amphibious beachhead starts Cut Off (unsupplied).
         map.recompute_supply();
         assert!(!map.region(port_b).supplied);
         assert!(!map.region(overseas_inland).supplied);
 
-        // Building Port A opens the Sea Lane and supplies the overseas beachhead.
-        assert!(map.build_port_for_region(port_a) > 0);
+        // Building Port B first is allowed even while unsupplied, but Supply still requires Port A.
+        assert!(map.is_port_buildable(port_b, FactionId(0)));
+        assert_eq!(map.build_port_for_region(port_b), 1);
+        assert!(
+            !map.region(port_b).supplied,
+            "single beachhead port without a home port should remain cut off"
+        );
+
+        // Building home Port A completes the Port-to-Port link and supplies the beachhead.
+        assert!(map.is_port_buildable(port_a, FactionId(0)));
+        assert_eq!(map.build_port_for_region(port_a), 1);
         assert!(map.region(port_b).supplied);
         assert!(map.region(overseas_inland).supplied);
 
-        // Losing the home Port A immediately cuts off overseas supply.
+        // Losing either Port immediately cuts off overseas supply.
         map.region_mut(port_a).owner = Some(FactionId(2));
         map.recompute_supply();
         assert!(!map.region(port_b).supplied);
@@ -937,5 +929,10 @@ mod tests {
         map.recompute_supply();
         assert!(map.region(port_b).supplied);
         assert!(map.region(overseas_inland).supplied);
+
+        // Losing beachhead Port B cuts off the inland overseas region.
+        map.region_mut(port_b).owner = Some(FactionId(2));
+        map.recompute_supply();
+        assert!(!map.region(overseas_inland).supplied);
     }
 }

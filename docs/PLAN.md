@@ -9,21 +9,23 @@ This plan defines the architecture and phased implementation for adding true bod
 ## 1. Vision Summary & Locked-In Design Choices
 
 * **Goal:** Replace the fully filled `320x180` rectangle with organic land/water geography and future-ready typed region connectivity so fantasy archetypes, inland seas, islands, and cross-water supply cutoffs all work cleanly without fighting the simulation.
-* **Implementation Scope:** Detailed **Phase 1** (Water Foundation + Modular Generator) and **Phase 2** (Ports, Sea Lanes & Twin Continents), with **Phase 3** (Additional Fantasy Archetypes & Connected Rivers) documented as extension points.
+* **Implementation Scope:** Detailed **Phase 1** (Water Foundation + Modular Generator, completed in `7d05831`), **Phase 2A** (Initial Twin Continents & Unified Build Queue, completed in `5a0090e`), and **Phase 2B** (Free Amphibious Crossings, Sparse-Set Disembark Debuff & Port-to-Port Supply refactor), with **Phase 3** (Additional Fantasy Archetypes & Connected Rivers) documented as extension points.
 * **Default Dev Map Size:** `400x225` cells (`CELL_SIZE = 12.0`, `4800x2700` world, 2.5x of `1920x1080` screen, `min_zoom = 0.4`), made data-driven via `MapConfig`. Keeping ~48 land regions on `400x225` with ~30% to 35% water preserves ~1,200 cells per region and comfortable Stronghold/siege footprints.
 * **Starter Archetypes & Dev Cycling:**
   * Keep `Classic` (land-only) as a selectable archetype.
   * Make `InlandSea` the **Phase 1 default** archetype.
-  * Add `TwinContinents` in **Phase 2** to stress-test cross-landmass Ports and overseas supply cutoffs.
+  * Add `TwinContinents` in **Phase 2** to stress-test cross-landmass amphibious invasions, Ports, and overseas supply cutoffs.
   * Add dev hotkey `[F6]` (`GameAction::CycleArchetype`) to cycle archetypes and display the active archetype next to `Seed` in the top HUD bar.
 * **Voronoi Border Rivers & Cliffs (Phase 1):** Keep existing `River` and `Cliff` barrier edges over land-to-land Voronoi borders in Phase 1. Elevation-driven, coast-draining river networks are deferred to Phase 3.
-* **Ports & Sea Lanes (Phase 2):**
-  * Pre-generated coastal **Port sites** stored orthogonally on `Region` (independent of `RegionKind`, so coastal Capitals and Mines can also have Ports).
-  * **5-cell-wide `SeaLane`** water corridors routed across shared `WaterBodyId`s (matching `BRIDGE_WIDTH_CELLS = 5` to avoid `WALL_ADJACENT_PENALTY` and diagonal corner-cutting jams).
-  * Built/activated for **`60g`** on **`[P]`** via a unified FIFO **`BuildOrder` queue** shared with `Pave Road` (`40g`, `[B]`).
-  * Building a Port at **either** endpoint opens the Sea Lane as a **two-way passable corridor for all factions**, while **Supply** remains strictly faction-owned (capturing or cutting off the home Port immediately cuts off overseas beachheads).
-* **Units at Sea (Phase 2):** Vulnerable Transports (`path_cost = 16`, `move_speed_mult = 0.75`, `damage_taken_mult = 1.40`), rendered as small faction transport boats so opposed landings are risky while head-on crossings still resolve cleanly.
-* **Macro AI (Phase 2):** AI nations can queue and build Ports through the unified build queue when holding a supplied unbuilt Port site and seeking cross-water expansion.
+* **Free Amphibious Crossings (No Rigid Sea Lanes, Phase 2B):** `ShallowWater` and `DeepWater` are passable with high `path_cost` (`26` / `36`) so `FlowField` armies naturally march around small bays by land while freely launching amphibious crossings across oceans when ordered.
+* **Ports as Logistics & Supply Hubs (Phase 2B):**
+  * Every coastal region gets a shoreline `PortSite` cell at map gen (orthogonal to `RegionKind`, so coastal Capitals and Mines can also have Ports).
+  * Ports cost **`60g`** on **`[P]`** via the unified FIFO **`BuildOrder` queue** shared with `Pave Road` (`40g`, `[B]`).
+  * Ports can be built in **any owned coastal region (even unsupplied)** so players can build home and beachhead Ports in either order.
+* **Port-to-Port Overseas Supply (Phase 2B):** Supply crosses water **only** between two owned, built Ports sharing the same `WaterBodyId`. Raw amphibious beachheads start `Cut Off` (unsupplied) until a Port is built or captured on that landmass and paired with a supplied home Port.
+* **Friendly Port Landing Bonus (Phase 2B):** Stepping from water onto a friendly region with a built Port skips/clears the post-landing `disembark_debuff`, while raw beaches and hostile landings suffer the full debuff.
+* **Units at Sea & Sparse-Set Disembark Debuff (Phase 2B):** Embarked units render as faction transport boats on any water cell (`ShallowWater`: `0.55x` speed; `DeepWater`: `0.50x` speed; both `0.40x` damage dealt, `1.60x` damage taken). A sparse-set `disembark_debuff: SparseSet<f32>` (`3.5s`) in `UnitPools` tracks only crossing and recently-landed units (`0.75x` speed, `0.75x` damage dealt, `1.35x` damage taken on land).
+* **Macro AI (Phase 2B):** Land-first expansion with opportunistic amphibious invasions across shared `WaterBodyId`s when land targets dry up or an enemy coast is weak/undefended, plus Port queueing on both shores to establish overseas Supply.
 
 ---
 
@@ -140,62 +142,81 @@ Introduce `generate_map_with(seed: u64, archetype: MapArchetype) -> MapGrid` and
 
 ---
 
-## 3. Phase 2: Ports, Sea Lanes & Twin Continents
+## 3. Phase 2: Naval Logistics & Free Amphibious Crossings
 
-### 3.1 `src/map/types_terrain.rs`
-* Add `TileOverlay::SeaLane` using the reserved Phase 2 constants:
-  * `passable: Some(true)`
-  * `path_cost: Some(SEA_LANE_PATH_COST)` (`16`)
-  * `move_speed_mult: Some(SEA_LANE_MOVE_SPEED_MULT)` (`0.75`)
-  * `damage_taken_mult: Some(SEA_LANE_DAMAGE_TAKEN_MULT)` (`1.40`)
-* Update `format_tile_label` so `SeaLane` renders cleanly as `"Sea Lane"`.
+### 3.1 Phase 2A Completed Baseline (`5a0090e`)
+Phase 1 (`7d05831`) and the initial Phase 2A implementation (`5a0090e`) are committed on `feat/bodies-of-water`. They delivered:
+* `MapArchetype::TwinContinents` (`400x225`, two balanced continents, 2 Capitals each).
+* Orthogonal `PortSite` on `Region`.
+* Unified FIFO `BuildOrder { Road(RegionId), Port(RegionId) }` queue (`40g` / `60g`) with `[P]` hotkey and side-by-side Road/Port HUD buttons.
+* Mid-sea unit attribution to Army `banner_region` in `src/sim/ai.rs`.
+* Harbor icons and transport boat silhouettes in `src/map/render.rs` and `src/ui/banners.rs`.
 
-### 3.2 `src/map/grid.rs`
-* Add orthogonal Port metadata on `Region` (independent of `RegionKind`, so Capitals and Mines can also host Ports):
-  * `PortSite { cell: (usize, usize), world: Vec2, water_body_id: WaterBodyId, built: bool }`
-  * `Region::port: Option<PortSite>`
-* Add Sea Lane structures on `MapGrid`:
-  * `pub type SeaLaneId = u16;`
-  * `SeaLaneSegment { id: SeaLaneId, a: RegionId, b: RegionId, water_body_id: WaterBodyId, centerline: Vec<(usize, usize)>, cells: Vec<(usize, usize)>, active: bool }`
-  * `MapGrid::sea_lanes: Vec<SeaLaneSegment>`
-* Extend `ConnectionKind` with `SeaLane(SeaLaneId)`.
-  * `navigable_neighbors` and `supply_neighbors` include a `SeaLane(id)` connection only when `map.sea_lanes[id].active == true`.
-  * `land_neighbors` continues to exclude `SeaLane`.
-* Add Port query and activation helpers:
-  * `is_port_buildable(&self, region_id: RegionId, faction: FactionId) -> bool` (owned by `faction`, `supplied`, has `Some(port)` with `!port.built`).
-  * `build_port_for_region(&mut self, region_id: RegionId) -> usize`: marks `port.built = true`, activates every `SeaLaneSegment` touching `region_id`, stamps `TileOverlay::SeaLane` on every water cell in the segment's 5-cell-wide corridor, calls `recompute_wall_adj()`, and calls `recompute_supply()`.
+The rigid pre-routed `SeaLane` corridors from Phase 2A proved too restrictive. **Phase 2B** below replaces them with free amphibious crossings, a sparse-set post-landing `disembark_debuff`, and Port-to-Port overseas Supply.
 
-### 3.3 `src/map/gen.rs`
-* Add `MapArchetype::TwinContinents`:
-  * Two balanced landmasses separated by a winding central sea channel (`400x225` cells, 2 Capitals per continent, balanced region and Mine counts).
-* Add `place_ports_and_sea_lanes(map, rng)` stage:
-  * Select well-spaced coastal Port sites facing the same `WaterBodyId` (across the central sea on `InlandSea`, and across the dividing sea on `TwinContinents`).
-  * Route each `SeaLaneSegment` centerline using 8-neighbor A* over water cells (preferring deeper open water away from unrelated shorelines), then expand the corridor to `SEA_LANE_WIDTH_CELLS = 5` cells wide.
-  * Guarantee every landmass has at least one Sea Lane blueprint connecting it to another landmass (on `TwinContinents`, target at least 2 to 3 crossing lanes so players have flanking choices).
-  * Register `ConnectionKind::SeaLane(id)` on both endpoint regions (initially inactive until either endpoint builds its Port for `60g`).
+### 3.2 Phase 2B Refactor: Free Amphibious Crossings, Disembark Debuff & Port-to-Port Supply
 
-### 3.4 Unified Build Queue, Controls & Economy (`src/sim/economy.rs`, `src/sim/army.rs`, `src/app.rs`, `src/scenes/play.rs`, `src/ui/hud.rs`)
-* Replace `NationState::road_queue: VecDeque<RegionId>` with a unified FIFO queue:
-  * `pub enum BuildOrder { Road(RegionId), Port(RegionId) }`
-  * `pub build_queue: VecDeque<BuildOrder>`
-  * Preserves existing queue behavior: pauses Soldier auto-training until the front order reaches its Gold cost (`40g` for Road, `60g` for Port), executes orders in FIFO order, and automatically prunes orders that lose ownership, supply, or buildability.
-* Add `GameAction::BuildPort` bound to `KeyCode::P` in `src/app.rs`.
-* Add `HudCommand::BuildPort { region_id }` and a Port build/queue/cancel button (`[P]`) + queue status pill in `src/ui/hud.rs`.
-* In `src/scenes/play.rs`, when a Port finishes building (immediately or via queue), mark all Army flow fields dirty, recompute supply, and trigger a `MapRenderer` rebuild so the active Sea Lane appears immediately.
+#### `src/map/types_terrain.rs`
+* Make `Terrain::ShallowWater` and `Terrain::DeepWater` passable for free amphibious crossings:
+  * `Terrain::ShallowWater`: `passable: true`, `path_cost: 26`, `move_speed_mult: 0.55`, `damage_dealt_mult: 0.40`, `damage_taken_mult: 1.60`.
+  * `Terrain::DeepWater`: `passable: true`, `path_cost: 36`, `move_speed_mult: 0.50`, `damage_dealt_mult: 0.40`, `damage_taken_mult: 1.60`.
+* Add post-landing disembark debuff tuning constants:
+  * `DISEMBARK_DEBUFF_DURATION: f32 = 3.5`
+  * `DISEMBARK_MOVE_SPEED_MULT: f32 = 0.75`
+  * `DISEMBARK_DAMAGE_DEALT_MULT: f32 = 0.75`
+  * `DISEMBARK_DAMAGE_TAKEN_MULT: f32 = 1.35`
+* Remove `TileOverlay::SeaLane` and all `SEA_LANE_*` constants (`SEA_LANE_WIDTH_CELLS`, `SEA_LANE_PATH_COST`, `SEA_LANE_MOVE_SPEED_MULT`, `SEA_LANE_DAMAGE_TAKEN_MULT`).
+* Keep `PORT_BUILD_COST: f32 = 60.0`.
+* Update `format_tile_label` to remove the `SeaLane` arm.
 
-### 3.5 `src/sim/ai.rs`
-* Switch border detection, expansion candidate scoring, and retreat distance BFS to use `navigable_neighbors`.
-* Fix invisible mid-sea invasion armies: when tallying `units_in_region`, if `map.region_at_world(pos)` is `None` (unit is crossing a Sea Lane), attribute the unit to its Army's `banner_region` so defending Macro AI detects incoming naval threats.
-* Teach Macro AI to queue `BuildOrder::Port(rid)` when it holds a supplied unbuilt Port site and either has excess Gold or has few/no attractive land expansion targets left on its current landmass.
+#### `src/map/grid.rs`
+* Remove `SeaLaneId`, `SeaLaneSegment`, `MapGrid::sea_lanes`, and `ConnectionKind::SeaLane`.
+* Keep `PortSite { cell: (usize, usize), world: Vec2, water_body_id: WaterBodyId, built: bool }` orthogonally on `Region::port: Option<PortSite>`.
+* Update `is_port_buildable(&self, region_id: RegionId, faction: FactionId) -> bool`:
+  * Returns `true` for any owned coastal region with `Some(port)` and `!port.built`, **even when `!region.supplied`**, so players can build home and beachhead Ports in either order.
+* Update `build_port_for_region(&mut self, region_id: RegionId)`:
+  * Marks `port.built = true` and calls `recompute_supply()` (no `TileOverlay::SeaLane` stamping or `recompute_wall_adj()` needed).
+* Update `supply_neighbors` / `recompute_supply`:
+  * When a region is owned by `faction` and has a built `PortSite`, it connects Supply to every other region owned by `faction` that has a built `PortSite` sharing the same `WaterBodyId`.
+  * Raw amphibious beachheads without a built Port remain `!supplied` (`Cut Off`).
+* Keep `land_neighbors` strictly land-only (`Land | Bridge`). Keep `nearest_banner_cell` rejecting water cells so Army Banners always anchor on land regions.
 
-### 3.6 Visuals (`src/map/render.rs`, `src/ui/banners.rs`, `src/ui/debug_overlay.rs`)
+#### `src/map/gen.rs`
+* Replace `place_ports_and_sea_lanes` A* corridor routing with `assign_coastal_port_sites(map)`:
+  * For every region with `is_coastal == true`, pick a clean shoreline dock cell facing its primary `WaterBodyId` and store `Region::port = Some(PortSite { ..., built: false })`.
+  * No `SeaLaneSegment` generation or A* routing needed.
+
+#### `src/sim/ecs.rs`
+* Add `pub disembark_debuff: SparseSet<f32>` to `UnitPools` (remaining seconds of post-landing debuff).
+* Do **not** insert into `disembark_debuff` in `spawn_unit()` so idle/land units pay zero iteration cost.
+* Call `disembark_debuff.remove(id)` inside `flush_despawns()` and verify it in `audit_no_leaks()`.
+
+#### `src/sim/combat.rs`
+* Track water-to-land transitions and apply `disembark_debuff`:
+  * While a unit stands on `ShallowWater` or `DeepWater`, insert/refresh `pools.disembark_debuff` with `DISEMBARK_DEBUFF_DURATION` (so stepping off water onto land starts the full `3.5s` countdown with zero extra `was_in_water` component).
+  * When a unit steps onto a **land** cell inside a **friendly region with a built Port**, immediately remove its entry from `pools.disembark_debuff` (friendly Port landing bonus).
+  * Tick down and remove expired entries each frame by iterating **only** `pools.disembark_debuff` (O(crossing + landing units)).
+  * When a unit is on land and has an entry in `pools.disembark_debuff`, multiply its `move_speed` by `DISEMBARK_MOVE_SPEED_MULT` (`0.75`), `damage_dealt` by `DISEMBARK_DAMAGE_DEALT_MULT` (`0.75`), and `damage_taken` by `DISEMBARK_DAMAGE_TAKEN_MULT` (`1.35`).
+* On water, `effective_props_world` already applies `ShallowWater` / `DeepWater` speed and combat multipliers automatically.
+
+#### `src/sim/ai.rs`
+* Use **land-first expansion** via `land_neighbors` for primary target selection and retreat hops.
+* When no attractive land targets remain on the current landmass, or when an enemy coastal region across a shared `WaterBodyId` is weak/undefended, score overseas coastal regions across shared `WaterBodyId`s for opportunistic amphibious invasions.
+* Keep mid-sea unit attribution to Army `banner_region` when `map.region_at_world(pos)` is `None`.
+* Queue `BuildOrder::Port(rid)` on both shores (home and beachhead) when the AI owns coastal regions across a shared `WaterBodyId` to establish Port-to-Port overseas Supply.
+
+#### `src/map/render.rs`, `src/ui/banners.rs`, `src/ui/debug_overlay.rs`, `src/ui/hud.rs`
 * `src/map/render.rs`:
-  * Render active `SeaLane` water corridors with subtle shipping-lane styling distinct from raw water.
-  * Draw Port structures at `port.cell` (unbuilt dock outline vs. built faction harbor icon).
+  * Remove `TileOverlay::SeaLane` rendering.
+  * Render built Port harbor icons prominently at `port.cell`.
+  * Render unbuilt dock indicators subtly (or only on hover/selection) so placing a `PortSite` on every coastal region does not clutter the map.
 * `src/ui/banners.rs`:
-  * In `draw_units`, check whether a soldier stands on a `TileOverlay::SeaLane` cell; if so, draw a compact transport boat silhouette in faction accent color so embarked armies read clearly at a glance.
+  * In `draw_units`, draw a compact faction transport boat silhouette for any unit standing on `ShallowWater` or `DeepWater` (instead of checking `TileOverlay::SeaLane`).
+  * Optionally draw a subtle wet/disembark indicator for units currently present in `pools.disembark_debuff` on land.
 * `src/ui/debug_overlay.rs`:
-  * Render unbuilt `SeaLaneSegment` blueprints as dashed water tracks alongside unbuilt road blueprints in `[F3]`.
+  * Remove `[F3]` dashed `SeaLaneSegment` blueprint rendering.
+* `src/ui/hud.rs`:
+  * Update hover text and Port build/queue button text to reflect that any owned coastal region can build a Port (even when unsupplied) for `60g` to establish Port-to-Port Supply and skip the disembark debuff.
 
 ---
 
@@ -214,14 +235,17 @@ Now that `MapConfig`, `MapArchetype`, `LandmassId`, `WaterBodyId`, `water_depth`
 | Pitfall Found | Architectural Guardrail |
 | :--- | :--- |
 | Flat `Region.neighbors` conflated supply, AI, Retreat, and Roads | Replaced with typed `RegionConnection` + `land_neighbors`, `navigable_neighbors`, `supply_neighbors` |
-| Narrow 1-cell Sea Lanes choke `FlowField` (`WALL_ADJACENT_PENALTY` & diagonal corner-cut block) | All Sea Lanes are `SEA_LANE_WIDTH_CELLS = 5` wide (matching `BRIDGE_WIDTH_CELLS`) |
-| Faction-locked water walls break global `is_passable()` in `slide_move` & `has_clear_path` | Active Sea Lanes are two-way passable to all factions; Supply remains strictly faction-owned |
-| Unreachable `FlowField` cells caused blind straight-line beach ramming in `combat.rs` | `FlowField` tracks per-cell reachability; units hold position instead of steering blindly into water |
+| Rigid pre-routed `SeaLane` corridors felt artificial and fragile across archetypes | Replaced with free amphibious crossings over `ShallowWater` (`path_cost: 26`) / `DeepWater` (`path_cost: 36`) |
+| Armies swimming across tiny bays instead of marching around by land | High water `path_cost` (`26` / `36` vs. `Plains: 10`, `Forest: 14`) makes `FlowField` prefer land detours and cross water only when shorter overall |
+| Raw beachheads having free Supply removes strategic value from Ports | Supply crosses water only between two owned, built Ports sharing a `WaterBodyId`; raw beachheads start `Cut Off` |
+| Requiring supply to build a Port deadlocks building a beachhead Port | `is_port_buildable` allows building a Port in any owned coastal region (even unsupplied) so home and beachhead Ports can be built in either order |
+| Inspecting every unit every tick for post-landing debuffs wastes work | Sparse-set `disembark_debuff: SparseSet<f32>` in `UnitPools` is only inserted for crossing/recently-landed units and removed on expiry or despawn |
+| Unbuilt Port icons on every coastal region clutter the map | Show built Port icons prominently; keep unbuilt dock indicators subtle or hover/selection-only |
 | Fixed `REGION_COUNT = 48` on `320x180` cramps regions when water is 35% to 50% | Default dev map expanded to `400x225` (`4800x2700`), driven by `MapConfig` |
 | `RegionKind::Port` prevents coastal Capitals or Mines from having Ports | `Region::port: Option<PortSite>` is orthogonal to `RegionKind` |
-| `move_banner_to_world` could drop Banners onto `region_id == None` Sea Lanes | Dedicated `nearest_banner_cell` requires `is_passable() && region_id.is_some()` |
+| `move_banner_to_world` could drop Banners onto `region_id == None` water cells | Dedicated `nearest_banner_cell` requires `is_passable() && region_id.is_some()` |
 | Geometric centroids land in water for crescent coastal regions | `compute_inland_centers` uses inward BFS (approximate pole of inaccessibility) |
-| Units crossing Sea Lanes (`region_at_world == None`) are invisible to Macro AI | Macro AI attributes sea-transit units to their Army's `banner_region` |
+| Units crossing open water (`region_at_world == None`) are invisible to Macro AI | Macro AI attributes sea-transit units to their Army's `banner_region` |
 | Capture floods or border darkening bleed onto water pixels | Split `region_border_mask` vs. `coastline_mask`; `region_cells` contains only `Some(rid)` |
 
 ---
@@ -239,9 +263,10 @@ All tests focus on real invariants, state transitions, and edge cases (no tautol
 * **FlowField Unreachable Guard:** On a synthetic two-island map, `FlowField::is_reachable_world` returns `false` on the disconnected island, and a simulated soldier stops at the shore instead of ramming indefinitely toward the other island.
 * **Banner Placement Safety:** `nearest_banner_cell` never returns a water cell and returns `None` when clicking deep water beyond the snap radius.
 
-### Phase 2 Tests
-* **Port Activation & Cross-Water Pathing:** On `TwinContinents`, building a Port at either endpoint of a Sea Lane activates a 5-cell-wide passable `TileOverlay::SeaLane` corridor and allows an Army following a `FlowField` to march from Continent A to Continent B.
-* **Overseas Supply Cutoff:** Capturing the home Port region immediately flips overseas regions and beachhead Armies to `!supplied` (and reconnecting restores supply).
-* **Unified `BuildOrder` FIFO Queue:** Queueing `Road(r1)` (`40g`) and `Port(r2)` (`60g`) pauses Soldier auto-training, spends Gold in strict FIFO order, marks flow fields dirty, and prunes lost/unsupplied orders without spending Gold.
-* **Sea Lane Combat Modifiers:** A soldier standing on a `TileOverlay::SeaLane` cell moves at `0.75x` speed and takes `1.40x` damage compared to `Plains`.
-* **4-AI Skirmish on `TwinContinents`:** Headless multi-second skirmish builds Ports, crosses Sea Lanes, captures territory, maintains finite unit positions, and passes `pools.audit_no_leaks()`.
+### Phase 2B Tests
+* **Path-Cost Land Preference & Free Ocean Crossing:** A `FlowField` routes around a small bay via land (because `Plains: 10` beats `ShallowWater: 26`), yet routes freely across open water from Continent A to Continent B on `TwinContinents` without requiring a Port first.
+* **Beachhead Supply Cutoff & Port-to-Port Supply:** Capturing a region on Continent B without built Ports leaves it `!supplied` (`Cut Off`). Building a Port on both shores (tested in either order: beachhead first or home first) flips overseas regions and Armies to `supplied == true`. Losing either Port immediately cuts off overseas Supply again.
+* **Sparse-Set `disembark_debuff` Lifecycle:** Stepping from water onto a raw beach inserts `disembark_debuff` (`3.5s`), applies `0.75x` speed, `0.75x` damage dealt, and `1.35x` damage taken on land, expires and removes the entry from the `SparseSet` after `3.5s`, skips/clears immediately when landing in a friendly region with a built Port, and cleans up cleanly on despawn (`pools.audit_no_leaks()`).
+* **Naval Combat Modifiers:** Units standing on `ShallowWater` / `DeepWater` move slower (`0.55x` / `0.50x`), deal `0.40x` damage, and take `1.60x` damage compared to `Plains`.
+* **Unified `BuildOrder` FIFO Queue:** Queueing `Road(r1)` (`40g`) and `Port(r2)` (`60g`, including on an unsupplied coastal region) pauses Soldier auto-training, spends Gold in strict FIFO order, marks flow fields dirty, and prunes lost/unbuildable orders without spending Gold.
+* **4-AI Skirmish on `TwinContinents`:** Headless multi-second skirmish launches amphibious landings across open water, builds Ports to link Supply, captures territory, maintains finite unit positions, and passes `pools.audit_no_leaks()`.

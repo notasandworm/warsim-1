@@ -171,18 +171,44 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState]) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ArmySnap {
+    region: RegionId,
+    world: Vec2,
+    cell: (usize, usize),
+    current: u16,
+}
+
+struct NationSnap {
+    alive: bool,
+    armies: [ArmySnap; STARTING_ARMIES],
+}
+
 /// Resolves all `ArmyOrder::Intercept` orders against the target enemy Banner's current region.
 /// Falls back to holding the current region if the target nation is eliminated or the target Army
 /// has no live units left.
 pub fn resolve_intercept_orders(_map: &MapGrid, nations: &mut [NationState]) {
-    let snapshots: Vec<(bool, [(RegionId, Vec2, (usize, usize), u16); STARTING_ARMIES])> = nations
+    let snapshots: Vec<NationSnap> = nations
         .iter()
         .map(|n| {
-            let mut arr = [(0, Vec2::ZERO, (0, 0), 0); STARTING_ARMIES];
+            let mut armies = [ArmySnap {
+                region: 0,
+                world: Vec2::ZERO,
+                cell: (0, 0),
+                current: 0,
+            }; STARTING_ARMIES];
             for (i, a) in n.armies.iter().enumerate().take(STARTING_ARMIES) {
-                arr[i] = (a.banner_region, a.banner_world, a.banner_cell, a.current);
+                armies[i] = ArmySnap {
+                    region: a.banner_region,
+                    world: a.banner_world,
+                    cell: a.banner_cell,
+                    current: a.current,
+                };
             }
-            (n.alive, arr)
+            NationSnap {
+                alive: n.alive,
+                armies,
+            }
         })
         .collect();
 
@@ -202,20 +228,20 @@ pub fn resolve_intercept_orders(_map: &MapGrid, nations: &mut [NationState]) {
             let tfi = target_faction.index();
             let valid = target_faction != my_faction
                 && tfi < snapshots.len()
-                && snapshots[tfi].0
+                && snapshots[tfi].alive
                 && target_army < STARTING_ARMIES
-                && snapshots[tfi].1[target_army].3 > 0;
+                && snapshots[tfi].armies[target_army].current > 0;
 
             if !valid {
                 army.order = ArmyOrder::Region(army.banner_region);
                 continue;
             }
 
-            let (target_region, target_world, target_cell, _) = snapshots[tfi].1[target_army];
-            if army.banner_cell != target_cell || army.banner_region != target_region {
-                army.banner_region = target_region;
-                army.banner_world = target_world;
-                army.banner_cell = target_cell;
+            let target = snapshots[tfi].armies[target_army];
+            if army.banner_cell != target.cell || army.banner_region != target.region {
+                army.banner_region = target.region;
+                army.banner_world = target.world;
+                army.banner_cell = target.cell;
                 army.flow_dirty = true;
             }
         }
@@ -387,13 +413,12 @@ pub fn move_banner_to_world(
     for (id, unit) in pools.units.iter() {
         if unit.faction == nation.faction
             && pools.army_links.get(id) == Some(&ArmyLink::Army(army_idx))
-        {
-            if matches!(
+            && matches!(
                 pools.combat_states.get(id),
                 Some(CombatState::Engaging(_) | CombatState::Fighting(_))
-            ) {
-                pools.combat_states.insert(id, CombatState::Marching);
-            }
+            )
+        {
+            pools.combat_states.insert(id, CombatState::Marching);
         }
     }
 
@@ -461,12 +486,11 @@ pub fn retreat_army(
 
     let mut region_has_enemy = vec![false; map.regions.len()];
     for (id, unit) in pools.units.iter() {
-        if unit.faction != nation.faction {
-            if let Some(&pos) = pools.positions.get(id) {
-                if let Some(rid) = map.region_at_world(pos) {
-                    region_has_enemy[rid as usize] = true;
-                }
-            }
+        if unit.faction != nation.faction
+            && let Some(&pos) = pools.positions.get(id)
+            && let Some(rid) = map.region_at_world(pos)
+        {
+            region_has_enemy[rid as usize] = true;
         }
     }
 

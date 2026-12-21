@@ -44,6 +44,7 @@ pub fn draw_war_room_hud(
     selected_army: Option<usize>,
     hovered_region: Option<RegionId>,
     hovered_cell: Option<(usize, usize)>,
+    road_target_region: Option<RegionId>,
     outcome: MatchOutcome,
     paused: bool,
     debug_overlay: bool,
@@ -275,16 +276,6 @@ pub fn draw_war_room_hud(
     }
 
     // Right: Pave/Queue Road [B] and Retreat Army [R]
-    let road_target_region = [
-        hovered_region,
-        selected_army.map(|idx| player.armies[idx].banner_region),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|&rid| {
-        let reg = map.region(rid);
-        reg.owner == Some(player.faction) && reg.supplied && map.has_unbuilt_road(rid)
-    });
     let can_build_road = player.alive && road_target_region.is_some();
     let is_target_queued = road_target_region.is_some_and(|rid| player.is_road_queued(rid));
     let road_label = if let Some(rid) = road_target_region {
@@ -331,10 +322,9 @@ pub fn draw_war_room_hud(
         can_build_road,
     )
     .clicked
+        && let Some(region_id) = road_target_region
     {
-        if let Some(region_id) = road_target_region {
-            commands.push(HudCommand::BuildRoad { region_id });
-        }
+        commands.push(HudCommand::BuildRoad { region_id });
     }
 
     let can_retreat = player.alive
@@ -353,10 +343,9 @@ pub fn draw_war_room_hud(
         can_retreat,
     )
     .clicked
+        && let Some(army_idx) = selected_army
     {
-        if let Some(army_idx) = selected_army {
-            commands.push(HudCommand::RetreatArmy { army_idx });
-        }
+        commands.push(HudCommand::RetreatArmy { army_idx });
     }
 
     let mut pointer_over_hud =

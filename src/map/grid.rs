@@ -300,6 +300,12 @@ impl MapGrid {
             .all(|r| visited[self.idx(r.center_cell.0, r.center_cell.1)])
     }
 
+    /// Returns true if `region_id` is owned by `faction`, supplied, and has unbuilt road blueprints.
+    pub fn is_road_buildable(&self, region_id: RegionId, faction: FactionId) -> bool {
+        let reg = self.region(region_id);
+        reg.owner == Some(faction) && reg.supplied && self.has_unbuilt_road(region_id)
+    }
+
     /// Returns true if `region_id` contains any passable road blueprint cell that is not yet paved.
     pub fn has_unbuilt_road(&self, region_id: RegionId) -> bool {
         self.road_segments

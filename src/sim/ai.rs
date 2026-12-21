@@ -143,14 +143,14 @@ pub fn update_macro_ai(
 
         // Detect which enemy nations are currently fighting a third nation.
         let mut fighting_third_party = [false; FACTION_COUNT];
-        for rid in 0..region_count {
+        for (rid, counts) in units_in_region.iter().enumerate() {
             let reg_owner = map.region(rid as RegionId).owner;
             for f in 0..FACTION_COUNT {
-                if f == fi || units_in_region[rid][f] == 0 {
+                if f == fi || counts[f] == 0 {
                     continue;
                 }
                 let other_enemy_present = (0..FACTION_COUNT)
-                    .any(|o| o != fi && o != f && units_in_region[rid][o] > 0);
+                    .any(|o| o != fi && o != f && counts[o] > 0);
                 let in_third_territory =
                     reg_owner.is_some_and(|o| o != brain.faction && o.index() != f);
                 if other_enemy_present || in_third_territory {
@@ -612,10 +612,11 @@ mod tests {
                 nations[0].armies[0].banner_region,
                 nations[0].armies[1].banner_region,
             );
-            if let Some((pa, pb)) = prev {
-                if pa != pb && cur == (pb, pa) {
-                    swaps += 1;
-                }
+            if let Some((pa, pb)) = prev
+                && pa != pb
+                && cur == (pb, pa)
+            {
+                swaps += 1;
             }
             prev = Some(cur);
         }

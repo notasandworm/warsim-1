@@ -133,20 +133,12 @@ impl PlayScene {
         ]
         .into_iter()
         .flatten()
-        .find(|&rid| {
-            let reg = self.map.region(rid);
-            reg.owner == Some(player.faction) && reg.supplied && self.map.has_unbuilt_road(rid)
-        })
+        .find(|&rid| self.map.is_road_buildable(rid, player.faction))
     }
 
     fn toggle_or_build_road(&mut self, region_id: RegionId) -> bool {
         let player = &mut self.nations[PLAYER_FACTION];
-        let reg = self.map.region(region_id);
-        if !player.alive
-            || reg.owner != Some(player.faction)
-            || !reg.supplied
-            || !self.map.has_unbuilt_road(region_id)
-        {
+        if !player.alive || !self.map.is_road_buildable(region_id, player.faction) {
             return false;
         }
         if player.is_road_queued(region_id) {
@@ -201,68 +193,68 @@ impl Scene<GameCtx> for PlayScene {
                 shift_force_split(&mut self.nations[PLAYER_FACTION], false, &mut self.pools);
             }
 
-            if ctx.input.consume_pressed(GameAction::RetreatArmy) {
-                if let Some(army_idx) = self.selected_army {
-                    retreat_army(
+            if ctx.input.consume_pressed(GameAction::RetreatArmy)
+                && let Some(army_idx) = self.selected_army
+            {
+                retreat_army(
+                    &mut self.nations[PLAYER_FACTION],
+                    army_idx,
+                    &self.map,
+                    &mut self.pools,
+                );
+            }
+
+            if ctx.input.consume_pressed(GameAction::BuildRoad)
+                && let Some(region_id) = self.road_target_region()
+            {
+                self.toggle_or_build_road(region_id);
+            }
+
+            if ctx.input.consume_pressed(GameAction::OrderBanner)
+                && !self.pointer_over_hud
+                && let Some(army_idx) = self.selected_army
+            {
+                let was_at_capital = self.nations[PLAYER_FACTION].armies[army_idx].banner_region
+                    == self.nations[PLAYER_FACTION].capital_region;
+                let enemy_target = self
+                    .hovered_banner
+                    .filter(|(f, _)| f.index() != PLAYER_FACTION)
+                    .or_else(|| {
+                        self.hovered_unit_army
+                            .filter(|(f, _)| f.index() != PLAYER_FACTION)
+                    });
+                if let Some((target_faction, target_army)) = enemy_target {
+                    let target_region =
+                        self.nations[target_faction.index()].armies[target_army].banner_region;
+                    order_intercept(
                         &mut self.nations[PLAYER_FACTION],
                         army_idx,
+                        target_faction,
+                        target_army,
+                        target_region,
                         &self.map,
+                    );
+                    auto_split_on_deploy(
+                        &mut self.nations[PLAYER_FACTION],
+                        army_idx,
+                        was_at_capital,
+                        target_region,
                         &mut self.pools,
                     );
-                }
-            }
-
-            if ctx.input.consume_pressed(GameAction::BuildRoad) {
-                if let Some(region_id) = self.road_target_region() {
-                    self.toggle_or_build_road(region_id);
-                }
-            }
-
-            if ctx.input.consume_pressed(GameAction::OrderBanner) && !self.pointer_over_hud {
-                if let Some(army_idx) = self.selected_army {
-                    let was_at_capital = self.nations[PLAYER_FACTION].armies[army_idx]
-                        .banner_region
-                        == self.nations[PLAYER_FACTION].capital_region;
-                    let enemy_target = self
-                        .hovered_banner
-                        .filter(|(f, _)| f.index() != PLAYER_FACTION)
-                        .or_else(|| {
-                            self.hovered_unit_army
-                                .filter(|(f, _)| f.index() != PLAYER_FACTION)
-                        });
-                    if let Some((target_faction, target_army)) = enemy_target {
-                        let target_region =
-                            self.nations[target_faction.index()].armies[target_army].banner_region;
-                        order_intercept(
-                            &mut self.nations[PLAYER_FACTION],
-                            army_idx,
-                            target_faction,
-                            target_army,
-                            target_region,
-                            &self.map,
-                        );
-                        auto_split_on_deploy(
-                            &mut self.nations[PLAYER_FACTION],
-                            army_idx,
-                            was_at_capital,
-                            target_region,
-                            &mut self.pools,
-                        );
-                    } else if let Some(target_region) = move_banner_to_world(
+                } else if let Some(target_region) = move_banner_to_world(
+                    &mut self.nations[PLAYER_FACTION],
+                    army_idx,
+                    self.world_mouse,
+                    &self.map,
+                    &mut self.pools,
+                ) {
+                    auto_split_on_deploy(
                         &mut self.nations[PLAYER_FACTION],
                         army_idx,
-                        self.world_mouse,
-                        &self.map,
+                        was_at_capital,
+                        target_region,
                         &mut self.pools,
-                    ) {
-                        auto_split_on_deploy(
-                            &mut self.nations[PLAYER_FACTION],
-                            army_idx,
-                            was_at_capital,
-                            target_region,
-                            &mut self.pools,
-                        );
-                    }
+                    );
                 }
             }
         }
@@ -427,31 +419,31 @@ impl Scene<GameCtx> for PlayScene {
             if is_mouse_button_down(MouseButton::Left) && self.lmb_drag_start.is_some() {
                 self.lmb_drag_current = Some(world_mouse);
             }
-            if is_mouse_button_released(MouseButton::Left) {
-                if let Some(start) = self.lmb_drag_start.take() {
-                    let end = self.lmb_drag_current.take().unwrap_or(world_mouse);
-                    if start.distance(end) >= DRAG_SELECT_THRESHOLD {
-                        let rect = Rect::new(
-                            start.x.min(end.x),
-                            start.y.min(end.y),
-                            (end.x - start.x).abs(),
-                            (end.y - start.y).abs(),
-                        );
-                        self.selected_army =
-                            select_army_in_rect(&self.pools, &self.nations, PLAYER_FACTION, rect);
-                    } else if !self.pointer_over_hud {
-                        let clicked = self.hovered_banner.or(self.hovered_unit_army);
-                        if let Some((faction, army_idx)) = clicked {
-                            if faction.index() == PLAYER_FACTION
-                                && army_idx < self.nations[PLAYER_FACTION].armies.len()
-                            {
-                                self.selected_army = Some(army_idx);
-                            } else {
-                                self.selected_army = None;
-                            }
+            if is_mouse_button_released(MouseButton::Left)
+                && let Some(start) = self.lmb_drag_start.take()
+            {
+                let end = self.lmb_drag_current.take().unwrap_or(world_mouse);
+                if start.distance(end) >= DRAG_SELECT_THRESHOLD {
+                    let rect = Rect::new(
+                        start.x.min(end.x),
+                        start.y.min(end.y),
+                        (end.x - start.x).abs(),
+                        (end.y - start.y).abs(),
+                    );
+                    self.selected_army =
+                        select_army_in_rect(&self.pools, &self.nations, PLAYER_FACTION, rect);
+                } else if !self.pointer_over_hud {
+                    let clicked = self.hovered_banner.or(self.hovered_unit_army);
+                    if let Some((faction, army_idx)) = clicked {
+                        if faction.index() == PLAYER_FACTION
+                            && army_idx < self.nations[PLAYER_FACTION].armies.len()
+                        {
+                            self.selected_army = Some(army_idx);
                         } else {
                             self.selected_army = None;
                         }
+                    } else {
+                        self.selected_army = None;
                     }
                 }
             }
@@ -488,31 +480,31 @@ impl Scene<GameCtx> for PlayScene {
             );
         }
 
-        if let (Some(start), Some(curr)) = (self.lmb_drag_start, self.lmb_drag_current) {
-            if start.distance(curr) >= DRAG_SELECT_THRESHOLD {
-                let rect = Rect::new(
-                    start.x.min(curr.x),
-                    start.y.min(curr.y),
-                    (curr.x - start.x).abs(),
-                    (curr.y - start.y).abs(),
-                );
-                let thickness = 2.0 / ctx.camera.zoom.max(0.5);
-                draw_rectangle(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    Color::from_rgba(255, 250, 220, 36),
-                );
-                draw_rectangle_lines(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    thickness,
-                    Color::from_rgba(255, 250, 220, 220),
-                );
-            }
+        if let (Some(start), Some(curr)) = (self.lmb_drag_start, self.lmb_drag_current)
+            && start.distance(curr) >= DRAG_SELECT_THRESHOLD
+        {
+            let rect = Rect::new(
+                start.x.min(curr.x),
+                start.y.min(curr.y),
+                (curr.x - start.x).abs(),
+                (curr.y - start.y).abs(),
+            );
+            let thickness = 2.0 / ctx.camera.zoom.max(0.5);
+            draw_rectangle(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                Color::from_rgba(255, 250, 220, 36),
+            );
+            draw_rectangle_lines(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                thickness,
+                Color::from_rgba(255, 250, 220, 220),
+            );
         }
 
         // Restore unzoomed virtual-screen space (1920x1080) for crisp HUD chrome.
@@ -526,6 +518,7 @@ impl Scene<GameCtx> for PlayScene {
             self.selected_army,
             self.hovered_region,
             self.hovered_cell,
+            self.road_target_region(),
             self.outcome,
             self.paused,
             self.debug_overlay,

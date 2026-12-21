@@ -467,7 +467,7 @@ pub fn generate_map(seed: u64) -> MapGrid {
     }
 
     let mut best_center = vec![(0usize, 0usize); REGION_COUNT];
-    let mut best_center_dist = vec![f32::INFINITY; REGION_COUNT];
+    let mut best_center_dist = [f32::INFINITY; REGION_COUNT];
     let centroids: Vec<(f32, f32)> = (0..REGION_COUNT)
         .map(|i| {
             if counts[i] > 0 {
@@ -558,7 +558,7 @@ pub fn generate_map(seed: u64) -> MapGrid {
         (mx, GRID_HEIGHT as f32 - my),
         (GRID_WIDTH as f32 - mx, GRID_HEIGHT as f32 - my),
     ];
-    let mut used = vec![false; REGION_COUNT];
+    let mut used = [false; REGION_COUNT];
     let mut capital_ids = Vec::with_capacity(FACTION_COUNT);
 
     for (faction_idx, &(tx, ty)) in corner_targets.iter().enumerate() {
@@ -591,7 +591,7 @@ pub fn generate_map(seed: u64) -> MapGrid {
         }
     }
 
-    // 6. Assign 8 Gold Mines: 1 nearest unassigned region per Capital, then 4 spread Mines.
+    // 6. Assign Gold Mines: 1 nearest unassigned region per Capital, then remaining spread Mines.
     let mut mines_placed = 0usize;
     let mut mine_positions: Vec<(f32, f32)> = Vec::with_capacity(MINE_COUNT);
 

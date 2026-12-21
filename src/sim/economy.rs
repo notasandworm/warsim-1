@@ -17,10 +17,10 @@ fn pick_passable_spawn_pos(map: &MapGrid, center: Vec2, rng: &mut SimpleRng) -> 
         let angle = rng.gen_range_f32(0.0, std::f32::consts::TAU);
         let radius = rng.gen_range_f32(10.0, 26.0);
         let candidate = center + vec2(angle.cos() * radius, angle.sin() * radius);
-        if let Some((cx, cy)) = map.world_to_cell(candidate) {
-            if map.cell(cx, cy).is_passable() {
-                return candidate;
-            }
+        if let Some((cx, cy)) = map.world_to_cell(candidate)
+            && map.cell(cx, cy).is_passable()
+        {
+            return candidate;
         }
     }
     center + vec2(CELL_SIZE * 0.1, 0.0)
@@ -134,10 +134,9 @@ pub fn update_economy(
 
         // Prune queued roads whose region lost ownership, supply, or unbuilt blueprints.
         let faction = nation.faction;
-        nation.road_queue.retain(|&rid| {
-            let reg = map.region(rid);
-            reg.owner == Some(faction) && reg.supplied && map.has_unbuilt_road(rid)
-        });
+        nation
+            .road_queue
+            .retain(|&rid| map.is_road_buildable(rid, faction));
 
         // Process queued roads in FIFO order before Soldier auto-training spends Gold.
         while let Some(&next_rid) = nation.road_queue.front() {
@@ -158,27 +157,27 @@ pub fn update_economy(
         let target_link = pick_reinforce_link(nation);
 
         // Drain any Reserve units held at the Capital into a supplied Army for free.
-        if nation.reserve > 0 {
-            if let ArmyLink::Army(a_idx) = target_link {
-                let ids: Vec<EntityId> = pools
-                    .units
-                    .iter()
-                    .filter_map(|(id, u)| {
-                        if u.faction == nation.faction
-                            && pools.army_links.get(id) == Some(&ArmyLink::Reserve)
-                        {
-                            Some(id)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                for id in ids {
-                    pools.army_links.insert(id, ArmyLink::Army(a_idx));
-                    pools.combat_states.insert(id, CombatState::Marching);
-                    nation.reserve = nation.reserve.saturating_sub(1);
-                    nation.armies[a_idx].current = nation.armies[a_idx].current.saturating_add(1);
-                }
+        if nation.reserve > 0
+            && let ArmyLink::Army(a_idx) = target_link
+        {
+            let ids: Vec<EntityId> = pools
+                .units
+                .iter()
+                .filter_map(|(id, u)| {
+                    if u.faction == nation.faction
+                        && pools.army_links.get(id) == Some(&ArmyLink::Reserve)
+                    {
+                        Some(id)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for id in ids {
+                pools.army_links.insert(id, ArmyLink::Army(a_idx));
+                pools.combat_states.insert(id, CombatState::Marching);
+                nation.reserve = nation.reserve.saturating_sub(1);
+                nation.armies[a_idx].current = nation.armies[a_idx].current.saturating_add(1);
             }
         }
 

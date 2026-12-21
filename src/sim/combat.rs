@@ -168,10 +168,10 @@ pub fn step_combat(
         if atk_timer > 0.0 {
             atk_timer = (atk_timer - dt).max(0.0);
         }
-        if let Some(flash) = pools.hit_flashes.get_mut(id) {
-            if *flash > 0.0 {
-                *flash = (*flash - dt).max(0.0);
-            }
+        if let Some(flash) = pools.hit_flashes.get_mut(id)
+            && *flash > 0.0
+        {
+            *flash = (*flash - dt).max(0.0);
         }
 
         let fi = unit.faction.index();

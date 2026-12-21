@@ -112,10 +112,10 @@ pub fn select_army_in_rect(
         if a_idx >= counts.len() {
             continue;
         }
-        if let Some(&pos) = pools.positions.get(id) {
-            if world_rect.contains(pos) {
-                counts[a_idx] += 1;
-            }
+        if let Some(&pos) = pools.positions.get(id)
+            && world_rect.contains(pos)
+        {
+            counts[a_idx] += 1;
         }
     }
 

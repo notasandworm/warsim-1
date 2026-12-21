@@ -25,6 +25,31 @@
 
 ---
 
+## 1b. Terrain & Overlays (Prototype)
+
+Every map cell stores a two-layer model: a base `Terrain` and an optional `TileOverlay`. When an overlay is present, it overrides only the properties it specifies (passability, path cost, speed), leaving unspecified combat modifiers from the base terrain intact (for example, a `Road` through a `Forest` keeps the Forest's cover).
+
+All tuning constants live in `src/map/types_terrain.rs`:
+
+| Layer | Type | Passable | Path Cost | Move Speed | Combat Modifier |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| Base | `Plains` | Yes | `10` | `1.00x` | None |
+| Base | `Forest` | Yes | `14` | `0.75x` | `-20%` damage taken |
+| Base | `Hills` | Yes | `13` | `0.80x` | `+20%` damage dealt |
+| Base | `River` / `Cliff` | No | `MAX` | `0.00x` | Impassable barrier |
+| Overlay | `Road` | Inherit | `7` | `1.30x` | Inherit base terrain |
+| Overlay | `Bridge` | Yes | `10` | `1.00x` | Inherit base terrain |
+
+* **Road Blueprints & 1-Click `Pave Road` (`40 Gold`, `[B]`):**
+  * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. Only starter roads touching Capitals begin paved.
+  * Unbuilt road blueprints are hidden in normal gameplay (viewable via the `[F3]` debug overlay). Clicking `Pave Road [B]` while hovering (or with your selected Army Banner inside) an owned, supplied region with unbuilt blueprints pays `40 Gold` to pave every road segment connected to that region, immediately refreshing flow fields and map visuals.
+* **Impassable Voronoi Barriers:**
+  * `River` and `Cliff` barrier edges along Voronoi cell faces remain the gameplay backbone for chokepoints and bridges. In the future fantasy map renderer, `River` edges can be styled as winding rivers and `Cliff` edges as mountain/cliff ridges without changing Region Graph or supply logic.
+* **Deferred for v0.2+ (Option B):**
+  * **Fortify Stronghold** (upgrading Stronghold HP / adding a defensive `Fort` overlay) and **Upgrade Mine** (Tier 1 -> Tier 2 income boost) are intentionally deferred while `Pave Road` serves as the first Gold sink.
+
+---
+
 ## 2. Capturing Regions & Strongholds
 
 * **Neutral Regions:** Start with an unguarded **60 HP** Stronghold so opening expansion is fast and contested (owned Standard/Mine Strongholds have **100 HP**; Capitals have **200 HP**).
@@ -96,6 +121,7 @@ Rival nations run lightweight **Utility Scoring** over the Region Graph every **
 * **Army Assignment:** `Army 1` and `Army 2` take the top two distinct frontline/raid targets without swapping assignments unnecessarily.
 * **Force Split Adjustment:** Shifts between `100/0` (single-target focus), `75/25` (Capital defense or heavy frontline threat), and `50/50` (balanced two-front push).
 * **Personalities:** Differentiate nations cheaply with 3 float multipliers: `aggression`, `greed`, and `opportunism`.
+* **Deferred (AI Threat Alert):** Alert and recall AI armies when enemy forces are visibly marching or massing toward owned territory (especially the Capital), rather than allowing armies to head away toward distant targets while the homeland is threatened.
 
 ---
 

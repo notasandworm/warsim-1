@@ -18,7 +18,7 @@ fn pick_passable_spawn_pos(map: &MapGrid, center: Vec2, rng: &mut SimpleRng) -> 
         let radius = rng.gen_range_f32(10.0, 26.0);
         let candidate = center + vec2(angle.cos() * radius, angle.sin() * radius);
         if let Some((cx, cy)) = map.world_to_cell(candidate) {
-            if map.cell(cx, cy).terrain.is_passable() {
+            if map.cell(cx, cy).is_passable() {
                 return candidate;
             }
         }
@@ -274,7 +274,7 @@ mod tests {
         move_banner(&mut nations[0], 0, rally_region, &map);
 
         let dt = 1.0 / 60.0;
-        for _ in 0..180 {
+        for _ in 0..240 {
             update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
             step_combat(dt, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
         }

@@ -2,7 +2,7 @@ use coffeebean::toolkit::prelude::*;
 
 use crate::app::{GameAction, GameCtx};
 use crate::map::r#gen::generate_map;
-use crate::map::grid::{FactionId, MapGrid, RegionId};
+use crate::map::grid::{FactionId, MapGrid, ROAD_BUILD_COST, RegionId};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, MatchOutcome, check_eliminations, update_macro_ai};
 use crate::sim::army::{
@@ -17,6 +17,7 @@ use crate::ui::banners::{
     draw_banners, draw_stronghold_bars, draw_units, hit_test_banner, hit_test_unit_army,
     select_army_in_rect,
 };
+use crate::ui::debug_overlay::draw_debug_overlay;
 use crate::ui::hud::{HudCommand, draw_war_room_hud};
 
 const CAMERA_PAN_SPEED: f32 = 540.0;
@@ -36,6 +37,7 @@ pub struct PlayScene {
     selected_army: Option<usize>,
     world_mouse: Vec2,
     hovered_region: Option<RegionId>,
+    hovered_cell: Option<(usize, usize)>,
     hovered_banner: Option<(FactionId, usize)>,
     hovered_unit_army: Option<(FactionId, usize)>,
     middle_drag_last: Option<Vec2>,
@@ -43,6 +45,8 @@ pub struct PlayScene {
     lmb_drag_current: Option<Vec2>,
     pending_supply_rebuild: bool,
     pointer_over_hud: bool,
+    paused: bool,
+    debug_overlay: bool,
 }
 
 impl PlayScene {
@@ -65,6 +69,7 @@ impl PlayScene {
             selected_army: Some(0),
             world_mouse: Vec2::ZERO,
             hovered_region: None,
+            hovered_cell: None,
             hovered_banner: None,
             hovered_unit_army: None,
             middle_drag_last: None,
@@ -72,12 +77,16 @@ impl PlayScene {
             lmb_drag_current: None,
             pending_supply_rebuild: false,
             pointer_over_hud: false,
+            paused: false,
+            debug_overlay: false,
         }
     }
 
     fn regenerate(&mut self, ctx: &mut GameCtx) {
+        let keep_debug = self.debug_overlay;
         self.seed = self.seed.wrapping_add(1);
         *self = Self::new(self.seed);
+        self.debug_overlay = keep_debug;
         ctx.events.clear();
     }
 
@@ -104,12 +113,52 @@ impl PlayScene {
                         &mut self.pools,
                     );
                 }
+                HudCommand::BuildRoad { region_id } => {
+                    self.try_build_road(region_id);
+                }
                 HudCommand::NewMatch => {
                     self.regenerate(ctx);
                     return;
                 }
             }
         }
+    }
+
+    fn road_target_region(&self) -> Option<RegionId> {
+        let player = &self.nations[PLAYER_FACTION];
+        [
+            self.hovered_region,
+            self.selected_army
+                .map(|idx| player.armies[idx].banner_region),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|&rid| {
+            let reg = self.map.region(rid);
+            reg.owner == Some(player.faction) && reg.supplied && self.map.has_unbuilt_road(rid)
+        })
+    }
+
+    fn try_build_road(&mut self, region_id: RegionId) -> bool {
+        let player = &mut self.nations[PLAYER_FACTION];
+        let reg = self.map.region(region_id);
+        if !player.alive
+            || reg.owner != Some(player.faction)
+            || !reg.supplied
+            || !self.map.has_unbuilt_road(region_id)
+            || player.gold < ROAD_BUILD_COST
+        {
+            return false;
+        }
+        player.gold -= ROAD_BUILD_COST;
+        self.map.build_roads_for_region(region_id);
+        for nation in &mut self.nations {
+            for army in &mut nation.armies {
+                army.flow_dirty = true;
+            }
+        }
+        self.renderer.rebuild_non_flooding(&self.map);
+        true
     }
 }
 
@@ -122,6 +171,13 @@ impl Scene<GameCtx> for PlayScene {
         if ctx.input.consume_pressed(GameAction::RegenerateMap) {
             self.regenerate(ctx);
             return SceneAction::None;
+        }
+
+        if ctx.input.consume_pressed(GameAction::TogglePause) {
+            self.paused = !self.paused;
+        }
+        if ctx.input.consume_pressed(GameAction::ToggleDebugOverlay) {
+            self.debug_overlay = !self.debug_overlay;
         }
 
         if self.outcome == MatchOutcome::Ongoing && self.nations[PLAYER_FACTION].alive {
@@ -147,6 +203,12 @@ impl Scene<GameCtx> for PlayScene {
                         &self.map,
                         &mut self.pools,
                     );
+                }
+            }
+
+            if ctx.input.consume_pressed(GameAction::BuildRoad) {
+                if let Some(region_id) = self.road_target_region() {
+                    self.try_build_road(region_id);
                 }
             }
 
@@ -258,7 +320,7 @@ impl Scene<GameCtx> for PlayScene {
     }
 
     fn fixed_update(&mut self, fixed_dt: f32, ctx: &mut GameCtx) {
-        if self.outcome != MatchOutcome::Ongoing {
+        if self.paused || self.outcome != MatchOutcome::Ongoing {
             return;
         }
 
@@ -327,11 +389,15 @@ impl Scene<GameCtx> for PlayScene {
         let world_mouse = ctx.camera.screen_to_world(mouse_vscreen, canvas_size);
         self.world_mouse = world_mouse;
         if vscreen.is_mouse_inside() && !self.pointer_over_hud {
-            self.hovered_region = self.map.region_at_world(world_mouse);
+            self.hovered_cell = self.map.world_to_cell(world_mouse);
+            self.hovered_region = self
+                .hovered_cell
+                .map(|(cx, cy)| self.map.cell(cx, cy).region_id);
             self.hovered_banner = hit_test_banner(&self.nations, PLAYER_FACTION, world_mouse);
             self.hovered_unit_army =
                 hit_test_unit_army(&self.pools, &self.nations, world_mouse, 18.0);
         } else {
+            self.hovered_cell = None;
             self.hovered_region = None;
             self.hovered_banner = None;
             self.hovered_unit_army = None;
@@ -399,6 +465,16 @@ impl Scene<GameCtx> for PlayScene {
             &ctx.fonts,
             &ctx.theme,
         );
+        if self.debug_overlay {
+            draw_debug_overlay(
+                &self.map,
+                &self.nations,
+                &self.pools,
+                PLAYER_FACTION,
+                &ctx.fonts,
+                &ctx.theme,
+            );
+        }
 
         if let (Some(start), Some(curr)) = (self.lmb_drag_start, self.lmb_drag_current) {
             if start.distance(curr) >= DRAG_SELECT_THRESHOLD {
@@ -437,7 +513,10 @@ impl Scene<GameCtx> for PlayScene {
             PLAYER_FACTION,
             self.selected_army,
             self.hovered_region,
+            self.hovered_cell,
             self.outcome,
+            self.paused,
+            self.debug_overlay,
             &ctx.fonts,
             &ctx.theme,
         );

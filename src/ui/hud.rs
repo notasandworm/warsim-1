@@ -1,6 +1,8 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::map::grid::{MapGrid, RegionId, RegionKind, accent_color};
+use crate::map::grid::{
+    MapGrid, ROAD_BUILD_COST, RegionId, RegionKind, accent_color, format_tile_label,
+};
 use crate::sim::ai::MatchOutcome;
 use crate::sim::army::{ArmyOrder, NationState, SPLIT_PRESETS};
 
@@ -23,6 +25,7 @@ pub enum HudCommand {
     SelectArmy(usize),
     SetForceSplit(u8),
     RetreatArmy { army_idx: usize },
+    BuildRoad { region_id: RegionId },
     NewMatch,
 }
 
@@ -40,7 +43,10 @@ pub fn draw_war_room_hud(
     player_faction: usize,
     selected_army: Option<usize>,
     hovered_region: Option<RegionId>,
+    hovered_cell: Option<(usize, usize)>,
     outcome: MatchOutcome,
+    paused: bool,
+    debug_overlay: bool,
     fonts: &FontRegistry,
     theme: &UiTheme,
 ) -> HudResult {
@@ -144,12 +150,19 @@ pub fn draw_war_room_hud(
         } else {
             "Unclaimed"
         };
+        let tile_str = hovered_cell
+            .map(|(cx, cy)| {
+                let c = map.cell(cx, cy);
+                format!(" | {}", format_tile_label(c.terrain, c.overlay))
+            })
+            .unwrap_or_default();
         format!(
-            "R{} ({}) | {} | {} | HP {:.0}/{:.0}",
+            "R{} ({}) | {} | {}{} | HP {:.0}/{:.0}",
             reg.id,
             reg.kind.name(),
             owner_str,
             sup_str,
+            tile_str,
             reg.stronghold_hp,
             reg.stronghold_max_hp
         )
@@ -261,16 +274,51 @@ pub fn draw_war_room_hud(
         btn_x += btn_w + btn_gap;
     }
 
-    // Right: Retreat Army [R]
+    // Right: Pave Road [B] and Retreat Army [R]
+    let road_target_region = [
+        hovered_region,
+        selected_army.map(|idx| player.armies[idx].banner_region),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|&rid| {
+        let reg = map.region(rid);
+        reg.owner == Some(player.faction) && reg.supplied && map.has_unbuilt_road(rid)
+    });
+    let can_build_road =
+        player.alive && road_target_region.is_some() && player.gold >= ROAD_BUILD_COST;
+    let road_label = match road_target_region {
+        Some(rid) => format!("Pave R{} ({:.0}g)", rid, ROAD_BUILD_COST),
+        None => format!("Pave Road ({:.0}g)", ROAD_BUILD_COST),
+    };
+    let road_rect = Rect::new(BOTTOM_BAR_RECT.x + 1060.0, BOTTOM_BAR_RECT.y + 16.0, 356.0, 40.0);
+    if draw_button_with_hint(
+        road_rect,
+        &road_label,
+        "[B]",
+        15.0,
+        theme.text_muted,
+        &theme.button,
+        Some(fonts),
+        bar_input,
+        can_build_road,
+    )
+    .clicked
+    {
+        if let Some(region_id) = road_target_region {
+            commands.push(HudCommand::BuildRoad { region_id });
+        }
+    }
+
     let can_retreat = player.alive
         && selected_army
             .is_some_and(|idx| player.armies[idx].banner_region != player.capital_region);
-    let retreat_rect = Rect::new(BOTTOM_BAR_RECT.x + 1060.0, BOTTOM_BAR_RECT.y + 48.0, 356.0, 50.0);
+    let retreat_rect = Rect::new(BOTTOM_BAR_RECT.x + 1060.0, BOTTOM_BAR_RECT.y + 64.0, 356.0, 40.0);
     if draw_button_with_hint(
         retreat_rect,
         "Retreat Army",
         "[R]",
-        16.0,
+        15.0,
         theme.text_muted,
         &theme.button_danger,
         Some(fonts),
@@ -286,6 +334,55 @@ pub fn draw_war_room_hud(
 
     let mut pointer_over_hud =
         TOP_BAR_RECT.contains(input.mouse_pos) || BOTTOM_BAR_RECT.contains(input.mouse_pos);
+
+    // Compact dev status badges below the top bar when paused or debug overlay is active.
+    let mut pill_x = TOP_BAR_RECT.x;
+    let pill_y = TOP_BAR_RECT.y + TOP_BAR_RECT.h + 8.0;
+    if paused {
+        let rect = Rect::new(pill_x, pill_y, 152.0, 28.0);
+        draw_panel(
+            rect,
+            &PanelStyle {
+                bg_color: Color::from_rgba(28, 22, 12, 235),
+                border_color: Color::from_rgba(246, 192, 62, 255),
+                border_thickness: 1.5,
+                shadow_offset: Vec2::ZERO,
+                shadow_color: BLANK,
+                decor: FrameDecor::Plain,
+            },
+        );
+        draw_ui_text_in_rect(
+            "PAUSED [Space]",
+            rect,
+            13.0,
+            Color::from_rgba(246, 210, 100, 255),
+            TextAlign::Center,
+            Some(fonts),
+        );
+        pill_x += rect.w + 8.0;
+    }
+    if debug_overlay {
+        let rect = Rect::new(pill_x, pill_y, 120.0, 28.0);
+        draw_panel(
+            rect,
+            &PanelStyle {
+                bg_color: Color::from_rgba(14, 24, 28, 235),
+                border_color: Color::from_rgba(110, 210, 230, 255),
+                border_thickness: 1.5,
+                shadow_offset: Vec2::ZERO,
+                shadow_color: BLANK,
+                decor: FrameDecor::Plain,
+            },
+        );
+        draw_ui_text_in_rect(
+            "DEBUG [F3]",
+            rect,
+            13.0,
+            Color::from_rgba(150, 230, 245, 255),
+            TextAlign::Center,
+            Some(fonts),
+        );
+    }
 
     // 3. Victory / Defeat Modal Overlay
     if outcome != MatchOutcome::Ongoing {

@@ -2,7 +2,7 @@ use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2
 
 use crate::app::{WORLD_HEIGHT, WORLD_WIDTH};
 use crate::map::flow_field::FlowField;
-use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionKind};
+use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionKind, Terrain};
 use crate::sim::army::{NationState, recompute_army_supply, resolve_intercept_orders};
 use crate::sim::ecs::{
     ArmyLink, CombatState, SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE,
@@ -59,7 +59,7 @@ impl Default for CombatWorld {
 
 fn is_passable_world(map: &MapGrid, pos: Vec2) -> bool {
     match map.world_to_cell(pos) {
-        Some((cx, cy)) => map.cell(cx, cy).terrain.is_passable(),
+        Some((cx, cy)) => map.cell(cx, cy).is_passable(),
         None => false,
     }
 }
@@ -251,8 +251,12 @@ pub fn step_combat(
         }
 
         // 4-state Micro AI steering and attack logic.
+        let unit_props = map
+            .world_to_cell(pos)
+            .map(|(cx, cy)| map.cell(cx, cy).props())
+            .unwrap_or_else(|| Terrain::Plains.props());
         let mut desired_vel = Vec2::ZERO;
-        let speed = SOLDIER_MOVE_SPEED;
+        let speed = SOLDIER_MOVE_SPEED * unit_props.move_speed_mult;
         let range = SOLDIER_ATTACK_RANGE;
 
         match state {
@@ -303,11 +307,16 @@ pub fn step_combat(
                     if dist > range * 1.25 {
                         state = CombatState::Engaging(target);
                     } else if atk_timer <= 0.0 {
-                        let dmg = if army_supplied {
-                            SOLDIER_ATTACK_DAMAGE
-                        } else {
-                            SOLDIER_ATTACK_DAMAGE * UNSUPPLIED_DAMAGE_MULTIPLIER
-                        };
+                        let target_props = map
+                            .world_to_cell(tpos)
+                            .map(|(cx, cy)| map.cell(cx, cy).props())
+                            .unwrap_or_else(|| Terrain::Plains.props());
+                        let mut dmg = SOLDIER_ATTACK_DAMAGE
+                            * unit_props.damage_dealt_mult
+                            * target_props.damage_taken_mult;
+                        if !army_supplied {
+                            dmg *= UNSUPPLIED_DAMAGE_MULTIPLIER;
+                        }
                         pending_damage.push(PendingDamage {
                             target,
                             amount: dmg,
@@ -711,6 +720,153 @@ mod tests {
         assert!(
             after_dist < initial_dist - 15.0,
             "disengaged unit should march toward the new free Banner without re-locking (before={initial_dist}, after={after_dist})"
+        );
+    }
+
+    fn make_flat_combat_map(width: usize, height: usize) -> (MapGrid, Vec<NationState>) {
+        use crate::map::grid::Region;
+
+        let mut map = MapGrid::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                map.cell_mut(x, y).region_id = 0;
+            }
+        }
+        let center_cell = (width / 2, height / 2);
+        let center_world = map.cell_to_world_center(center_cell.0, center_cell.1);
+        map.regions.push(Region {
+            id: 0,
+            center_cell,
+            center_world,
+            kind: RegionKind::Capital,
+            owner: Some(FactionId(0)),
+            supplied: true,
+            stronghold_hp: 200.0,
+            stronghold_max_hp: 200.0,
+            mine_ramp: 0.0,
+            cell_count: width * height,
+            neighbors: Vec::new(),
+        });
+        let nations = init_nations(&map);
+        (map, nations)
+    }
+
+    #[test]
+    fn test_move_speed_modifiers_road_plains_forest() {
+        use crate::map::types_terrain::{
+            FOREST_MOVE_SPEED_MULT, PLAINS_MOVE_SPEED_MULT, ROAD_MOVE_SPEED_MULT, TileOverlay,
+        };
+        use crate::sim::army::move_banner_to_world;
+
+        let (mut map, mut nations) = make_flat_combat_map(40, 12);
+        for x in 0..40 {
+            map.cell_mut(x, 2).terrain = Terrain::Plains;
+            map.cell_mut(x, 2).overlay = Some(TileOverlay::Road);
+            map.cell_mut(x, 5).terrain = Terrain::Plains;
+            map.cell_mut(x, 8).terrain = Terrain::Forest;
+        }
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new();
+        let mut events = EventQueue::new();
+
+        // Point Army 0 Banner far to the east so flow field marches east on each lane.
+        let target_world = map.cell_to_world_center(36, 5);
+        move_banner_to_world(&mut nations[0], 0, target_world, &map, &mut pools);
+
+        let u_road = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 2), ArmyLink::Army(0));
+        let u_plains = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 5), ArmyLink::Army(0));
+        let u_forest = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 8), ArmyLink::Army(0));
+
+        // Force straight-east flow direction via Retreat/Marching on a single step.
+        step_combat(
+            0.05,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+
+        let spd_road = pools.velocities.get(u_road).unwrap().length();
+        let spd_plains = pools.velocities.get(u_plains).unwrap().length();
+        let spd_forest = pools.velocities.get(u_forest).unwrap().length();
+
+        assert!(
+            spd_road > spd_plains && spd_plains > spd_forest,
+            "expected road > plains > forest speed, got road={spd_road}, plains={spd_plains}, forest={spd_forest}"
+        );
+        let ratio_road = spd_road / spd_plains;
+        let ratio_forest = spd_forest / spd_plains;
+        assert!(
+            (ratio_road - ROAD_MOVE_SPEED_MULT / PLAINS_MOVE_SPEED_MULT).abs() < 0.05,
+            "unexpected road speed ratio: {ratio_road}"
+        );
+        assert!(
+            (ratio_forest - FOREST_MOVE_SPEED_MULT / PLAINS_MOVE_SPEED_MULT).abs() < 0.05,
+            "unexpected forest speed ratio: {ratio_forest}"
+        );
+    }
+
+    #[test]
+    fn test_combat_damage_hills_bonus_and_forest_road_cover() {
+        use crate::map::types_terrain::{
+            FOREST_DAMAGE_TAKEN_MULT, HILLS_DAMAGE_DEALT_MULT, TileOverlay,
+        };
+
+        let (mut map, mut nations) = make_flat_combat_map(16, 12);
+        // Lane A (y=2): Plains vs Plains baseline
+        // Lane B (y=5): Hills attacker vs Plains defender
+        map.cell_mut(6, 5).terrain = Terrain::Hills;
+        // Lane C (y=8): Plains attacker vs Forest+Road defender
+        map.cell_mut(7, 8).terrain = Terrain::Forest;
+        map.cell_mut(7, 8).overlay = Some(TileOverlay::Road);
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new();
+        let mut events = EventQueue::new();
+
+        let make_duel = |pools: &mut UnitPools, y: usize| {
+            let a = pools.spawn_unit(
+                FactionId(0),
+                map.cell_to_world_center(6, y) + vec2(3.0, 0.0),
+                ArmyLink::Army(0),
+            );
+            let b = pools.spawn_unit(
+                FactionId(1),
+                map.cell_to_world_center(7, y) - vec2(3.0, 0.0),
+                ArmyLink::Army(0),
+            );
+            pools.combat_states.insert(a, CombatState::Fighting(b));
+            pools.combat_states.insert(b, CombatState::Fighting(a));
+            (a, b)
+        };
+
+        let (_, def_base) = make_duel(&mut pools, 2);
+        let (_, def_vs_hills) = make_duel(&mut pools, 5);
+        let (_, def_forest_road) = make_duel(&mut pools, 8);
+
+        let start_hp_base = pools.health.get(def_base).unwrap().hp;
+        step_combat(
+            0.05,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+
+        let dmg_base = start_hp_base - pools.health.get(def_base).unwrap().hp;
+        let dmg_vs_hills = start_hp_base - pools.health.get(def_vs_hills).unwrap().hp;
+        let dmg_forest_road = start_hp_base - pools.health.get(def_forest_road).unwrap().hp;
+
+        assert!(
+            (dmg_vs_hills - dmg_base * HILLS_DAMAGE_DEALT_MULT).abs() < 0.01,
+            "hills attacker should deal boosted damage (base={dmg_base}, hills={dmg_vs_hills})"
+        );
+        assert!(
+            (dmg_forest_road - dmg_base * FOREST_DAMAGE_TAKEN_MULT).abs() < 0.01,
+            "forest+road defender should keep forest cover (base={dmg_base}, forest_road={dmg_forest_road})"
         );
     }
 }

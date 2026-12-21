@@ -2,6 +2,10 @@ use std::collections::VecDeque;
 
 use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
 
+pub use crate::map::types_terrain::{
+    ROAD_BUILD_COST, Terrain, TerrainProps, TileOverlay, effective_props, format_tile_label,
+};
+
 pub const CELL_SIZE: f32 = 12.0;
 pub const GRID_WIDTH: usize = 320;
 pub const GRID_HEIGHT: usize = 180;
@@ -64,21 +68,6 @@ pub fn accent_color(owner: Option<FactionId>) -> Color {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Terrain {
-    Land,
-    River,
-    Cliff,
-    Bridge,
-}
-
-impl Terrain {
-    #[inline]
-    pub fn is_passable(self) -> bool {
-        matches!(self, Terrain::Land | Terrain::Bridge)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionKind {
     Standard,
     Capital,
@@ -98,7 +87,21 @@ impl RegionKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
     pub terrain: Terrain,
+    pub overlay: Option<TileOverlay>,
+    pub road_blueprint: bool,
     pub region_id: RegionId,
+}
+
+impl Cell {
+    #[inline]
+    pub const fn props(&self) -> TerrainProps {
+        effective_props(self.terrain, self.overlay)
+    }
+
+    #[inline]
+    pub const fn is_passable(&self) -> bool {
+        self.props().passable
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -126,12 +129,21 @@ pub struct BorderEdge {
     pub bridge_center: Option<(usize, usize)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoadSegment {
+    pub a: RegionId,
+    pub b: RegionId,
+    pub cells: Vec<(usize, usize)>,
+    pub built: bool,
+}
+
 pub struct MapGrid {
     pub width: usize,
     pub height: usize,
     pub cells: Vec<Cell>,
     pub regions: Vec<Region>,
     pub edges: Vec<BorderEdge>,
+    pub road_segments: Vec<RoadSegment>,
 }
 
 impl MapGrid {
@@ -141,13 +153,16 @@ impl MapGrid {
             height,
             cells: vec![
                 Cell {
-                    terrain: Terrain::Land,
+                    terrain: Terrain::Plains,
+                    overlay: None,
+                    road_blueprint: false,
                     region_id: 0,
                 };
                 width * height
             ],
             regions: Vec::new(),
             edges: Vec::new(),
+            road_segments: Vec::new(),
         }
     }
 
@@ -200,7 +215,7 @@ impl MapGrid {
     /// Returns the passable cell at `world_pos`, or the nearest passable cell within 8 cells.
     pub fn nearest_passable_cell(&self, world_pos: Vec2) -> Option<(usize, usize)> {
         let (cx, cy) = self.world_to_cell(world_pos)?;
-        if self.cell(cx, cy).terrain.is_passable() {
+        if self.cell(cx, cy).is_passable() {
             return Some((cx, cy));
         }
 
@@ -217,7 +232,7 @@ impl MapGrid {
                         continue;
                     }
                     let (ux, uy) = (nx as usize, ny as usize);
-                    if !self.cell(ux, uy).terrain.is_passable() {
+                    if !self.cell(ux, uy).is_passable() {
                         continue;
                     }
                     let d2 = dx * dx + dy * dy;
@@ -253,7 +268,7 @@ impl MapGrid {
         }
 
         let start = self.regions[0].center_cell;
-        if !self.cell(start.0, start.1).terrain.is_passable() {
+        if !self.cell(start.0, start.1).is_passable() {
             return false;
         }
 
@@ -273,7 +288,7 @@ impl MapGrid {
                 }
                 let (ux, uy) = (nx as usize, ny as usize);
                 let nidx = self.idx(ux, uy);
-                if !visited[nidx] && self.cells[nidx].terrain.is_passable() {
+                if !visited[nidx] && self.cells[nidx].is_passable() {
                     visited[nidx] = true;
                     queue.push_back((ux, uy));
                 }
@@ -283,6 +298,37 @@ impl MapGrid {
         self.regions
             .iter()
             .all(|r| visited[self.idx(r.center_cell.0, r.center_cell.1)])
+    }
+
+    /// Returns true if any unbuilt road blueprint segment connects to `region_id`.
+    pub fn has_unbuilt_road(&self, region_id: RegionId) -> bool {
+        self.road_segments
+            .iter()
+            .any(|seg| !seg.built && (seg.a == region_id || seg.b == region_id))
+    }
+
+    /// Builds all unbuilt road blueprint segments touching `region_id`, stamping
+    /// `TileOverlay::Road` onto passable cells without overwriting bridges.
+    /// Returns the number of newly paved segments.
+    pub fn build_roads_for_region(&mut self, region_id: RegionId) -> usize {
+        let mut to_stamp = Vec::new();
+        let mut built_count = 0usize;
+        for seg in &mut self.road_segments {
+            if !seg.built && (seg.a == region_id || seg.b == region_id) {
+                seg.built = true;
+                built_count += 1;
+                to_stamp.extend_from_slice(&seg.cells);
+            }
+        }
+        for (x, y) in to_stamp {
+            if self.in_bounds(x as i32, y as i32) {
+                let cell = self.cell_mut(x, y);
+                if cell.is_passable() && cell.overlay.is_none() {
+                    cell.overlay = Some(TileOverlay::Road);
+                }
+            }
+        }
+        built_count
     }
 
     /// Recomputes `supplied` flags on all regions using BFS rooted at each surviving Capital.
@@ -377,5 +423,27 @@ mod tests {
         map.region_mut(1).owner = Some(FactionId(0));
         map.recompute_supply();
         assert!(map.region(2).supplied, "outer mine should regain supply when reconnected");
+    }
+
+    #[test]
+    fn test_build_roads_for_region_stamps_blueprint_and_preserves_bridge() {
+        let mut map = make_chain_map();
+        map.cell_mut(1, 0).terrain = Terrain::River;
+        map.cell_mut(1, 0).overlay = Some(TileOverlay::Bridge);
+        map.cell_mut(2, 0).road_blueprint = true;
+        map.road_segments.push(RoadSegment {
+            a: 0,
+            b: 1,
+            cells: vec![(0, 0), (1, 0), (2, 0)],
+            built: false,
+        });
+
+        assert!(map.has_unbuilt_road(1));
+        assert_eq!(map.build_roads_for_region(1), 1);
+        assert!(!map.has_unbuilt_road(1));
+        assert_eq!(map.cell(0, 0).overlay, Some(TileOverlay::Road));
+        assert_eq!(map.cell(1, 0).overlay, Some(TileOverlay::Bridge));
+        assert_eq!(map.cell(2, 0).overlay, Some(TileOverlay::Road));
+        assert_eq!(map.build_roads_for_region(1), 0);
     }
 }

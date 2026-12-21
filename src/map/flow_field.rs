@@ -5,11 +5,11 @@ use coffeebean::toolkit::prelude::{Vec2, vec2};
 
 use crate::map::grid::{MapGrid, RegionId};
 
-const WALL_ADJACENT_PENALTY: u32 = 2;
+const WALL_ADJACENT_PENALTY: u32 = 20;
 
-/// Dijkstra flow field over the 160x90 cell grid pointing toward a region's center.
-/// Adds a +2 cost penalty on cells adjacent to impassable rivers/cliffs so continuous
-/// units curve cleanly around bridge corners without wall jitter.
+/// Dijkstra flow field over the 320x180 cell grid pointing toward a region's center.
+/// Uses per-cell weighted terrain `path_cost` plus a +20 penalty on cells adjacent to
+/// impassable rivers/cliffs so units prefer roads and curve cleanly around bridge corners.
 #[derive(Clone, Debug)]
 pub struct FlowField {
     width: usize,
@@ -42,7 +42,7 @@ impl FlowField {
         let mut heap = BinaryHeap::new();
 
         let goal_idx = map.idx(goal.0, goal.1);
-        if map.cell(goal.0, goal.1).terrain.is_passable() {
+        if map.cell(goal.0, goal.1).is_passable() {
             dist[goal_idx] = 0;
             heap.push(Reverse((0u32, goal.0, goal.1)));
         }
@@ -52,14 +52,14 @@ impl FlowField {
         for y in 0..height {
             for x in 0..width {
                 let idx = map.idx(x, y);
-                if !map.cells[idx].terrain.is_passable() {
+                if !map.cells[idx].is_passable() {
                     continue;
                 }
                 let near_wall = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
                     let nx = x as i32 + dx;
                     let ny = y as i32 + dy;
                     map.in_bounds(nx, ny)
-                        && !map.cell(nx as usize, ny as usize).terrain.is_passable()
+                        && !map.cell(nx as usize, ny as usize).is_passable()
                 });
                 wall_adj[idx] = near_wall;
             }
@@ -79,15 +79,16 @@ impl FlowField {
                 }
                 let (ux, uy) = (nx as usize, ny as usize);
                 let nidx = map.idx(ux, uy);
-                if !map.cells[nidx].terrain.is_passable() {
+                if !map.cells[nidx].is_passable() {
                     continue;
                 }
 
-                let step_cost = 1 + if wall_adj[nidx] {
-                    WALL_ADJACENT_PENALTY
-                } else {
-                    0
-                };
+                let step_cost = map.cells[nidx].props().path_cost
+                    + if wall_adj[nidx] {
+                        WALL_ADJACENT_PENALTY
+                    } else {
+                        0
+                    };
                 let next_cost = cost.saturating_add(step_cost);
                 if next_cost < dist[nidx] {
                     dist[nidx] = next_cost;
@@ -128,13 +129,13 @@ impl FlowField {
                     }
                     let (ux, uy) = (nx as usize, ny as usize);
                     let nidx = map.idx(ux, uy);
-                    if !map.cells[nidx].terrain.is_passable() {
+                    if !map.cells[nidx].is_passable() {
                         continue;
                     }
                     // Prevent diagonal corner cutting across rivers/cliffs.
                     if dx != 0 && dy != 0 {
-                        let c1 = map.cell((x as i32 + dx) as usize, y).terrain.is_passable();
-                        let c2 = map.cell(x, (y as i32 + dy) as usize).terrain.is_passable();
+                        let c1 = map.cell((x as i32 + dx) as usize, y).is_passable();
+                        let c2 = map.cell(x, (y as i32 + dy) as usize).is_passable();
                         if !c1 || !c2 {
                             continue;
                         }
@@ -202,11 +203,42 @@ mod tests {
             pos += dir * (CELL_SIZE * 0.45);
             let (cx, cy) = map.world_to_cell(pos).expect("unit stayed inside map bounds");
             assert!(
-                map.cell(cx, cy).terrain.is_passable(),
+                map.cell(cx, cy).is_passable(),
                 "flow field steered unit into impassable terrain at ({cx}, {cy})"
             );
         }
 
         assert!(reached, "expected unit following flow field to reach goal region");
+    }
+
+    #[test]
+    fn test_flow_field_prefers_road_detour_over_forest() {
+        use crate::map::types_terrain::{Terrain, TileOverlay};
+
+        let mut map = MapGrid::new(12, 9);
+        for y in 0..9 {
+            for x in 0..12 {
+                map.cell_mut(x, y).terrain = Terrain::Forest;
+            }
+        }
+        // Carve a slightly longer Road detour along y=1 from x=1..=10.
+        for x in 1..=10 {
+            map.cell_mut(x, 1).terrain = Terrain::Plains;
+            map.cell_mut(x, 1).overlay = Some(TileOverlay::Road);
+        }
+        for y in 1..=4 {
+            map.cell_mut(1, y).terrain = Terrain::Plains;
+            map.cell_mut(1, y).overlay = Some(TileOverlay::Road);
+            map.cell_mut(10, y).terrain = Terrain::Plains;
+            map.cell_mut(10, y).overlay = Some(TileOverlay::Road);
+        }
+
+        let ff = FlowField::compute_to_cell(&map, (10, 4), 0);
+        let dir = ff.sample_world(&map, map.cell_to_world_center(1, 4));
+        assert!(
+            dir.y < -0.5,
+            "expected unit at (1,4) to turn north onto the Road corridor, got {:?}",
+            dir
+        );
     }
 }

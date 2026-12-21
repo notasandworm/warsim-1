@@ -1,7 +1,8 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{
-    CELL_SIZE, FactionId, MapGrid, RegionId, RegionKind, Terrain, accent_color, territory_color,
+    CELL_SIZE, FactionId, MapGrid, RegionId, RegionKind, Terrain, TileOverlay, accent_color,
+    territory_color,
 };
 
 const RIVER_COLOR: Color = Color {
@@ -22,6 +23,34 @@ const BRIDGE_COLOR: Color = Color {
     b: 0.34,
     a: 1.0,
 };
+const FOREST_TINT: Color = Color {
+    r: 0.14,
+    g: 0.28,
+    b: 0.14,
+    a: 1.0,
+};
+const HILLS_TINT: Color = Color {
+    r: 0.76,
+    g: 0.72,
+    b: 0.62,
+    a: 1.0,
+};
+const ROAD_TINT: Color = Color {
+    r: 0.36,
+    g: 0.28,
+    b: 0.20,
+    a: 1.0,
+};
+
+#[inline]
+fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a,
+    )
+}
 const BORDER_DARKEN: f32 = 0.72;
 const FLOOD_SPEED_CELLS_PER_SEC: f32 = 85.0;
 const FLOOD_WAVE_THICKNESS: f32 = 2.8;
@@ -155,11 +184,13 @@ impl MapRenderer {
         active_flood: Option<&CaptureFlood>,
     ) -> Color {
         let cell = map.cell(x, y);
+        if cell.overlay == Some(TileOverlay::Bridge) {
+            return BRIDGE_COLOR;
+        }
         match cell.terrain {
             Terrain::River => RIVER_COLOR,
             Terrain::Cliff => CLIFF_COLOR,
-            Terrain::Bridge => BRIDGE_COLOR,
-            Terrain::Land => {
+            Terrain::Plains | Terrain::Forest | Terrain::Hills => {
                 let region = map.region(cell.region_id);
                 let mut color = if let Some(flood) = active_flood {
                     let dx = x as f32 + 0.5 - flood.origin_cell.x;
@@ -175,6 +206,32 @@ impl MapRenderer {
                 } else {
                     territory_color(region.owner, region.supplied)
                 };
+
+                // Subtle prototype terrain tints blended with territory ownership color.
+                match cell.terrain {
+                    Terrain::Forest => {
+                        let t = if (x * 7 + y * 13).is_multiple_of(5) {
+                            0.34
+                        } else {
+                            0.22
+                        };
+                        color = lerp_color(color, FOREST_TINT, t);
+                    }
+                    Terrain::Hills => {
+                        let t = if (x + y * 2).is_multiple_of(4) { 0.34 } else { 0.22 };
+                        color = lerp_color(color, HILLS_TINT, t);
+                        if y + 1 < map.height && map.cell(x, y + 1).terrain != Terrain::Hills {
+                            color.r *= 0.84;
+                            color.g *= 0.84;
+                            color.b *= 0.84;
+                        }
+                    }
+                    _ => {}
+                }
+
+                if cell.overlay == Some(TileOverlay::Road) {
+                    color = lerp_color(color, ROAD_TINT, 0.62);
+                }
 
                 // Darken border pixels for crisp Territorial.io region outlines.
                 let is_border = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {

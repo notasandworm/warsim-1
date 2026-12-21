@@ -1,0 +1,245 @@
+//! Developer debug overlay (`[F3]`) drawn in world space.
+//!
+//! Displays:
+//! - Unbuilt `RoadSegment` blueprints as dashed tracks.
+//! - Enemy Army target arrows (live soldier centroid -> `banner_world`).
+//! - Enemy Army Order and dominant unit `CombatState` tags above each Banner pin.
+
+use coffeebean::toolkit::prelude::*;
+
+use crate::map::grid::{FactionId, MapGrid, accent_color};
+use crate::sim::army::{Army, ArmyOrder, NationState};
+use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
+use crate::ui::banners::banner_pin_pos;
+
+const BLUEPRINT_LINE_COLOR: Color = Color {
+    r: 0.92,
+    g: 0.82,
+    b: 0.55,
+    a: 0.65,
+};
+
+/// Returns a short label for the most common `CombatState` among live soldiers
+/// belonging to `(faction, army_idx)`, or `"Idle"` if the Army has no live units.
+pub fn dominant_combat_state_label(
+    pools: &UnitPools,
+    faction: FactionId,
+    army_idx: usize,
+) -> &'static str {
+    let mut marching = 0usize;
+    let mut engaging = 0usize;
+    let mut fighting = 0usize;
+    let mut retreating = 0usize;
+
+    for (id, unit) in pools.units.iter() {
+        if unit.faction != faction {
+            continue;
+        }
+        if pools.army_links.get(id) != Some(&ArmyLink::Army(army_idx)) {
+            continue;
+        }
+        match pools.combat_states.get(id).copied() {
+            Some(CombatState::Marching) => marching += 1,
+            Some(CombatState::Engaging(_)) => engaging += 1,
+            Some(CombatState::Fighting(_)) => fighting += 1,
+            Some(CombatState::Retreating) => retreating += 1,
+            None => marching += 1,
+        }
+    }
+
+    let total = marching + engaging + fighting + retreating;
+    if total == 0 {
+        return "Idle";
+    }
+
+    let max = marching.max(engaging).max(fighting).max(retreating);
+    if fighting == max {
+        "Fight"
+    } else if engaging == max {
+        "Engage"
+    } else if retreating == max {
+        "Retreat"
+    } else {
+        "March"
+    }
+}
+
+/// Formats an Army's `ArmyOrder` paired with its dominant `CombatState` label.
+pub fn format_army_debug_tag(army: &Army, state_label: &str) -> String {
+    match army.order {
+        ArmyOrder::Region(rid) => format!("R{} | {}", rid, state_label),
+        ArmyOrder::Intercept {
+            target_faction,
+            target_army,
+        } => format!(
+            "INT {} A{} | {}",
+            target_faction.name(),
+            target_army + 1,
+            state_label
+        ),
+    }
+}
+
+/// Computes the mean world position of all live soldiers in `(faction, army_idx)`.
+pub fn army_centroid(pools: &UnitPools, faction: FactionId, army_idx: usize) -> Option<Vec2> {
+    let mut sum = Vec2::ZERO;
+    let mut count = 0u32;
+
+    for (id, unit) in pools.units.iter() {
+        if unit.faction != faction {
+            continue;
+        }
+        if pools.army_links.get(id) != Some(&ArmyLink::Army(army_idx)) {
+            continue;
+        }
+        if let Some(&pos) = pools.positions.get(id) {
+            sum += pos;
+            count += 1;
+        }
+    }
+
+    if count == 0 {
+        None
+    } else {
+        Some(sum / count as f32)
+    }
+}
+
+fn draw_arrow(from: Vec2, to: Vec2, color: Color) {
+    let delta = to - from;
+    let dist = delta.length();
+    if dist <= 12.0 {
+        return;
+    }
+
+    let dir = delta / dist;
+    let back = -dir;
+    let head_len = 12.0;
+    let angle = 28.0_f32.to_radians();
+    let cos_a = angle.cos();
+    let sin_a = angle.sin();
+
+    let wing1 = vec2(
+        back.x * cos_a - back.y * sin_a,
+        back.x * sin_a + back.y * cos_a,
+    ) * head_len;
+    let wing2 = vec2(
+        back.x * cos_a + back.y * sin_a,
+        -back.x * sin_a + back.y * cos_a,
+    ) * head_len;
+
+    draw_circle_lines(from.x, from.y, 7.0, 1.5, color);
+    draw_line(from.x, from.y, to.x, to.y, 2.5, color);
+    draw_line(to.x, to.y, to.x + wing1.x, to.y + wing1.y, 2.5, color);
+    draw_line(to.x, to.y, to.x + wing2.x, to.y + wing2.y, 2.5, color);
+}
+
+/// Draws unbuilt road blueprints and enemy Army target arrows + Order/State tags in world space.
+pub fn draw_debug_overlay(
+    map: &MapGrid,
+    nations: &[NationState],
+    pools: &UnitPools,
+    player_faction: usize,
+    fonts: &FontRegistry,
+    _theme: &UiTheme,
+) {
+    // 1. Unbuilt road blueprints as dashed world-space paths.
+    for seg in &map.road_segments {
+        if seg.built {
+            continue;
+        }
+        for (i, pair) in seg.cells.windows(2).enumerate() {
+            if !i.is_multiple_of(2) {
+                continue;
+            }
+            let a = map.cell_to_world_center(pair[0].0, pair[0].1);
+            let b = map.cell_to_world_center(pair[1].0, pair[1].1);
+            draw_line(a.x, a.y, b.x, b.y, 2.0, BLUEPRINT_LINE_COLOR);
+        }
+    }
+
+    // 2. Enemy Army target arrows and Order | State tags.
+    let tag_text_color = Color::from_rgba(245, 240, 210, 255);
+    for nation in nations {
+        if !nation.alive || nation.faction.index() == player_faction {
+            continue;
+        }
+        let base_accent = accent_color(Some(nation.faction));
+        let arrow_color = Color::new(base_accent.r, base_accent.g, base_accent.b, 0.78);
+
+        for army in &nation.armies {
+            if army.current == 0 {
+                continue;
+            }
+
+            if let Some(from) = army_centroid(pools, nation.faction, army.id) {
+                draw_arrow(from, army.banner_world, arrow_color);
+            }
+
+            let state_label = dominant_combat_state_label(pools, nation.faction, army.id);
+            let tag = format_army_debug_tag(army, state_label);
+            let pin_pos = banner_pin_pos(army);
+            draw_hover_nameplate(
+                &tag,
+                vec2(pin_pos.x, pin_pos.y - 36.0),
+                0.0,
+                fonts,
+                11.0,
+                tag_text_color,
+                base_accent,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::r#gen::generate_map;
+    use crate::sim::army::init_nations;
+
+    #[test]
+    fn test_dominant_combat_state_label_and_centroid() {
+        let mut pools = UnitPools::new();
+        assert_eq!(
+            dominant_combat_state_label(&pools, FactionId(1), 0),
+            "Idle"
+        );
+        assert_eq!(army_centroid(&pools, FactionId(1), 0), None);
+
+        let u1 = pools.spawn_unit(FactionId(1), vec2(10.0, 20.0), ArmyLink::Army(0));
+        let u2 = pools.spawn_unit(FactionId(1), vec2(30.0, 40.0), ArmyLink::Army(0));
+        let u3 = pools.spawn_unit(FactionId(1), vec2(20.0, 30.0), ArmyLink::Army(0));
+        let other = pools.spawn_unit(FactionId(2), vec2(200.0, 200.0), ArmyLink::Army(0));
+
+        pools.combat_states.insert(u1, CombatState::Fighting(other));
+        pools.combat_states.insert(u2, CombatState::Fighting(other));
+        pools.combat_states.insert(u3, CombatState::Marching);
+
+        assert_eq!(
+            dominant_combat_state_label(&pools, FactionId(1), 0),
+            "Fight"
+        );
+        let c = army_centroid(&pools, FactionId(1), 0).expect("centroid should exist");
+        assert!((c.x - 20.0).abs() < 0.01 && (c.y - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_format_army_debug_tag_region_and_intercept() {
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let army = &mut nations[1].armies[0];
+
+        army.order = ArmyOrder::Region(17);
+        assert_eq!(format_army_debug_tag(army, "March"), "R17 | March");
+
+        army.order = ArmyOrder::Intercept {
+            target_faction: FactionId(0),
+            target_army: 1,
+        };
+        assert_eq!(
+            format_army_debug_tag(army, "Fight"),
+            "INT Azure A2 | Fight"
+        );
+    }
+}

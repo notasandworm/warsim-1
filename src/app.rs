@@ -16,11 +16,14 @@ pub enum GameAction {
     ShiftSplitA1,
     ShiftSplitA2,
     RetreatArmy,
+    BuildRoad,
     CamLeft,
     CamRight,
     CamUp,
     CamDown,
     RegenerateMap,
+    TogglePause,
+    ToggleDebugOverlay,
     Quit,
 }
 
@@ -33,12 +36,15 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     input.bind(GameAction::ShiftSplitA1, KeyCode::Q);
     input.bind(GameAction::ShiftSplitA2, KeyCode::E);
     input.bind(GameAction::RetreatArmy, KeyCode::R);
+    input.bind(GameAction::BuildRoad, KeyCode::B);
     // Arrow keys keep camera pan separate from army hotkeys.
     input.bind(GameAction::CamLeft, KeyCode::Left);
     input.bind(GameAction::CamRight, KeyCode::Right);
     input.bind(GameAction::CamUp, KeyCode::Up);
     input.bind(GameAction::CamDown, KeyCode::Down);
     input.bind(GameAction::RegenerateMap, KeyCode::F5);
+    input.bind(GameAction::TogglePause, KeyCode::Space);
+    input.bind(GameAction::ToggleDebugOverlay, KeyCode::F3);
     input.bind(GameAction::Quit, KeyCode::Escape);
     input
 }

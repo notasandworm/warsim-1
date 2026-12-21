@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::map::grid::{FactionId, MapGrid, accent_color};
+use crate::map::grid::{FactionId, MapGrid, TileOverlay, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, UnitPools};
 
@@ -127,11 +127,18 @@ pub fn select_army_in_rect(
         .map(|(i, _)| i)
 }
 
-/// Draws Soldiers as solid faction-colored squares, flashing briefly white when hit,
-/// with a subtle 1px cream outline around units in the selected player Army.
-pub fn draw_units(pools: &UnitPools, player_faction: usize, selected_army: Option<usize>) {
+/// Draws Soldiers as solid faction-colored squares on land, or compact transport boats
+/// when embarked on a `TileOverlay::SeaLane` cell. Flashes briefly white when hit, and
+/// adds a subtle 1px cream outline around units in the selected player Army.
+pub fn draw_units(
+    map: &MapGrid,
+    pools: &UnitPools,
+    player_faction: usize,
+    selected_army: Option<usize>,
+) {
     let outline_color = Color::from_rgba(255, 250, 220, 190);
     let flash_color = Color::from_rgba(255, 252, 235, 255);
+    let hull_color = Color::from_rgba(44, 34, 24, 245);
     for (id, unit) in pools.units.iter() {
         let Some(&pos) = pools.positions.get(id) else {
             continue;
@@ -142,13 +149,30 @@ pub fn draw_units(pools: &UnitPools, player_faction: usize, selected_army: Optio
         } else {
             accent_color(Some(unit.faction))
         };
-        draw_rectangle(pos.x - 2.5, pos.y - 2.5, 5.0, 5.0, color);
-
-        if unit.faction.index() == player_faction
+        let embarked = map
+            .world_to_cell(pos)
+            .is_some_and(|(cx, cy)| map.cell(cx, cy).overlay == Some(TileOverlay::SeaLane));
+        let selected = unit.faction.index() == player_faction
             && selected_army
-                .is_some_and(|sel| pools.army_links.get(id) == Some(&ArmyLink::Army(sel)))
-        {
-            draw_rectangle_lines(pos.x - 3.0, pos.y - 3.0, 6.0, 6.0, 1.0, outline_color);
+                .is_some_and(|sel| pools.army_links.get(id) == Some(&ArmyLink::Army(sel)));
+
+        if embarked {
+            // Compact transport boat: dark hull + faction sail pennant.
+            draw_rectangle(pos.x - 4.0, pos.y - 1.0, 8.0, 3.0, hull_color);
+            draw_triangle(
+                vec2(pos.x, pos.y - 5.0),
+                vec2(pos.x - 3.0, pos.y - 1.0),
+                vec2(pos.x + 3.0, pos.y - 1.0),
+                color,
+            );
+            if selected {
+                draw_rectangle_lines(pos.x - 4.5, pos.y - 5.5, 9.0, 8.0, 1.0, outline_color);
+            }
+        } else {
+            draw_rectangle(pos.x - 2.5, pos.y - 2.5, 5.0, 5.0, color);
+            if selected {
+                draw_rectangle_lines(pos.x - 3.0, pos.y - 3.0, 6.0, 6.0, 1.0, outline_color);
+            }
         }
     }
 }

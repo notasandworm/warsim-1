@@ -766,6 +766,7 @@ mod tests {
             landmass_id: 0,
             is_coastal: false,
             coastal_water_bodies: Vec::new(),
+            port: None,
             connections: Vec::new(),
         });
         let nations = init_nations(&map);
@@ -925,6 +926,7 @@ mod tests {
             landmass_id: 0,
             is_coastal: true,
             coastal_water_bodies: Vec::new(),
+            port: None,
             connections: Vec::new(),
         });
         map.regions.push(Region {
@@ -941,6 +943,7 @@ mod tests {
             landmass_id: 1,
             is_coastal: true,
             coastal_water_bodies: Vec::new(),
+            port: None,
             connections: Vec::new(),
         });
 
@@ -974,6 +977,65 @@ mod tests {
         assert!(
             end_pos.distance(start_pos) < 1.0,
             "unreachable soldier should hold position instead of ramming shoreline (moved from {start_pos:?} to {end_pos:?})"
+        );
+    }
+
+    #[test]
+    fn test_sea_lane_move_speed_and_damage_taken_modifiers() {
+        use crate::map::types_terrain::{
+            SEA_LANE_DAMAGE_TAKEN_MULT, SEA_LANE_MOVE_SPEED_MULT, TileOverlay,
+        };
+        use crate::sim::army::move_banner_to_world;
+
+        let (mut map, mut nations) = make_flat_combat_map(40, 12);
+        // Lane A (y=3): Plains baseline; Lane B (y=7): DeepWater with active SeaLane overlay.
+        for x in 0..40 {
+            map.cell_mut(x, 3).terrain = Terrain::Plains;
+            map.cell_mut(x, 7).terrain = Terrain::DeepWater;
+            map.cell_mut(x, 7).overlay = Some(TileOverlay::SeaLane);
+        }
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        let target_world = map.cell_to_world_center(36, 3);
+        move_banner_to_world(&mut nations[0], 0, target_world, &map, &mut pools);
+
+        let u_plains = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 3), ArmyLink::Army(0));
+        let u_sea = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 7), ArmyLink::Army(0));
+
+        step_combat(0.05, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+
+        let spd_plains = pools.velocities.get(u_plains).unwrap().length();
+        let spd_sea = pools.velocities.get(u_sea).unwrap().length();
+        assert!(
+            (spd_sea / spd_plains - SEA_LANE_MOVE_SPEED_MULT).abs() < 0.05,
+            "expected sea lane speed ratio ~{SEA_LANE_MOVE_SPEED_MULT}, got {}",
+            spd_sea / spd_plains
+        );
+
+        // Duel test: compare damage taken on Plains vs. SeaLane.
+        let mut pools2 = UnitPools::new();
+        let mut combat2 = CombatWorld::new(map.world_width(), map.world_height());
+        let a_p = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(10, 3), ArmyLink::Army(0));
+        let d_p = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(10, 3) + vec2(4.0, 0.0), ArmyLink::Army(0));
+        let a_s = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(10, 7), ArmyLink::Army(0));
+        let d_s = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(10, 7) + vec2(4.0, 0.0), ArmyLink::Army(0));
+        pools2.combat_states.insert(a_p, CombatState::Fighting(d_p));
+        pools2.combat_states.insert(d_p, CombatState::Fighting(a_p));
+        pools2.combat_states.insert(a_s, CombatState::Fighting(d_s));
+        pools2.combat_states.insert(d_s, CombatState::Fighting(a_s));
+
+        let start_hp = pools2.health.get(d_p).unwrap().hp;
+        step_combat(0.05, &mut map, &mut nations, &mut pools2, &mut combat2, &mut events);
+
+        let dmg_plains = start_hp - pools2.health.get(d_p).unwrap().hp;
+        let dmg_sea = start_hp - pools2.health.get(d_s).unwrap().hp;
+        assert!(
+            (dmg_sea - dmg_plains * SEA_LANE_DAMAGE_TAKEN_MULT).abs() < 0.02,
+            "expected sea lane damage ~{} (got {dmg_sea}, plains={dmg_plains})",
+            dmg_plains * SEA_LANE_DAMAGE_TAKEN_MULT
         );
     }
 }

@@ -2,7 +2,9 @@ use coffeebean::toolkit::prelude::*;
 
 use crate::app::{GameAction, GameCtx, SCREEN_HEIGHT, SCREEN_WIDTH};
 use crate::map::r#gen::generate_map_with;
-use crate::map::grid::{FactionId, MapArchetype, MapGrid, ROAD_BUILD_COST, RegionId};
+use crate::map::grid::{
+    FactionId, MapArchetype, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId,
+};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, MatchOutcome, check_eliminations, update_macro_ai};
 use crate::sim::army::{
@@ -144,6 +146,9 @@ impl PlayScene {
                 HudCommand::BuildRoad { region_id } => {
                     self.toggle_or_build_road(region_id);
                 }
+                HudCommand::BuildPort { region_id } => {
+                    self.toggle_or_build_port(region_id);
+                }
                 HudCommand::NewMatch => {
                     self.regenerate(ctx);
                     return;
@@ -164,6 +169,18 @@ impl PlayScene {
         .find(|&rid| self.map.is_road_buildable(rid, player.faction))
     }
 
+    fn port_target_region(&self) -> Option<RegionId> {
+        let player = &self.nations[PLAYER_FACTION];
+        [
+            self.hovered_region,
+            self.selected_army
+                .map(|idx| player.armies[idx].banner_region),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|&rid| self.map.is_port_buildable(rid, player.faction))
+    }
+
     fn toggle_or_build_road(&mut self, region_id: RegionId) -> bool {
         let player = &mut self.nations[PLAYER_FACTION];
         if !player.alive || !self.map.is_road_buildable(region_id, player.faction) {
@@ -173,7 +190,7 @@ impl PlayScene {
             player.toggle_road_queue(region_id);
             return true;
         }
-        if player.road_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
+        if player.build_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
             player.gold -= ROAD_BUILD_COST;
             self.map.build_roads_for_region(region_id);
             for nation in &mut self.nations {
@@ -187,6 +204,30 @@ impl PlayScene {
             return true;
         }
         player.toggle_road_queue(region_id)
+    }
+
+    fn toggle_or_build_port(&mut self, region_id: RegionId) -> bool {
+        let player = &mut self.nations[PLAYER_FACTION];
+        if !player.alive || !self.map.is_port_buildable(region_id, player.faction) {
+            return false;
+        }
+        if player.is_port_queued(region_id) {
+            player.toggle_port_queue(region_id);
+            return true;
+        }
+        if player.build_queue.is_empty() && player.gold >= PORT_BUILD_COST {
+            player.gold -= PORT_BUILD_COST;
+            self.map.build_port_for_region(region_id);
+            for nation in &mut self.nations {
+                for army in &mut nation.armies {
+                    army.flow_dirty = true;
+                }
+            }
+            self.renderer.rebuild_sea_lanes(&self.map);
+            self.renderer.rebuild_non_flooding(&self.map);
+            return true;
+        }
+        player.toggle_port_queue(region_id)
     }
 }
 
@@ -247,6 +288,12 @@ impl Scene<GameCtx> for PlayScene {
                 && let Some(region_id) = self.road_target_region()
             {
                 self.toggle_or_build_road(region_id);
+            }
+
+            if ctx.input.consume_pressed(GameAction::BuildPort)
+                && let Some(region_id) = self.port_target_region()
+            {
+                self.toggle_or_build_port(region_id);
             }
 
             if ctx.input.consume_pressed(GameAction::OrderBanner)
@@ -362,14 +409,15 @@ impl Scene<GameCtx> for PlayScene {
         }
 
         recount_rosters(&mut self.nations, &self.pools);
-        let roads_built = update_economy(
+        let any_built = update_economy(
             fixed_dt,
             &mut self.map,
             &mut self.nations,
             &mut self.pools,
             &mut self.rng,
         );
-        if roads_built {
+        if any_built {
+            self.renderer.rebuild_sea_lanes(&self.map);
             self.renderer.rebuild_non_flooding(&self.map);
             if self.renderer.active_flood_count() > 0 {
                 self.pending_supply_rebuild = true;
@@ -499,7 +547,7 @@ impl Scene<GameCtx> for PlayScene {
         clear_background(Color::from_rgba(22, 24, 28, 255));
         self.renderer.draw(&self.map);
         MapRenderer::draw_structures(&self.map, self.hovered_region, &ctx.fonts);
-        draw_units(&self.pools, PLAYER_FACTION, self.selected_army);
+        draw_units(&self.map, &self.pools, PLAYER_FACTION, self.selected_army);
         draw_stronghold_bars(&self.map, &ctx.theme);
         draw_banners(
             &self.nations,
@@ -558,6 +606,7 @@ impl Scene<GameCtx> for PlayScene {
             self.hovered_region,
             self.hovered_cell,
             self.road_target_region(),
+            self.port_target_region(),
             self.outcome,
             self.paused,
             self.debug_overlay,

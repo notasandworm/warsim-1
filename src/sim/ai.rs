@@ -4,9 +4,10 @@ use coffeebean::toolkit::prelude::{EventQueue, Timer};
 
 use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionId, RegionKind};
 use crate::sim::army::{
-    NationState, move_banner, recompute_army_supply, recount_rosters, retreat_army, set_force_split,
+    BuildOrder, NationState, move_banner, recompute_army_supply, recount_rosters, retreat_army,
+    set_force_split,
 };
-use crate::sim::ecs::UnitPools;
+use crate::sim::ecs::{ArmyLink, UnitPools};
 use crate::sim::events::GameEvent;
 
 const CAPITULATION_REGION_RATIO: f32 = 0.15;
@@ -131,14 +132,28 @@ pub fn update_macro_ai(
             let Some(&pos) = pools.positions.get(id) else {
                 continue;
             };
-            let Some(rid) = map.region_at_world(pos) else {
+            let ufi = unit.faction.index();
+            if ufi >= FACTION_COUNT {
+                continue;
+            }
+            // If a unit is crossing a Sea Lane (`region_at_world == None`), attribute it to its
+            // Army's `banner_region` so defending Macro AI detects incoming naval threats.
+            let rid_opt = map.region_at_world(pos).or_else(|| {
+                if !nations[ufi].alive {
+                    return None;
+                }
+                match pools.army_links.get(id).copied() {
+                    Some(ArmyLink::Army(a_idx)) => {
+                        nations[ufi].armies.get(a_idx).map(|a| a.banner_region)
+                    }
+                    _ => None,
+                }
+            });
+            let Some(rid) = rid_opt else {
                 continue;
             };
-            let ufi = unit.faction.index();
-            if ufi < FACTION_COUNT {
-                units_in_region[rid as usize][ufi] =
-                    units_in_region[rid as usize][ufi].saturating_add(1);
-            }
+            units_in_region[rid as usize][ufi] =
+                units_in_region[rid as usize][ufi].saturating_add(1);
         }
 
         // Detect which enemy nations are currently fighting a third nation.
@@ -324,6 +339,50 @@ pub fn update_macro_ai(
             50
         };
         set_force_split(nation, desired_split, pools);
+
+        // Queue a Port build order when holding a supplied unbuilt Port site and seeking
+        // cross-water expansion (or when flush with Gold).
+        if nation.build_queue.is_empty() {
+            let owned_count = map
+                .regions
+                .iter()
+                .filter(|r| r.owner == Some(brain.faction))
+                .count();
+            let my_landmasses: Vec<u16> = map
+                .regions
+                .iter()
+                .filter(|r| r.owner == Some(brain.faction))
+                .map(|r| r.landmass_id)
+                .collect();
+            let has_local_expansion = map.regions.iter().any(|r| {
+                r.owner != Some(brain.faction) && my_landmasses.contains(&r.landmass_id)
+            });
+
+            if !has_local_expansion
+                || nation.gold >= crate::map::grid::PORT_BUILD_COST
+                || (owned_count >= 3 && nation.gold >= 45.0)
+            {
+                let best_port = map
+                    .regions
+                    .iter()
+                    .filter(|r| map.is_port_buildable(r.id, brain.faction))
+                    .filter_map(|r| {
+                        let lane = map
+                            .sea_lanes
+                            .iter()
+                            .find(|s| !s.active && (s.a == r.id || s.b == r.id))?;
+                        let other_rid = if lane.a == r.id { lane.b } else { lane.a };
+                        let cross_landmass = map.region(other_rid).landmass_id != r.landmass_id;
+                        Some((r.id, cross_landmass))
+                    })
+                    .max_by_key(|&(_, cross)| cross)
+                    .map(|(rid, _)| rid);
+
+                if let Some(port_rid) = best_port {
+                    nation.build_queue.push_back(BuildOrder::Port(port_rid));
+                }
+            }
+        }
     }
 }
 
@@ -621,5 +680,57 @@ mod tests {
             .iter()
             .any(|&m| map.region(m).owner == Some(FactionId(0)));
         assert!(captured, "AI should capture at least one of the two adjacent mines");
+    }
+
+    #[test]
+    fn test_four_ai_skirmish_on_twin_continents_builds_port_and_stays_clean() {
+        use crate::map::r#gen::generate_map_with;
+        use crate::map::grid::MapArchetype;
+        use crate::sim::combat::{CombatWorld, step_combat};
+        use crate::sim::economy::update_economy;
+        use coffeebean::toolkit::prelude::SimpleRng;
+
+        let mut map = generate_map_with(1337, MapArchetype::TwinContinents);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut ai = MacroAiState::new(None);
+        let mut events = EventQueue::new();
+        let mut rng = SimpleRng::new(77);
+
+        // Give the faction whose Capital shares a landmass with port_rid a supplied coastal Port
+        // site and enough Gold so the skirmish reliably tests AI Port queueing and activation.
+        let port_rid = map.sea_lanes[0].a;
+        let port_lm = map.region(port_rid).landmass_id;
+        let port_faction = map
+            .regions
+            .iter()
+            .find(|r| r.kind == RegionKind::Capital && r.landmass_id == port_lm)
+            .and_then(|r| r.owner)
+            .expect("port landmass has a capital");
+        map.region_mut(port_rid).owner = Some(port_faction);
+        map.region_mut(port_rid).supplied = true;
+        nations[port_faction.index()].gold = 120.0;
+        nations[port_faction.index()].train_cooldown = 1.5;
+
+        let dt = 0.05;
+        for _ in 0..240 {
+            recount_rosters(&mut nations, &pools);
+            update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
+            step_combat(dt, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+            update_macro_ai(dt, &map, &mut nations, &mut pools, &mut ai);
+            check_eliminations(&mut map, &mut nations, &mut pools, &mut events, None);
+            events.flip();
+            events.drain().for_each(drop);
+        }
+
+        assert!(
+            map.sea_lanes.iter().any(|s| s.active),
+            "expected AI to build a port and activate at least one sea lane on TwinContinents"
+        );
+        for (_, pos) in pools.positions.iter() {
+            assert!(pos.x.is_finite() && pos.y.is_finite(), "unit position became non-finite");
+        }
+        pools.audit_no_leaks();
     }
 }

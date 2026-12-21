@@ -1,10 +1,11 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{
-    MapGrid, ROAD_BUILD_COST, RegionId, RegionKind, accent_color, format_tile_label,
+    MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, RegionKind, accent_color,
+    format_tile_label,
 };
 use crate::sim::ai::MatchOutcome;
-use crate::sim::army::{ArmyOrder, NationState, SPLIT_PRESETS};
+use crate::sim::army::{ArmyOrder, BuildOrder, NationState, SPLIT_PRESETS};
 
 pub const TOP_BAR_RECT: Rect = Rect {
     x: 16.0,
@@ -26,6 +27,7 @@ pub enum HudCommand {
     SetForceSplit(u8),
     RetreatArmy { army_idx: usize },
     BuildRoad { region_id: RegionId },
+    BuildPort { region_id: RegionId },
     NewMatch,
 }
 
@@ -45,6 +47,7 @@ pub fn draw_war_room_hud(
     hovered_region: Option<RegionId>,
     hovered_cell: Option<(usize, usize)>,
     road_target_region: Option<RegionId>,
+    port_target_region: Option<RegionId>,
     outcome: MatchOutcome,
     paused: bool,
     debug_overlay: bool,
@@ -163,12 +166,18 @@ pub fn draw_war_room_hud(
                 format!(" | {}", format_tile_label(c.terrain, c.overlay))
             })
             .unwrap_or_default();
+        let port_str = match reg.port {
+            Some(p) if p.built => " | Port",
+            Some(_) => " | Port Site",
+            None => "",
+        };
         format!(
-            "R{} ({}) | {} | {}{} | HP {:.0}/{:.0}",
+            "R{} ({}) | {} | {}{}{} | HP {:.0}/{:.0}",
             reg.id,
             reg.kind.name(),
             owner_str,
             sup_str,
+            port_str,
             tile_str,
             reg.stronghold_hp,
             reg.stronghold_max_hp
@@ -284,46 +293,31 @@ pub fn draw_war_room_hud(
         btn_x += btn_w + btn_gap;
     }
 
-    // Right: Pave/Queue Road [B] and Retreat Army [R]
+    // Right: Pave Road [B], Build Port [P], and Retreat Army [R]
     let can_build_road = player.alive && road_target_region.is_some();
-    let is_target_queued = road_target_region.is_some_and(|rid| player.is_road_queued(rid));
+    let is_road_target_queued = road_target_region.is_some_and(|rid| player.is_road_queued(rid));
     let road_label = if let Some(rid) = road_target_region {
-        if is_target_queued {
-            format!("Cancel R{} Road", rid)
-        } else if player.road_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
-            format!("Pave R{} ({:.0}g)", rid, ROAD_BUILD_COST)
+        if is_road_target_queued {
+            format!("Cancel R{}", rid)
+        } else if player.build_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
+            format!("Road R{} ({:.0}g)", rid, ROAD_BUILD_COST)
         } else {
-            format!("Queue R{} ({:.0}g)", rid, ROAD_BUILD_COST)
-        }
-    } else if let Some(&front) = player.road_queue.front() {
-        if player.road_queue.len() > 1 {
-            format!(
-                "Queued R{} ({:.0}/{:.0}g) +{}",
-                front,
-                player.gold,
-                ROAD_BUILD_COST,
-                player.road_queue.len() - 1
-            )
-        } else {
-            format!(
-                "Queued R{} ({:.0}/{:.0}g)",
-                front, player.gold, ROAD_BUILD_COST
-            )
+            format!("Q Road R{}", rid)
         }
     } else {
-        format!("Pave Road ({:.0}g)", ROAD_BUILD_COST)
+        format!("Road ({:.0}g)", ROAD_BUILD_COST)
     };
-    let road_style = if is_target_queued {
+    let road_style = if is_road_target_queued {
         &theme.button_primary
     } else {
         &theme.button
     };
-    let road_rect = Rect::new(BOTTOM_BAR_RECT.x + 1060.0, BOTTOM_BAR_RECT.y + 16.0, 356.0, 40.0);
+    let road_rect = Rect::new(BOTTOM_BAR_RECT.x + 1060.0, BOTTOM_BAR_RECT.y + 16.0, 174.0, 40.0);
     if draw_button_with_hint(
         road_rect,
         &road_label,
         "[B]",
-        15.0,
+        14.0,
         theme.text_muted,
         road_style,
         Some(fonts),
@@ -334,6 +328,42 @@ pub fn draw_war_room_hud(
         && let Some(region_id) = road_target_region
     {
         commands.push(HudCommand::BuildRoad { region_id });
+    }
+
+    let can_build_port = player.alive && port_target_region.is_some();
+    let is_port_target_queued = port_target_region.is_some_and(|rid| player.is_port_queued(rid));
+    let port_label = if let Some(rid) = port_target_region {
+        if is_port_target_queued {
+            format!("Cancel R{}", rid)
+        } else if player.build_queue.is_empty() && player.gold >= PORT_BUILD_COST {
+            format!("Port R{} ({:.0}g)", rid, PORT_BUILD_COST)
+        } else {
+            format!("Q Port R{}", rid)
+        }
+    } else {
+        format!("Port ({:.0}g)", PORT_BUILD_COST)
+    };
+    let port_style = if is_port_target_queued {
+        &theme.button_primary
+    } else {
+        &theme.button
+    };
+    let port_rect = Rect::new(BOTTOM_BAR_RECT.x + 1242.0, BOTTOM_BAR_RECT.y + 16.0, 174.0, 40.0);
+    if draw_button_with_hint(
+        port_rect,
+        &port_label,
+        "[P]",
+        14.0,
+        theme.text_muted,
+        port_style,
+        Some(fonts),
+        bar_input,
+        can_build_port,
+    )
+    .clicked
+        && let Some(region_id) = port_target_region
+    {
+        commands.push(HudCommand::BuildPort { region_id });
     }
 
     let can_retreat = player.alive
@@ -409,22 +439,30 @@ pub fn draw_war_room_hud(
         );
         pill_x += rect.w + 8.0;
     }
-    if let Some(&front) = player.road_queue.front() {
-        let label = if player.road_queue.len() > 1 {
+    if let Some(&front) = player.build_queue.front() {
+        let kind_str = match front {
+            BuildOrder::Road(_) => "Road",
+            BuildOrder::Port(_) => "Port",
+        };
+        let label = if player.build_queue.len() > 1 {
             format!(
-                "ROAD QUEUE: R{} ({:.0}/{:.0}g) [+{}]",
-                front,
+                "BUILD QUEUE: {} R{} ({:.0}/{:.0}g) [+{}]",
+                kind_str,
+                front.region_id(),
                 player.gold,
-                ROAD_BUILD_COST,
-                player.road_queue.len() - 1
+                front.cost(),
+                player.build_queue.len() - 1
             )
         } else {
             format!(
-                "ROAD QUEUE: R{} ({:.0}/{:.0}g)",
-                front, player.gold, ROAD_BUILD_COST
+                "BUILD QUEUE: {} R{} ({:.0}/{:.0}g)",
+                kind_str,
+                front.region_id(),
+                player.gold,
+                front.cost()
             )
         };
-        let rect = Rect::new(pill_x, pill_y, 268.0, 28.0);
+        let rect = Rect::new(pill_x, pill_y, 296.0, 28.0);
         draw_panel(
             rect,
             &PanelStyle {

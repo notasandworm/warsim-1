@@ -47,6 +47,18 @@ const CLIFF_COLOR: Color = Color {
     b: 0.19,
     a: 1.0,
 };
+const SEA_LANE_COLOR: Color = Color {
+    r: 0.42,
+    g: 0.68,
+    b: 0.74,
+    a: 1.0,
+};
+const SEA_LANE_DASH_COLOR: Color = Color {
+    r: 0.76,
+    g: 0.88,
+    b: 0.90,
+    a: 1.0,
+};
 const BRIDGE_COLOR: Color = Color {
     r: 0.54,
     g: 0.45,
@@ -221,6 +233,29 @@ impl MapRenderer {
         self.dirty = true;
     }
 
+    /// Recomputes pixels for all water cells belonging to `SeaLaneSegment`s.
+    pub fn rebuild_sea_lanes(&mut self, map: &MapGrid) {
+        let mut updated = false;
+        for seg in &map.sea_lanes {
+            for &(x, y) in &seg.cells {
+                let idx = map.idx(x, y);
+                let c = Self::compute_cell_color(
+                    map,
+                    x,
+                    y,
+                    self.region_border_mask[idx],
+                    self.coastline_mask[idx],
+                    None,
+                );
+                self.image.set_pixel(x as u32, y as u32, c);
+                updated = true;
+            }
+        }
+        if updated {
+            self.dirty = true;
+        }
+    }
+
     /// Starts an animated radial color-flood wave inside `region_id`.
     pub fn trigger_capture_flood(
         &mut self,
@@ -304,6 +339,10 @@ impl MapRenderer {
         let cell = &map.cells[idx];
         if cell.overlay == Some(TileOverlay::Bridge) {
             return BRIDGE_COLOR;
+        }
+        if cell.overlay == Some(TileOverlay::SeaLane) {
+            let sheen = if (x + y).is_multiple_of(3) { 0.35 } else { 0.0 };
+            return lerp_color(SEA_LANE_COLOR, SEA_LANE_DASH_COLOR, sheen);
         }
         match cell.terrain {
             Terrain::ShallowWater | Terrain::DeepWater => {
@@ -517,6 +556,56 @@ impl MapRenderer {
                 TextAlign::Center,
                 Some(fonts),
             );
+
+            // Coastal Port marker (unbuilt wooden dock outline vs. built faction harbor icon).
+            if let Some(port) = region.port {
+                let pw = port.world;
+                let s = 14.0;
+                let half = s * 0.5;
+                if port.built {
+                    draw_rectangle(
+                        pw.x - half,
+                        pw.y - half,
+                        s,
+                        s,
+                        Color::from_rgba(24, 34, 42, 240),
+                    );
+                    draw_rectangle_lines(pw.x - half, pw.y - half, s, s, 2.0, accent);
+                    // Anchor / mast cross inside built harbor.
+                    draw_line(
+                        pw.x,
+                        pw.y - 4.0,
+                        pw.x,
+                        pw.y + 4.0,
+                        1.5,
+                        Color::from_rgba(235, 242, 246, 255),
+                    );
+                    draw_line(
+                        pw.x - 4.0,
+                        pw.y - 1.0,
+                        pw.x + 4.0,
+                        pw.y - 1.0,
+                        1.5,
+                        Color::from_rgba(235, 242, 246, 255),
+                    );
+                } else {
+                    draw_rectangle(
+                        pw.x - half + 1.0,
+                        pw.y - half + 1.0,
+                        s - 2.0,
+                        s - 2.0,
+                        Color::from_rgba(92, 74, 52, 180),
+                    );
+                    draw_rectangle_lines(
+                        pw.x - half,
+                        pw.y - half,
+                        s,
+                        s,
+                        1.5,
+                        Color::from_rgba(218, 198, 152, 220),
+                    );
+                }
+            }
         }
     }
 }

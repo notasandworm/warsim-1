@@ -36,17 +36,13 @@ pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const BRIDGE_PATH_COST: u32 = 10;
 pub const BRIDGE_MOVE_SPEED_MULT: f32 = 1.0;
 
-// --- Reserved Phase 2 Naval Tuning Constants ---
+// --- Phase 2 Naval Tuning Constants ---
 
-#[allow(dead_code)]
 pub const PORT_BUILD_COST: f32 = 60.0;
 #[allow(dead_code)]
 pub const SEA_LANE_WIDTH_CELLS: usize = 5;
-#[allow(dead_code)]
 pub const SEA_LANE_PATH_COST: u32 = 16;
-#[allow(dead_code)]
 pub const SEA_LANE_MOVE_SPEED_MULT: f32 = 0.75;
-#[allow(dead_code)]
 pub const SEA_LANE_DAMAGE_TAKEN_MULT: f32 = 1.40;
 
 /// Base ground layer stored on every map cell.
@@ -66,6 +62,7 @@ pub enum Terrain {
 pub enum TileOverlay {
     Road,
     Bridge,
+    SeaLane,
 }
 
 /// Resolved gameplay properties for a cell.
@@ -143,6 +140,7 @@ impl TileOverlay {
         match self {
             TileOverlay::Road => "Road",
             TileOverlay::Bridge => "Bridge",
+            TileOverlay::SeaLane => "Sea Lane",
         }
     }
 
@@ -161,6 +159,13 @@ impl TileOverlay {
                 move_speed_mult: Some(BRIDGE_MOVE_SPEED_MULT),
                 damage_dealt_mult: None,
                 damage_taken_mult: None,
+            },
+            TileOverlay::SeaLane => OverlayProps {
+                passable: Some(true),
+                path_cost: Some(SEA_LANE_PATH_COST),
+                move_speed_mult: Some(SEA_LANE_MOVE_SPEED_MULT),
+                damage_dealt_mult: None,
+                damage_taken_mult: Some(SEA_LANE_DAMAGE_TAKEN_MULT),
             },
         }
     }
@@ -201,6 +206,7 @@ pub const fn effective_props(terrain: Terrain, overlay: Option<TileOverlay>) -> 
 pub fn format_tile_label(terrain: Terrain, overlay: Option<TileOverlay>) -> String {
     match overlay {
         Some(TileOverlay::Bridge) => "Bridge".to_string(),
+        Some(TileOverlay::SeaLane) => "Sea Lane".to_string(),
         Some(TileOverlay::Road) => {
             if terrain == Terrain::Plains {
                 "Road".to_string()

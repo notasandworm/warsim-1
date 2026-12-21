@@ -18,6 +18,12 @@ const BLUEPRINT_LINE_COLOR: Color = Color {
     b: 0.55,
     a: 0.65,
 };
+const SEA_LANE_BLUEPRINT_COLOR: Color = Color {
+    r: 0.45,
+    g: 0.85,
+    b: 0.92,
+    a: 0.72,
+};
 
 #[derive(Clone, Copy, Default)]
 struct ArmyDebugStats {
@@ -175,6 +181,21 @@ pub fn draw_debug_overlay(
             let a = map.cell_to_world_center(pair[0].0, pair[0].1);
             let b = map.cell_to_world_center(pair[1].0, pair[1].1);
             draw_line(a.x, a.y, b.x, b.y, 2.0, BLUEPRINT_LINE_COLOR);
+        }
+    }
+
+    // 1b. Inactive Sea Lane blueprints as dashed cyan/teal tracks over water.
+    for seg in &map.sea_lanes {
+        if seg.active {
+            continue;
+        }
+        for (i, pair) in seg.centerline.windows(2).enumerate() {
+            if !i.is_multiple_of(2) {
+                continue;
+            }
+            let a = map.cell_to_world_center(pair[0].0, pair[0].1);
+            let b = map.cell_to_world_center(pair[1].0, pair[1].1);
+            draw_line(a.x, a.y, b.x, b.y, 2.5, SEA_LANE_BLUEPRINT_COLOR);
         }
     }
 

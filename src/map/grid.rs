@@ -3,7 +3,8 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
 
 pub use crate::map::types_terrain::{
-    ROAD_BUILD_COST, Terrain, TerrainProps, TileOverlay, effective_props, format_tile_label,
+    PORT_BUILD_COST, ROAD_BUILD_COST, Terrain, TerrainProps, TileOverlay, effective_props,
+    format_tile_label,
 };
 
 pub const CELL_SIZE: f32 = 12.0;
@@ -17,11 +18,13 @@ pub const BRIDGE_WIDTH_CELLS: usize = 5;
 pub type RegionId = u16;
 pub type LandmassId = u16;
 pub type WaterBodyId = u16;
+pub type SeaLaneId = u16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MapArchetype {
     Classic,
     InlandSea,
+    TwinContinents,
 }
 
 impl MapArchetype {
@@ -29,12 +32,14 @@ impl MapArchetype {
         match self {
             MapArchetype::Classic => "Classic",
             MapArchetype::InlandSea => "Inland Sea",
+            MapArchetype::TwinContinents => "Twin Continents",
         }
     }
 
     pub const fn next(self) -> Self {
         match self {
-            MapArchetype::InlandSea => MapArchetype::Classic,
+            MapArchetype::InlandSea => MapArchetype::TwinContinents,
+            MapArchetype::TwinContinents => MapArchetype::Classic,
             MapArchetype::Classic => MapArchetype::InlandSea,
         }
     }
@@ -69,6 +74,14 @@ impl MapConfig {
                 archetype: MapArchetype::InlandSea,
                 min_island_cells: 500,
             },
+            MapArchetype::TwinContinents => Self {
+                width: GRID_WIDTH,
+                height: GRID_HEIGHT,
+                target_regions: REGION_COUNT,
+                mine_count: MINE_COUNT,
+                archetype: MapArchetype::TwinContinents,
+                min_island_cells: 500,
+            },
         }
     }
 }
@@ -87,10 +100,33 @@ pub struct WaterBody {
     pub touches_map_edge: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortSite {
+    pub cell: (usize, usize),
+    pub world: Vec2,
+    #[allow(dead_code)]
+    pub water_body_id: WaterBodyId,
+    pub built: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeaLaneSegment {
+    #[allow(dead_code)]
+    pub id: SeaLaneId,
+    pub a: RegionId,
+    pub b: RegionId,
+    #[allow(dead_code)]
+    pub water_body_id: WaterBodyId,
+    pub centerline: Vec<(usize, usize)>,
+    pub cells: Vec<(usize, usize)>,
+    pub active: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionKind {
     Land,
     Bridge,
+    SeaLane(SeaLaneId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +239,7 @@ pub struct Region {
     pub landmass_id: LandmassId,
     pub is_coastal: bool,
     pub coastal_water_bodies: Vec<WaterBodyId>,
+    pub port: Option<PortSite>,
     pub connections: Vec<RegionConnection>,
 }
 
@@ -236,6 +273,7 @@ pub struct MapGrid {
     pub regions: Vec<Region>,
     pub edges: Vec<BorderEdge>,
     pub road_segments: Vec<RoadSegment>,
+    pub sea_lanes: Vec<SeaLaneSegment>,
 }
 
 impl MapGrid {
@@ -262,6 +300,7 @@ impl MapGrid {
             regions: Vec::new(),
             edges: Vec::new(),
             road_segments: Vec::new(),
+            sea_lanes: Vec::new(),
         }
     }
 
@@ -275,19 +314,25 @@ impl MapGrid {
         self.height as f32 * CELL_SIZE
     }
 
-    /// Regions connected by land or bridge borders (excludes future Sea Lanes).
+    /// Regions connected by land or bridge borders (excludes Sea Lanes).
     #[inline]
     pub fn land_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
         self.region(rid).connections.iter().filter_map(|c| match c.kind {
             ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
+            ConnectionKind::SeaLane(_) => None,
         })
     }
 
-    /// Regions reachable by army navigation (land and bridge borders in Phase 1).
+    /// Regions reachable by army navigation (land, bridge, and active Sea Lanes).
     #[inline]
     pub fn navigable_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
         self.region(rid).connections.iter().filter_map(|c| match c.kind {
             ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
+            ConnectionKind::SeaLane(id) => self
+                .sea_lanes
+                .get(id as usize)
+                .is_some_and(|s| s.active)
+                .then_some(c.neighbor),
         })
     }
 
@@ -296,7 +341,97 @@ impl MapGrid {
     pub fn supply_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
         self.region(rid).connections.iter().filter_map(|c| match c.kind {
             ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
+            ConnectionKind::SeaLane(id) => self
+                .sea_lanes
+                .get(id as usize)
+                .is_some_and(|s| s.active)
+                .then_some(c.neighbor),
         })
+    }
+
+    /// Returns true if `region_id` is owned by `faction`, supplied, and has an unbuilt Port site.
+    pub fn is_port_buildable(&self, region_id: RegionId, faction: FactionId) -> bool {
+        let reg = self.region(region_id);
+        reg.owner == Some(faction) && reg.supplied && reg.port.is_some_and(|p| !p.built)
+    }
+
+    /// Builds the Port in `region_id`, activates every `SeaLaneSegment` touching it,
+    /// stamps `TileOverlay::SeaLane` on their water cells, and refreshes wall adjacency and supply.
+    /// Returns `0` if the region has no Port site or it is already built.
+    pub fn build_port_for_region(&mut self, region_id: RegionId) -> usize {
+        let Some(ref mut port) = self.regions[region_id as usize].port else {
+            return 0;
+        };
+        if port.built {
+            return 0;
+        }
+        port.built = true;
+
+        let mut to_stamp = Vec::new();
+        for seg in &mut self.sea_lanes {
+            if seg.a == region_id || seg.b == region_id {
+                seg.active = true;
+                to_stamp.extend_from_slice(&seg.cells);
+            }
+        }
+
+        let mut newly_stamped = 0usize;
+        for (x, y) in to_stamp {
+            if !self.in_bounds(x as i32, y as i32) {
+                continue;
+            }
+            let cell = self.cell_mut(x, y);
+            if cell.region_id.is_none() && cell.overlay != Some(TileOverlay::SeaLane) {
+                cell.overlay = Some(TileOverlay::SeaLane);
+                newly_stamped += 1;
+            }
+        }
+
+        self.recompute_wall_adj();
+        self.recompute_supply();
+        newly_stamped.max(1)
+    }
+
+    /// Verifies that every region within each `Landmass` is reachable on foot via passable cells.
+    #[allow(dead_code)]
+    pub fn is_each_landmass_internally_reachable(&self) -> bool {
+        for lm in &self.landmasses {
+            if lm.region_ids.len() <= 1 {
+                continue;
+            }
+            let start = self.regions[lm.region_ids[0] as usize].center_cell;
+            if !self.cell(start.0, start.1).is_passable() {
+                return false;
+            }
+            let mut visited = vec![false; self.width * self.height];
+            let mut queue = VecDeque::new();
+            visited[self.idx(start.0, start.1)] = true;
+            queue.push_back(start);
+
+            while let Some((x, y)) = queue.pop_front() {
+                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if !self.in_bounds(nx, ny) {
+                        continue;
+                    }
+                    let (ux, uy) = (nx as usize, ny as usize);
+                    let nidx = self.idx(ux, uy);
+                    if !visited[nidx] && self.cells[nidx].is_passable() {
+                        visited[nidx] = true;
+                        queue.push_back((ux, uy));
+                    }
+                }
+            }
+
+            if !lm.region_ids.iter().all(|&rid| {
+                let c = self.regions[rid as usize].center_cell;
+                visited[self.idx(c.0, c.1)]
+            }) {
+                return false;
+            }
+        }
+        true
     }
 
     #[inline]
@@ -640,6 +775,7 @@ mod tests {
                 landmass_id: 0,
                 is_coastal: false,
                 coastal_water_bodies: Vec::new(),
+                port: None,
                 connections: match id {
                     0 => vec![RegionConnection {
                         neighbor: 1,
@@ -752,5 +888,54 @@ mod tests {
         // Deep water beyond snap radius returns None.
         let far_water = map.cell_to_world_center(18, 2);
         assert_eq!(map.nearest_banner_cell(far_water), None);
+    }
+
+    #[test]
+    fn test_overseas_supply_cutoff_and_reconnection_via_port() {
+        use crate::map::r#gen::generate_map_with;
+
+        let mut map = generate_map_with(1337, MapArchetype::TwinContinents);
+        let lane = map.sea_lanes[0].clone();
+        let (port_a, port_b) = (lane.a, lane.b);
+
+        // Make Continent A's Capital connect to Port A by assigning all regions on landmass 0
+        // to faction 0, and Port B + one inland neighbor on landmass 1 to faction 0.
+        let lm_a = map.region(port_a).landmass_id;
+        for r in &mut map.regions {
+            if r.landmass_id == lm_a {
+                r.owner = Some(FactionId(0));
+            } else {
+                r.owner = Some(FactionId(1));
+                r.kind = RegionKind::Standard;
+            }
+        }
+        let overseas_inland = map
+            .land_neighbors(port_b)
+            .next()
+            .expect("overseas port has land neighbor");
+        map.region_mut(port_b).owner = Some(FactionId(0));
+        map.region_mut(overseas_inland).owner = Some(FactionId(0));
+
+        // Before building the Port, overseas beachhead has no supply route across water.
+        map.recompute_supply();
+        assert!(!map.region(port_b).supplied);
+        assert!(!map.region(overseas_inland).supplied);
+
+        // Building Port A opens the Sea Lane and supplies the overseas beachhead.
+        assert!(map.build_port_for_region(port_a) > 0);
+        assert!(map.region(port_b).supplied);
+        assert!(map.region(overseas_inland).supplied);
+
+        // Losing the home Port A immediately cuts off overseas supply.
+        map.region_mut(port_a).owner = Some(FactionId(2));
+        map.recompute_supply();
+        assert!(!map.region(port_b).supplied);
+        assert!(!map.region(overseas_inland).supplied);
+
+        // Recapturing Port A restores overseas supply.
+        map.region_mut(port_a).owner = Some(FactionId(0));
+        map.recompute_supply();
+        assert!(map.region(port_b).supplied);
+        assert!(map.region(overseas_inland).supplied);
     }
 }

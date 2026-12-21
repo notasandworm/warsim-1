@@ -3,7 +3,9 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::{EntityId, Vec2};
 
 use crate::map::flow_field::FlowField;
-use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionId, RegionKind};
+use crate::map::grid::{
+    FACTION_COUNT, FactionId, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, RegionKind,
+};
 use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
 pub const STARTING_GOLD: f32 = 120.0;
@@ -34,6 +36,27 @@ pub struct Army {
     pub flow_field: FlowField,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildOrder {
+    Road(RegionId),
+    Port(RegionId),
+}
+
+impl BuildOrder {
+    pub const fn cost(self) -> f32 {
+        match self {
+            BuildOrder::Road(_) => ROAD_BUILD_COST,
+            BuildOrder::Port(_) => PORT_BUILD_COST,
+        }
+    }
+
+    pub const fn region_id(self) -> RegionId {
+        match self {
+            BuildOrder::Road(rid) | BuildOrder::Port(rid) => rid,
+        }
+    }
+}
+
 pub struct NationState {
     pub faction: FactionId,
     pub alive: bool,
@@ -46,23 +69,39 @@ pub struct NationState {
     pub split_a1_pct: u8,
     pub reserve: u16,
     pub train_cooldown: f32,
-    pub road_queue: VecDeque<RegionId>,
+    pub build_queue: VecDeque<BuildOrder>,
 }
 
 impl NationState {
-    pub fn is_road_queued(&self, region_id: RegionId) -> bool {
-        self.road_queue.contains(&region_id)
+    pub fn is_order_queued(&self, order: BuildOrder) -> bool {
+        self.build_queue.contains(&order)
     }
 
-    /// Toggles `region_id` in the FIFO road queue. Returns `true` if queued, `false` if cancelled.
-    pub fn toggle_road_queue(&mut self, region_id: RegionId) -> bool {
-        if let Some(pos) = self.road_queue.iter().position(|&r| r == region_id) {
-            self.road_queue.remove(pos);
+    /// Toggles `order` in the unified FIFO build queue. Returns `true` if queued, `false` if cancelled.
+    pub fn toggle_build_order(&mut self, order: BuildOrder) -> bool {
+        if let Some(pos) = self.build_queue.iter().position(|&o| o == order) {
+            self.build_queue.remove(pos);
             false
         } else {
-            self.road_queue.push_back(region_id);
+            self.build_queue.push_back(order);
             true
         }
+    }
+
+    pub fn is_road_queued(&self, region_id: RegionId) -> bool {
+        self.is_order_queued(BuildOrder::Road(region_id))
+    }
+
+    pub fn toggle_road_queue(&mut self, region_id: RegionId) -> bool {
+        self.toggle_build_order(BuildOrder::Road(region_id))
+    }
+
+    pub fn is_port_queued(&self, region_id: RegionId) -> bool {
+        self.is_order_queued(BuildOrder::Port(region_id))
+    }
+
+    pub fn toggle_port_queue(&mut self, region_id: RegionId) -> bool {
+        self.toggle_build_order(BuildOrder::Port(region_id))
     }
 }
 
@@ -107,7 +146,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             split_a1_pct: 100,
             reserve: 0,
             train_cooldown: 0.0,
-            road_queue: VecDeque::new(),
+            build_queue: VecDeque::new(),
         });
     }
     nations

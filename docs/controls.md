@@ -15,11 +15,12 @@
 | **`Right-Click` on Enemy Banner or Soldier** | Intercept Enemy Army | Dynamically follows that enemy Banner's region across the map until canceled, retreated, or the enemy Army is wiped out. |
 | **`Q`, `E`** *(or HUD Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
 | **`R`** | Retreat Army | Moves the selected Army's Banner one hop toward your Capital along the Region Graph, cancels Intercept, and sets its units to `Retreating`. |
-| **`B`** *(or HUD `Pave Road` button)* | Pave / Queue Road | Paves all unbuilt road blueprints touching the hovered (or selected Army's) owned, supplied region for `40 Gold`. Queues it (pausing Soldier auto-training until `40g`) if funds are short or another road is queued; pressing again on a queued region cancels it. |
+| **`B`** *(or HUD `Road` button)* | Pave / Queue Road | Paves all unbuilt road blueprints touching the hovered (or selected Army's) owned, supplied region for `40 Gold`. Queues it (pausing Soldier auto-training until `40g`) if funds are short or another order is queued; pressing again on a queued region cancels it. |
+| **`P`** *(or HUD `Port` button)* | Build / Queue Port | Builds a Port on the hovered (or selected Army's) owned, supplied coastal Port site for `60 Gold`, activating its 5-cell-wide Sea Lane in both directions. Shares the FIFO build queue with Roads; pressing again cancels. |
 | **`Left-Click` HUD** | Army Tabs & Force Split | Select Army tabs, click any of the 5 Force Split presets (`100/0`..`0/100`), or click `Retreat Army`. |
 | **Mouse Wheel / Middle-Drag / Arrow Keys** | Camera Pan & Zoom | Controls `PanZoomCamera` zoom and panning across the war-room map. |
 | **`F5`** | Regenerate Map | Starts a new match with the next deterministic map seed. |
-| **`F6`** | Cycle Archetype (Dev) | Cycles between `Inland Sea` (`400x225`) and `Classic` (`320x180`) map archetypes while keeping the current seed. |
+| **`F6`** | Cycle Archetype (Dev) | Cycles between `Inland Sea` (`400x225`), `Twin Continents` (`400x225`), and `Classic` (`320x180`) map archetypes while keeping the current seed. |
 | **`Space`** | Pause / Resume (Dev) | Freezes/resumes fixed simulation ticks while keeping camera pan/zoom and `[F3]` active. |
 | **`F3`** | Debug Overlay (Dev) | Toggles world-space overlay showing unbuilt road blueprints, enemy Army target arrows, and enemy Order/State labels. |
 | **`Esc`** | Quit | Closes the game. |
@@ -43,6 +44,7 @@ pub enum GameAction {
     ShiftSplitA2,
     RetreatArmy,
     BuildRoad,
+    BuildPort,
     CamLeft,
     CamRight,
     CamUp,
@@ -66,9 +68,10 @@ pub enum GameAction {
 | `ShiftSplitA2` | `Bind::Key(KeyCode::E)` | Steps Force Split toward Army 2. |
 | `RetreatArmy` | `Bind::Key(KeyCode::R)` | One hop toward Capital; cancels Intercept. |
 | `BuildRoad` | `Bind::Key(KeyCode::B)` | Paves, queues (pausing auto-training), or cancels road paving on the target owned, supplied region. |
+| `BuildPort` | `Bind::Key(KeyCode::P)` | Builds, queues (pausing auto-training), or cancels a coastal Port site on the target owned, supplied region. |
 | `CamLeft / Right / Up / Down` | Arrow keys | Keeps camera pan separate from Army hotkeys. |
 | `RegenerateMap` | `Bind::Key(KeyCode::F5)` | Generates a fresh map seed. |
-| `CycleArchetype` | `Bind::Key(KeyCode::F6)` | Cycles map archetype (`Inland Sea` / `Classic`) keeping the current seed. |
+| `CycleArchetype` | `Bind::Key(KeyCode::F6)` | Cycles map archetype (`Inland Sea` / `Twin Continents` / `Classic`) keeping the current seed. |
 | `TogglePause` | `Bind::Key(KeyCode::Space)` | Pauses/resumes simulation updates. |
 | `ToggleDebugOverlay` | `Bind::Key(KeyCode::F3)` | Toggles the debug overlay (`src/ui/debug_overlay.rs`). |
 | `Quit` | `Bind::Key(KeyCode::Escape)` | Exits the game. |

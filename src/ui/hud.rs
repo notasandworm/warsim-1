@@ -38,7 +38,7 @@ pub fn draw_war_room_hud(
     map: &MapGrid,
     nations: &[NationState],
     player_faction: usize,
-    selected_army: usize,
+    selected_army: Option<usize>,
     hovered_region: Option<RegionId>,
     outcome: MatchOutcome,
     fonts: &FontRegistry,
@@ -167,7 +167,6 @@ pub fn draw_war_room_hud(
 
     // 2. Bottom Army Command Bar
     draw_panel(BOTTOM_BAR_RECT, &theme.panel);
-    let army = &player.armies[selected_army];
 
     // Left: Army 1 / Army 2 tabs
     for a_idx in 0..player.armies.len().min(2) {
@@ -193,7 +192,7 @@ pub fn draw_war_room_hud(
             status
         );
         let hint = format!("[{}]", a_idx + 1);
-        let style = if selected_army == a_idx {
+        let style = if selected_army == Some(a_idx) {
             &theme.button_primary
         } else {
             &theme.button
@@ -263,7 +262,9 @@ pub fn draw_war_room_hud(
     }
 
     // Right: Retreat Army [R]
-    let can_retreat = player.alive && army.banner_region != player.capital_region;
+    let can_retreat = player.alive
+        && selected_army
+            .is_some_and(|idx| player.armies[idx].banner_region != player.capital_region);
     let retreat_rect = Rect::new(BOTTOM_BAR_RECT.x + 1060.0, BOTTOM_BAR_RECT.y + 48.0, 356.0, 50.0);
     if draw_button_with_hint(
         retreat_rect,
@@ -278,9 +279,9 @@ pub fn draw_war_room_hud(
     )
     .clicked
     {
-        commands.push(HudCommand::RetreatArmy {
-            army_idx: selected_army,
-        });
+        if let Some(army_idx) = selected_army {
+            commands.push(HudCommand::RetreatArmy { army_idx });
+        }
     }
 
     let mut pointer_over_hud =

@@ -10,8 +10,8 @@
 
 | Input | Action | Behavior |
 | :--- | :--- | :--- |
-| **`1`, `2`** *(or `Left-Click` / `Left-Drag` own Banner or Soldiers)* | Select Army | Selects which Army receives Banner move/intercept orders and Retreat, and outlines its Soldiers with a subtle 1px cream border. Drag-box prefers a friendly Banner inside the box, otherwise selects the Army with the most Soldiers inside it. |
-| **`Right-Click` on Region** | Move Selected Banner | **Owned Region:** Defend Stronghold / Mine.<br>**Enemy / Neutral Region:** March and Attack. Cancels any active Intercept order. |
+| **`1`, `2`** *(or `Left-Click` / `Left-Drag` own Banner or Soldiers)* | Select / Deselect Army | Selects which Army receives Banner move/intercept orders and Retreat, and outlines its Soldiers with a subtle 1px cream border. Drag-box prefers a friendly Banner inside the box, otherwise selects the Army with the most Soldiers inside it. `Left-Click` on clear ground deselects the active Army. |
+| **`Right-Click` on Map** | Move Selected Banner | Moves the selected Army Banner to any walkable point on the map (snapping to a Stronghold/Mine/Capital center within 36px, or the nearest passable cell if clicking impassable terrain). Cancels Intercept and briefly disengages units from combat so they obey the move order. |
 | **`Right-Click` on Enemy Banner or Soldier** | Intercept Enemy Army | Dynamically follows that enemy Banner's region across the map until canceled, retreated, or the enemy Army is wiped out. |
 | **`Q`, `E`** *(or HUD Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
 | **`R`** | Retreat Army | Moves the selected Army's Banner one hop toward your Capital along the Region Graph, cancels Intercept, and sets its units to `Retreating`. |
@@ -52,8 +52,8 @@ pub enum GameAction {
 | `GameAction` | Default `Bind` | Notes |
 | :--- | :--- | :--- |
 | `SelectArmy1` / `SelectArmy2` | `Bind::Key(KeyCode::Key1)` / `Bind::Key(KeyCode::Key2)` | Switches active Army index. |
-| `SelectOnMap` | `Bind::Mouse(MouseButton::Left)` | Selects a friendly Army on click (Banner pin or Soldier) or drag-box (prefers Banner, otherwise majority Soldiers inside the box). |
-| `OrderBanner` | `Bind::Mouse(MouseButton::Right)` | Hits an enemy Banner or Soldier for `Intercept`, otherwise resolves `region_id` for a `Region` order. |
+| `SelectOnMap` | `Bind::Mouse(MouseButton::Left)` | Selects a friendly Army on click (Banner pin or Soldier) or drag-box (prefers Banner, otherwise majority Soldiers inside the box). Clicking clear ground or dragging an empty box deselects. |
+| `OrderBanner` | `Bind::Mouse(MouseButton::Right)` | Hits an enemy Banner or Soldier for `Intercept`, otherwise moves the selected Army to the clicked walkable point (36px Stronghold snap, nearest passable cell fallback) with a 1.5s combat disengage window. |
 | `ShiftSplitA1` | `Bind::Key(KeyCode::Q)` | Steps Force Split toward Army 1. |
 | `ShiftSplitA2` | `Bind::Key(KeyCode::E)` | Steps Force Split toward Army 2. |
 | `RetreatArmy` | `Bind::Key(KeyCode::R)` | One hop toward Capital; cancels Intercept. |

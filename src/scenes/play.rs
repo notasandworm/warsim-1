@@ -6,7 +6,7 @@ use crate::map::grid::{FactionId, MapGrid, RegionId};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, MatchOutcome, check_eliminations, update_macro_ai};
 use crate::sim::army::{
-    NationState, auto_split_on_deploy, init_nations, move_banner, order_intercept,
+    NationState, auto_split_on_deploy, init_nations, move_banner_to_world, order_intercept,
     recount_rosters, retreat_army, set_force_split, shift_force_split,
 };
 use crate::sim::combat::{CombatWorld, step_combat};
@@ -33,7 +33,8 @@ pub struct PlayScene {
     ai: MacroAiState,
     rng: SimpleRng,
     outcome: MatchOutcome,
-    selected_army: usize,
+    selected_army: Option<usize>,
+    world_mouse: Vec2,
     hovered_region: Option<RegionId>,
     hovered_banner: Option<(FactionId, usize)>,
     hovered_unit_army: Option<(FactionId, usize)>,
@@ -61,7 +62,8 @@ impl PlayScene {
             ai: MacroAiState::new(Some(FactionId(PLAYER_FACTION as u8))),
             rng: SimpleRng::new(seed.wrapping_mul(31).wrapping_add(7)),
             outcome: MatchOutcome::Ongoing,
-            selected_army: 0,
+            selected_army: Some(0),
+            world_mouse: Vec2::ZERO,
             hovered_region: None,
             hovered_banner: None,
             hovered_unit_army: None,
@@ -84,7 +86,7 @@ impl PlayScene {
             match cmd {
                 HudCommand::SelectArmy(idx) => {
                     if idx < self.nations[PLAYER_FACTION].armies.len() {
-                        self.selected_army = idx;
+                        self.selected_army = Some(idx);
                     }
                 }
                 HudCommand::SetForceSplit(a1_pct) => {
@@ -124,10 +126,10 @@ impl Scene<GameCtx> for PlayScene {
 
         if self.outcome == MatchOutcome::Ongoing && self.nations[PLAYER_FACTION].alive {
             if ctx.input.consume_pressed(GameAction::SelectArmy1) {
-                self.selected_army = 0;
+                self.selected_army = Some(0);
             }
             if ctx.input.consume_pressed(GameAction::SelectArmy2) {
-                self.selected_army = 1;
+                self.selected_army = Some(1);
             }
 
             if ctx.input.consume_pressed(GameAction::ShiftSplitA1) {
@@ -138,57 +140,61 @@ impl Scene<GameCtx> for PlayScene {
             }
 
             if ctx.input.consume_pressed(GameAction::RetreatArmy) {
-                retreat_army(
-                    &mut self.nations[PLAYER_FACTION],
-                    self.selected_army,
-                    &self.map,
-                    &mut self.pools,
-                );
+                if let Some(army_idx) = self.selected_army {
+                    retreat_army(
+                        &mut self.nations[PLAYER_FACTION],
+                        army_idx,
+                        &self.map,
+                        &mut self.pools,
+                    );
+                }
             }
 
             if ctx.input.consume_pressed(GameAction::OrderBanner) && !self.pointer_over_hud {
-                let was_at_capital = self.nations[PLAYER_FACTION].armies[self.selected_army]
-                    .banner_region
-                    == self.nations[PLAYER_FACTION].capital_region;
-                let enemy_target = self
-                    .hovered_banner
-                    .filter(|(f, _)| f.index() != PLAYER_FACTION)
-                    .or_else(|| {
-                        self.hovered_unit_army
-                            .filter(|(f, _)| f.index() != PLAYER_FACTION)
-                    });
-                if let Some((target_faction, target_army)) = enemy_target {
-                    let target_region =
-                        self.nations[target_faction.index()].armies[target_army].banner_region;
-                    order_intercept(
+                if let Some(army_idx) = self.selected_army {
+                    let was_at_capital = self.nations[PLAYER_FACTION].armies[army_idx]
+                        .banner_region
+                        == self.nations[PLAYER_FACTION].capital_region;
+                    let enemy_target = self
+                        .hovered_banner
+                        .filter(|(f, _)| f.index() != PLAYER_FACTION)
+                        .or_else(|| {
+                            self.hovered_unit_army
+                                .filter(|(f, _)| f.index() != PLAYER_FACTION)
+                        });
+                    if let Some((target_faction, target_army)) = enemy_target {
+                        let target_region =
+                            self.nations[target_faction.index()].armies[target_army].banner_region;
+                        order_intercept(
+                            &mut self.nations[PLAYER_FACTION],
+                            army_idx,
+                            target_faction,
+                            target_army,
+                            target_region,
+                            &self.map,
+                        );
+                        auto_split_on_deploy(
+                            &mut self.nations[PLAYER_FACTION],
+                            army_idx,
+                            was_at_capital,
+                            target_region,
+                            &mut self.pools,
+                        );
+                    } else if let Some(target_region) = move_banner_to_world(
                         &mut self.nations[PLAYER_FACTION],
-                        self.selected_army,
-                        target_faction,
-                        target_army,
-                        target_region,
+                        army_idx,
+                        self.world_mouse,
                         &self.map,
-                    );
-                    auto_split_on_deploy(
-                        &mut self.nations[PLAYER_FACTION],
-                        self.selected_army,
-                        was_at_capital,
-                        target_region,
                         &mut self.pools,
-                    );
-                } else if let Some(target_region) = self.hovered_region {
-                    move_banner(
-                        &mut self.nations[PLAYER_FACTION],
-                        self.selected_army,
-                        target_region,
-                        &self.map,
-                    );
-                    auto_split_on_deploy(
-                        &mut self.nations[PLAYER_FACTION],
-                        self.selected_army,
-                        was_at_capital,
-                        target_region,
-                        &mut self.pools,
-                    );
+                    ) {
+                        auto_split_on_deploy(
+                            &mut self.nations[PLAYER_FACTION],
+                            army_idx,
+                            was_at_capital,
+                            target_region,
+                            &mut self.pools,
+                        );
+                    }
                 }
             }
         }
@@ -319,6 +325,7 @@ impl Scene<GameCtx> for PlayScene {
         }
 
         let world_mouse = ctx.camera.screen_to_world(mouse_vscreen, canvas_size);
+        self.world_mouse = world_mouse;
         if vscreen.is_mouse_inside() && !self.pointer_over_hud {
             self.hovered_region = self.map.region_at_world(world_mouse);
             self.hovered_banner = hit_test_banner(&self.nations, PLAYER_FACTION, world_mouse);
@@ -352,19 +359,20 @@ impl Scene<GameCtx> for PlayScene {
                             (end.x - start.x).abs(),
                             (end.y - start.y).abs(),
                         );
-                        if let Some(army_idx) =
-                            select_army_in_rect(&self.pools, &self.nations, PLAYER_FACTION, rect)
-                        {
-                            self.selected_army = army_idx;
-                        }
+                        self.selected_army =
+                            select_army_in_rect(&self.pools, &self.nations, PLAYER_FACTION, rect);
                     } else if !self.pointer_over_hud {
                         let clicked = self.hovered_banner.or(self.hovered_unit_army);
                         if let Some((faction, army_idx)) = clicked {
                             if faction.index() == PLAYER_FACTION
                                 && army_idx < self.nations[PLAYER_FACTION].armies.len()
                             {
-                                self.selected_army = army_idx;
+                                self.selected_army = Some(army_idx);
+                            } else {
+                                self.selected_army = None;
                             }
+                        } else {
+                            self.selected_army = None;
                         }
                     }
                 }

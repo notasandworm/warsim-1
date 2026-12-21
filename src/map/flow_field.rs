@@ -29,14 +29,18 @@ impl FlowField {
         }
     }
 
+    #[allow(dead_code)]
     pub fn compute(map: &MapGrid, target_region: RegionId) -> Self {
+        Self::compute_to_cell(map, map.region(target_region).center_cell, target_region)
+    }
+
+    pub fn compute_to_cell(map: &MapGrid, goal: (usize, usize), target_region: RegionId) -> Self {
         let width = map.width;
         let height = map.height;
         let total = width * height;
         let mut dist = vec![u32::MAX; total];
         let mut heap = BinaryHeap::new();
 
-        let goal = map.region(target_region).center_cell;
         let goal_idx = map.idx(goal.0, goal.1);
         if map.cell(goal.0, goal.1).terrain.is_passable() {
             dist[goal_idx] = 0;

@@ -197,6 +197,42 @@ impl MapGrid {
         Some(self.cell(cx, cy).region_id)
     }
 
+    /// Returns the passable cell at `world_pos`, or the nearest passable cell within 8 cells.
+    pub fn nearest_passable_cell(&self, world_pos: Vec2) -> Option<(usize, usize)> {
+        let (cx, cy) = self.world_to_cell(world_pos)?;
+        if self.cell(cx, cy).terrain.is_passable() {
+            return Some((cx, cy));
+        }
+
+        for radius in 1..=8i32 {
+            let mut best: Option<((usize, usize), i32)> = None;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() != radius && dy.abs() != radius {
+                        continue;
+                    }
+                    let nx = cx as i32 + dx;
+                    let ny = cy as i32 + dy;
+                    if !self.in_bounds(nx, ny) {
+                        continue;
+                    }
+                    let (ux, uy) = (nx as usize, ny as usize);
+                    if !self.cell(ux, uy).terrain.is_passable() {
+                        continue;
+                    }
+                    let d2 = dx * dx + dy * dy;
+                    if best.is_none_or(|(_, bd)| d2 < bd) {
+                        best = Some(((ux, uy), d2));
+                    }
+                }
+            }
+            if let Some((cell, _)) = best {
+                return Some(cell);
+            }
+        }
+        None
+    }
+
     #[inline]
     pub fn region(&self, id: RegionId) -> &Region {
         &self.regions[id as usize]

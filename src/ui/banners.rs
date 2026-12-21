@@ -129,7 +129,7 @@ pub fn select_army_in_rect(
 
 /// Draws Soldiers as solid faction-colored squares, flashing briefly white when hit,
 /// with a subtle 1px cream outline around units in the selected player Army.
-pub fn draw_units(pools: &UnitPools, player_faction: usize, selected_army: usize) {
+pub fn draw_units(pools: &UnitPools, player_faction: usize, selected_army: Option<usize>) {
     let outline_color = Color::from_rgba(255, 250, 220, 190);
     let flash_color = Color::from_rgba(255, 252, 235, 255);
     for (id, unit) in pools.units.iter() {
@@ -145,7 +145,8 @@ pub fn draw_units(pools: &UnitPools, player_faction: usize, selected_army: usize
         draw_rectangle(pos.x - 2.5, pos.y - 2.5, 5.0, 5.0, color);
 
         if unit.faction.index() == player_faction
-            && pools.army_links.get(id) == Some(&ArmyLink::Army(selected_army))
+            && selected_army
+                .is_some_and(|sel| pools.army_links.get(id) == Some(&ArmyLink::Army(sel)))
         {
             draw_rectangle_lines(pos.x - 3.0, pos.y - 3.0, 6.0, 6.0, 1.0, outline_color);
         }
@@ -174,7 +175,7 @@ pub fn draw_stronghold_bars(map: &MapGrid, theme: &UiTheme) {
 pub fn draw_banners(
     nations: &[NationState],
     player_faction: usize,
-    selected_army: usize,
+    selected_army: Option<usize>,
     fonts: &FontRegistry,
     theme: &UiTheme,
 ) {
@@ -210,7 +211,7 @@ pub fn draw_banners(
                 continue;
             }
 
-            let is_selected = is_player && army.id == selected_army;
+            let is_selected = is_player && selected_army == Some(army.id);
             let is_targeted = !is_player && player_intercepts.contains(&(nation.faction, army.id));
             let pin_pos = banner_pin_pos(army);
 

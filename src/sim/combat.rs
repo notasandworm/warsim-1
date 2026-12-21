@@ -16,7 +16,7 @@ const SEP_GRID_CELL: f32 = 12.0;
 const TARGET_GRID_CELL: f32 = 96.0;
 const SEPARATION_DIAMETER: f32 = 7.0;
 const BANNER_HOLD_RADIUS: f32 = 42.0;
-const MAX_CHASE_DISTANCE: f32 = 140.0;
+const MAX_CHASE_DISTANCE: f32 = 96.0;
 const HIT_FLASH_DURATION: f32 = 0.09;
 const RETREAT_ARRIVE_RADIUS: f32 = 36.0;
 const SIEGE_RADIUS: f32 = 44.0;
@@ -110,8 +110,11 @@ pub fn step_combat(
 
     for nation in nations.iter_mut() {
         for army in &mut nation.armies {
+            if army.disengage_timer > 0.0 {
+                army.disengage_timer = (army.disengage_timer - dt).max(0.0);
+            }
             if army.flow_dirty {
-                army.flow_field = FlowField::compute(map, army.banner_region);
+                army.flow_field = FlowField::compute_to_cell(map, army.banner_cell, army.banner_region);
                 army.flow_dirty = false;
             }
         }
@@ -172,16 +175,17 @@ pub fn step_combat(
         }
 
         let fi = unit.faction.index();
-        let (anchor_pos, flow_dir, army_supplied) = match link {
+        let (anchor_pos, flow_dir, army_supplied, army_disengaging) = match link {
             ArmyLink::Army(a_idx) => {
                 if let Some(army) = nations.get(fi).and_then(|n| n.armies.get(a_idx)) {
                     (
                         army.banner_world,
                         army.flow_field.sample_world(map, pos),
                         army.supplied,
+                        army.disengage_timer > 0.0,
                     )
                 } else {
-                    (pos, Vec2::ZERO, true)
+                    (pos, Vec2::ZERO, true, false)
                 }
             }
             ArmyLink::Reserve => {
@@ -190,7 +194,7 @@ pub fn step_combat(
                     .map(|n| map.region(n.capital_region).center_world)
                     .unwrap_or(pos);
                 let dir = (cap_pos - pos).normalize_or_zero();
-                (cap_pos, dir, true)
+                (cap_pos, dir, true, false)
             }
         };
 
@@ -211,8 +215,9 @@ pub fn step_combat(
         }
 
         // Staggered target acquisition (every 10 ticks per entity slot).
-        let should_acquire =
-            state == CombatState::Marching && (combat.tick % 10 == (id.index as u64 % 10));
+        let should_acquire = !army_disengaging
+            && state == CombatState::Marching
+            && (combat.tick % 10 == (id.index as u64 % 10));
         if should_acquire {
             let aggro = SOLDIER_AGGRO_RADIUS;
             let search = Rect::new(pos.x - aggro, pos.y - aggro, aggro * 2.0, aggro * 2.0);
@@ -644,5 +649,68 @@ mod tests {
             "marching armies meeting far from their banners should clash and suffer casualties"
         );
         pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_move_banner_to_world_disengages_chasing_units_and_snaps_strongholds() {
+        use crate::sim::army::{STRONGHOLD_SNAP_RADIUS, move_banner_to_world};
+
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new();
+        let mut events = EventQueue::new();
+
+        let cap = nations[0].capital_region;
+        let cap_pos = map.region(cap).center_world;
+
+        // 1. Clicking within STRONGHOLD_SNAP_RADIUS snaps cleanly to region center.
+        let near_cap = cap_pos + vec2(STRONGHOLD_SNAP_RADIUS * 0.5, 0.0);
+        move_banner_to_world(&mut nations[0], 0, near_cap, &map, &mut pools);
+        assert_eq!(nations[0].armies[0].banner_world, cap_pos);
+
+        // 2. Clicking free walkable land away from center keeps exact world position
+        // and disengages chasing/fighting units for the grace window.
+        let free_target = map
+            .regions
+            .iter()
+            .find(|r| r.id != cap)
+            .map(|r| r.center_world + vec2(72.0, 0.0))
+            .filter(|&p| is_passable_world(&map, p))
+            .expect("map has a passable point outside Stronghold snap radius");
+
+        let start_pos = free_target + vec2(-120.0, 0.0);
+        let safe_start = map
+            .nearest_passable_cell(start_pos)
+            .map(|(x, y)| map.cell_to_world_center(x, y))
+            .unwrap();
+        let friendly = pools.spawn_unit(FactionId(0), safe_start, ArmyLink::Army(0));
+        let enemy = pools.spawn_unit(FactionId(1), safe_start + vec2(10.0, 0.0), ArmyLink::Army(0));
+        pools.combat_states.insert(friendly, CombatState::Fighting(enemy));
+
+        move_banner_to_world(&mut nations[0], 0, free_target, &map, &mut pools);
+        assert_eq!(nations[0].armies[0].banner_world, free_target);
+        assert!(nations[0].armies[0].disengage_timer > 0.0);
+        assert_eq!(
+            pools.combat_states.get(friendly),
+            Some(&CombatState::Marching)
+        );
+
+        let initial_dist = pools.positions.get(friendly).unwrap().distance(free_target);
+        for _ in 0..60 {
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+        let after_dist = pools.positions.get(friendly).unwrap().distance(free_target);
+        assert!(
+            after_dist < initial_dist - 15.0,
+            "disengaged unit should march toward the new free Banner without re-locking (before={initial_dist}, after={after_dist})"
+        );
     }
 }

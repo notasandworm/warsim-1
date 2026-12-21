@@ -9,6 +9,8 @@ use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 pub const STARTING_GOLD: f32 = 120.0;
 pub const STARTING_ARMIES: usize = 2;
 pub const SPLIT_PRESETS: [u8; 5] = [100, 75, 50, 25, 0];
+pub const MOVE_DISENGAGE_DURATION: f32 = 1.5;
+pub const STRONGHOLD_SNAP_RADIUS: f32 = 36.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmyOrder {
@@ -24,8 +26,10 @@ pub struct Army {
     pub order: ArmyOrder,
     pub banner_region: RegionId,
     pub banner_world: Vec2,
+    pub banner_cell: (usize, usize),
     pub current: u16,
     pub supplied: bool,
+    pub disengage_timer: f32,
     pub flow_dirty: bool,
     pub flow_field: FlowField,
 }
@@ -56,6 +60,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             .map(|r| r.id)
             .unwrap_or(0);
         let cap_world = map.region(cap_region).center_world;
+        let cap_cell = map.region(cap_region).center_cell;
 
         let armies = (0..STARTING_ARMIES)
             .map(|id| Army {
@@ -63,8 +68,10 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
                 order: ArmyOrder::Region(cap_region),
                 banner_region: cap_region,
                 banner_world: cap_world,
+                banner_cell: cap_cell,
                 current: 0,
                 supplied: true,
+                disengage_timer: 0.0,
                 flow_dirty: true,
                 flow_field: FlowField::empty(map.width, map.height, cap_region),
             })
@@ -148,13 +155,13 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState]) {
 /// Resolves all `ArmyOrder::Intercept` orders against the target enemy Banner's current region.
 /// Falls back to holding the current region if the target nation is eliminated or the target Army
 /// has no live units left.
-pub fn resolve_intercept_orders(map: &MapGrid, nations: &mut [NationState]) {
-    let snapshots: Vec<(bool, [(RegionId, u16); STARTING_ARMIES])> = nations
+pub fn resolve_intercept_orders(_map: &MapGrid, nations: &mut [NationState]) {
+    let snapshots: Vec<(bool, [(RegionId, Vec2, (usize, usize), u16); STARTING_ARMIES])> = nations
         .iter()
         .map(|n| {
-            let mut arr = [(0, 0); STARTING_ARMIES];
+            let mut arr = [(0, Vec2::ZERO, (0, 0), 0); STARTING_ARMIES];
             for (i, a) in n.armies.iter().enumerate().take(STARTING_ARMIES) {
-                arr[i] = (a.banner_region, a.current);
+                arr[i] = (a.banner_region, a.banner_world, a.banner_cell, a.current);
             }
             (n.alive, arr)
         })
@@ -178,17 +185,18 @@ pub fn resolve_intercept_orders(map: &MapGrid, nations: &mut [NationState]) {
                 && tfi < snapshots.len()
                 && snapshots[tfi].0
                 && target_army < STARTING_ARMIES
-                && snapshots[tfi].1[target_army].1 > 0;
+                && snapshots[tfi].1[target_army].3 > 0;
 
             if !valid {
                 army.order = ArmyOrder::Region(army.banner_region);
                 continue;
             }
 
-            let target_region = snapshots[tfi].1[target_army].0;
-            if army.banner_region != target_region {
+            let (target_region, target_world, target_cell, _) = snapshots[tfi].1[target_army];
+            if army.banner_cell != target_cell || army.banner_region != target_region {
                 army.banner_region = target_region;
-                army.banner_world = map.region(target_region).center_world;
+                army.banner_world = target_world;
+                army.banner_cell = target_cell;
                 army.flow_dirty = true;
             }
         }
@@ -297,13 +305,80 @@ pub fn move_banner(
     map: &MapGrid,
 ) {
     if let Some(army) = nation.armies.get_mut(army_idx) {
+        let target_cell = map.region(target_region).center_cell;
         army.order = ArmyOrder::Region(target_region);
-        if army.banner_region != target_region {
+        if army.banner_region != target_region || army.banner_cell != target_cell {
             army.banner_region = target_region;
             army.banner_world = map.region(target_region).center_world;
+            army.banner_cell = target_cell;
             army.flow_dirty = true;
         }
     }
+}
+
+/// Moves an Army's Banner to any walkable world point (snapping to a Stronghold/Mine/Capital
+/// center within `STRONGHOLD_SNAP_RADIUS`, or the nearest passable cell if clicking impassable
+/// terrain), resets its engaging/fighting units to `Marching`, and sets a disengage grace timer.
+pub fn move_banner_to_world(
+    nation: &mut NationState,
+    army_idx: usize,
+    world_pos: Vec2,
+    map: &MapGrid,
+    pools: &mut UnitPools,
+) -> Option<RegionId> {
+    if army_idx >= nation.armies.len() {
+        return None;
+    }
+
+    let snap_reg = map
+        .regions
+        .iter()
+        .filter_map(|r| {
+            let d = r.center_world.distance(world_pos);
+            if d <= STRONGHOLD_SNAP_RADIUS {
+                Some((r, d))
+            } else {
+                None
+            }
+        })
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(r, _)| r);
+
+    let (target_region, target_world, target_cell) = if let Some(reg) = snap_reg {
+        (reg.id, reg.center_world, reg.center_cell)
+    } else {
+        let cell = map.nearest_passable_cell(world_pos)?;
+        let rid = map.cell(cell.0, cell.1).region_id;
+        let world = if map.world_to_cell(world_pos) == Some(cell) {
+            world_pos
+        } else {
+            map.cell_to_world_center(cell.0, cell.1)
+        };
+        (rid, world, cell)
+    };
+
+    let army = &mut nation.armies[army_idx];
+    army.order = ArmyOrder::Region(target_region);
+    army.banner_region = target_region;
+    army.banner_world = target_world;
+    army.banner_cell = target_cell;
+    army.flow_dirty = true;
+    army.disengage_timer = MOVE_DISENGAGE_DURATION;
+
+    for (id, unit) in pools.units.iter() {
+        if unit.faction == nation.faction
+            && pools.army_links.get(id) == Some(&ArmyLink::Army(army_idx))
+        {
+            if matches!(
+                pools.combat_states.get(id),
+                Some(CombatState::Engaging(_) | CombatState::Fighting(_))
+            ) {
+                pools.combat_states.insert(id, CombatState::Marching);
+            }
+        }
+    }
+
+    Some(target_region)
 }
 
 /// Orders an Army to dynamically intercept an enemy Army Banner.
@@ -316,13 +391,16 @@ pub fn order_intercept(
     map: &MapGrid,
 ) {
     if let Some(army) = nation.armies.get_mut(army_idx) {
+        let target_cell = map.region(target_region).center_cell;
         army.order = ArmyOrder::Intercept {
             target_faction,
             target_army,
         };
-        if army.banner_region != target_region {
+        army.disengage_timer = 0.0;
+        if army.banner_region != target_region || army.banner_cell != target_cell {
             army.banner_region = target_region;
             army.banner_world = map.region(target_region).center_world;
+            army.banner_cell = target_cell;
             army.flow_dirty = true;
         }
     }

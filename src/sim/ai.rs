@@ -160,6 +160,11 @@ pub fn update_macro_ai(
         }
 
         let my_cap = nations[fi].capital_region;
+        let cur_targets: Vec<RegionId> = nations[fi]
+            .armies
+            .iter()
+            .map(|a| a.banner_region)
+            .collect();
         let dist_from_cap = graph_distances_from(map, my_cap);
         let p = brain.personality;
 
@@ -236,22 +241,55 @@ pub fn update_macro_ai(
                 score -= enemy_units * 1.4;
                 score += my_units * 0.6;
                 score -= dist * 3.0;
+                if cur_targets.contains(&rid) {
+                    score += 14.0;
+                    if region.stronghold_hp < region.stronghold_max_hp * 0.95 {
+                        score += 16.0;
+                    }
+                }
                 candidates.push((rid, score));
             }
         }
 
         candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        // Assign Army 1 to top priority, Army 2 to best distinct secondary target.
-        let army1_target = candidates.first().map(|c| c.0).unwrap_or(my_cap);
-        let army2_target = candidates
+        // Assign Army 1 and Army 2 to the top two distinct targets while preserving
+        // existing Army-to-target matching so they never swap back and forth.
+        let top0 = candidates.first().map(|c| c.0).unwrap_or(my_cap);
+        let top1 = candidates
             .iter()
-            .find(|c| c.0 != army1_target)
+            .find(|c| c.0 != top0)
             .map(|c| c.0)
-            .unwrap_or(army1_target);
+            .unwrap_or(top0);
 
         let nation = &mut nations[fi];
-        let targets = [army1_target, army2_target];
+        let targets = if top0 != top1 && nation.armies.len() >= 2 {
+            let cur0 = nation.armies[0].banner_region;
+            let cur1 = nation.armies[1].banner_region;
+            let keep_direct = usize::from(cur0 == top0) + usize::from(cur1 == top1);
+            let keep_swapped = usize::from(cur0 == top1) + usize::from(cur1 == top0);
+            if keep_swapped > keep_direct {
+                [top1, top0]
+            } else if keep_swapped == keep_direct {
+                let b0 = nation.armies[0].banner_world;
+                let b1 = nation.armies[1].banner_world;
+                let p0 = map.region(top0).center_world;
+                let p1 = map.region(top1).center_world;
+                let d_direct = b0.distance(p0) + b1.distance(p1);
+                let d_swapped = b0.distance(p1) + b1.distance(p0);
+                if d_swapped + 1.0 < d_direct {
+                    [top1, top0]
+                } else {
+                    [top0, top1]
+                }
+            } else {
+                [top0, top1]
+            }
+        } else {
+            [top0, top1]
+        };
+        let army1_target = targets[0];
+        let army2_target = targets[1];
 
         for a_idx in 0..nation.armies.len().min(2) {
             let cur_region = nation.armies[a_idx].banner_region;
@@ -527,5 +565,65 @@ mod tests {
             assert!(pos.x.is_finite() && pos.y.is_finite(), "unit position became non-finite");
         }
         pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_ai_does_not_oscillate_between_two_equal_adjacent_mines() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new();
+        let mut ai = MacroAiState::new(None);
+        let mut events = EventQueue::new();
+        let mut rng = SimpleRng::new(123);
+
+        // Enable only Faction 0's AI.
+        for brain in &mut ai.brains {
+            brain.enabled = brain.faction == FactionId(0);
+        }
+
+        let cap = nations[0].capital_region;
+        let mine_pair: Vec<RegionId> = map
+            .region(cap)
+            .neighbors
+            .iter()
+            .copied()
+            .filter(|&n| map.region(n).owner.is_none())
+            .take(2)
+            .collect();
+        assert_eq!(mine_pair.len(), 2, "capital should have at least 2 neutral neighbors");
+        for &m in &mine_pair {
+            let reg = map.region_mut(m);
+            reg.kind = RegionKind::Mine;
+            reg.stronghold_hp = 60.0;
+            reg.stronghold_max_hp = 60.0;
+        }
+
+        let dt = 0.05;
+        let mut prev: Option<(RegionId, RegionId)> = None;
+        let mut swaps = 0usize;
+        for _ in 0..300 {
+            recount_rosters(&mut nations, &pools);
+            update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
+            step_combat(dt, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+            update_macro_ai(dt, &map, &mut nations, &mut pools, &mut ai);
+
+            let cur = (
+                nations[0].armies[0].banner_region,
+                nations[0].armies[1].banner_region,
+            );
+            if let Some((pa, pb)) = prev {
+                if pa != pb && cur == (pb, pa) {
+                    swaps += 1;
+                }
+            }
+            prev = Some(cur);
+        }
+
+        assert_eq!(swaps, 0, "AI armies must not swap back and forth between equal targets");
+        let captured = mine_pair
+            .iter()
+            .any(|&m| map.region(m).owner == Some(FactionId(0)));
+        assert!(captured, "AI should capture at least one of the two adjacent mines");
     }
 }

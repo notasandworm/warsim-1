@@ -13,7 +13,9 @@ use crate::sim::combat::{CombatWorld, step_combat};
 use crate::sim::economy::update_economy;
 use crate::sim::ecs::UnitPools;
 use crate::sim::events::GameEvent;
-use crate::ui::banners::{draw_banners, draw_stronghold_bars, draw_units, hit_test_banner};
+use crate::ui::banners::{
+    draw_banners, draw_stronghold_bars, draw_units, hit_test_banner, hit_test_unit_army,
+};
 use crate::ui::hud::{HudCommand, draw_war_room_hud};
 
 const CAMERA_PAN_SPEED: f32 = 540.0;
@@ -32,6 +34,7 @@ pub struct PlayScene {
     selected_army: usize,
     hovered_region: Option<RegionId>,
     hovered_banner: Option<(FactionId, usize)>,
+    hovered_unit_army: Option<(FactionId, usize)>,
     middle_drag_last: Option<Vec2>,
     pointer_over_hud: bool,
 }
@@ -56,6 +59,7 @@ impl PlayScene {
             selected_army: 0,
             hovered_region: None,
             hovered_banner: None,
+            hovered_unit_army: None,
             middle_drag_last: None,
             pointer_over_hud: false,
         }
@@ -135,7 +139,8 @@ impl Scene<GameCtx> for PlayScene {
             }
 
             if ctx.input.consume_pressed(GameAction::SelectOnMap) && !self.pointer_over_hud {
-                if let Some((faction, army_idx)) = self.hovered_banner {
+                let clicked = self.hovered_banner.or(self.hovered_unit_army);
+                if let Some((faction, army_idx)) = clicked {
                     if faction.index() == PLAYER_FACTION
                         && army_idx < self.nations[PLAYER_FACTION].armies.len()
                     {
@@ -145,26 +150,24 @@ impl Scene<GameCtx> for PlayScene {
             }
 
             if ctx.input.consume_pressed(GameAction::OrderBanner) && !self.pointer_over_hud {
-                if let Some((target_faction, target_army)) = self.hovered_banner {
-                    if target_faction.index() != PLAYER_FACTION {
-                        let target_region =
-                            self.nations[target_faction.index()].armies[target_army].banner_region;
-                        order_intercept(
-                            &mut self.nations[PLAYER_FACTION],
-                            self.selected_army,
-                            target_faction,
-                            target_army,
-                            target_region,
-                            &self.map,
-                        );
-                    } else if let Some(target_region) = self.hovered_region {
-                        move_banner(
-                            &mut self.nations[PLAYER_FACTION],
-                            self.selected_army,
-                            target_region,
-                            &self.map,
-                        );
-                    }
+                let enemy_target = self
+                    .hovered_banner
+                    .filter(|(f, _)| f.index() != PLAYER_FACTION)
+                    .or_else(|| {
+                        self.hovered_unit_army
+                            .filter(|(f, _)| f.index() != PLAYER_FACTION)
+                    });
+                if let Some((target_faction, target_army)) = enemy_target {
+                    let target_region =
+                        self.nations[target_faction.index()].armies[target_army].banner_region;
+                    order_intercept(
+                        &mut self.nations[PLAYER_FACTION],
+                        self.selected_army,
+                        target_faction,
+                        target_army,
+                        target_region,
+                        &self.map,
+                    );
                 } else if let Some(target_region) = self.hovered_region {
                     move_banner(
                         &mut self.nations[PLAYER_FACTION],
@@ -297,9 +300,12 @@ impl Scene<GameCtx> for PlayScene {
         if vscreen.is_mouse_inside() && !self.pointer_over_hud {
             self.hovered_region = self.map.region_at_world(world_mouse);
             self.hovered_banner = hit_test_banner(&self.nations, PLAYER_FACTION, world_mouse);
+            self.hovered_unit_army =
+                hit_test_unit_army(&self.pools, &self.nations, world_mouse, 18.0);
         } else {
             self.hovered_region = None;
             self.hovered_banner = None;
+            self.hovered_unit_army = None;
         }
 
         // Draw world using PanZoomCamera while preserving VirtualScreen's render target.

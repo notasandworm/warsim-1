@@ -49,6 +49,7 @@ pub struct UnitPools {
     pub combat_states: SparseSet<CombatState>,
     pub army_links: SparseSet<ArmyLink>,
     pub attack_timers: SparseSet<f32>,
+    pub hit_flashes: SparseSet<f32>,
 }
 
 impl UnitPools {
@@ -63,6 +64,7 @@ impl UnitPools {
             combat_states: SparseSet::new(),
             army_links: SparseSet::new(),
             attack_timers: SparseSet::new(),
+            hit_flashes: SparseSet::new(),
         }
     }
 
@@ -81,6 +83,7 @@ impl UnitPools {
         self.combat_states.insert(id, CombatState::Marching);
         self.army_links.insert(id, army_link);
         self.attack_timers.insert(id, 0.0);
+        self.hit_flashes.insert(id, 0.0);
         id
     }
 
@@ -96,6 +99,7 @@ impl UnitPools {
         let combat_states = &mut self.combat_states;
         let army_links = &mut self.army_links;
         let attack_timers = &mut self.attack_timers;
+        let hit_flashes = &mut self.hit_flashes;
 
         self.despawns.flush(&mut self.allocator, |id| {
             positions.remove(id);
@@ -105,6 +109,7 @@ impl UnitPools {
             combat_states.remove(id);
             army_links.remove(id);
             attack_timers.remove(id);
+            hit_flashes.remove(id);
         });
     }
 
@@ -117,6 +122,7 @@ impl UnitPools {
         assert_no_leaks(&self.allocator, &self.combat_states, "combat_states");
         assert_no_leaks(&self.allocator, &self.army_links, "army_links");
         assert_no_leaks(&self.allocator, &self.attack_timers, "attack_timers");
+        assert_no_leaks(&self.allocator, &self.hit_flashes, "hit_flashes");
     }
 }
 

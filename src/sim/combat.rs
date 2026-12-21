@@ -16,7 +16,8 @@ const SEP_GRID_CELL: f32 = 12.0;
 const TARGET_GRID_CELL: f32 = 96.0;
 const SEPARATION_DIAMETER: f32 = 7.0;
 const BANNER_HOLD_RADIUS: f32 = 42.0;
-const BANNER_LEASH_RADIUS: f32 = 155.0;
+const MAX_CHASE_DISTANCE: f32 = 140.0;
+const HIT_FLASH_DURATION: f32 = 0.09;
 const RETREAT_ARRIVE_RADIUS: f32 = 36.0;
 const SIEGE_RADIUS: f32 = 44.0;
 const SIEGE_DPS_PER_UNIT: f32 = 4.5;
@@ -61,6 +62,16 @@ fn is_passable_world(map: &MapGrid, pos: Vec2) -> bool {
         Some((cx, cy)) => map.cell(cx, cy).terrain.is_passable(),
         None => false,
     }
+}
+
+fn has_clear_path(map: &MapGrid, a: Vec2, b: Vec2) -> bool {
+    for t in [0.25f32, 0.50, 0.75] {
+        let p = a.lerp(b, t);
+        if !is_passable_world(map, p) {
+            return false;
+        }
+    }
+    true
 }
 
 fn slide_move(map: &MapGrid, pos: Vec2, delta: Vec2) -> Vec2 {
@@ -154,6 +165,11 @@ pub fn step_combat(
         if atk_timer > 0.0 {
             atk_timer = (atk_timer - dt).max(0.0);
         }
+        if let Some(flash) = pools.hit_flashes.get_mut(id) {
+            if *flash > 0.0 {
+                *flash = (*flash - dt).max(0.0);
+            }
+        }
 
         let fi = unit.faction.index();
         let (anchor_pos, flow_dir, army_supplied) = match link {
@@ -178,24 +194,20 @@ pub fn step_combat(
             }
         };
 
-        // Drop invalid/dead targets.
+        // Drop invalid, dead, out-of-chase-range, or cliff-blocked targets.
         match state {
             CombatState::Engaging(t) | CombatState::Fighting(t) => {
                 let valid = pools.allocator.is_alive(t)
-                    && pools.units.get(t).is_some_and(|u| u.faction != unit.faction);
+                    && pools.units.get(t).is_some_and(|u| u.faction != unit.faction)
+                    && pools.positions.get(t).is_some_and(|&tpos| {
+                        pos.distance_squared(tpos) <= MAX_CHASE_DISTANCE * MAX_CHASE_DISTANCE
+                            && has_clear_path(map, pos, tpos)
+                    });
                 if !valid {
                     state = CombatState::Marching;
                 }
             }
             CombatState::Marching | CombatState::Retreating => {}
-        }
-
-        // Banner leash: drop chase if pulled far away from Banner.
-        if matches!(link, ArmyLink::Army(_))
-            && matches!(state, CombatState::Engaging(_) | CombatState::Fighting(_))
-            && pos.distance_squared(anchor_pos) > BANNER_LEASH_RADIUS * BANNER_LEASH_RADIUS
-        {
-            state = CombatState::Marching;
         }
 
         // Staggered target acquisition (every 10 ticks per entity slot).
@@ -221,7 +233,7 @@ pub fn step_combat(
                         continue;
                     };
                     let d = pos.distance(cpos);
-                    if d <= aggro && d < best_dist {
+                    if d <= aggro && d < best_dist && has_clear_path(map, pos, cpos) {
                         best_dist = d;
                         best_target = Some(cand);
                     }
@@ -344,10 +356,11 @@ pub fn step_combat(
         pools.combat_states.insert(id, state);
     }
 
-    // 4. Apply combat damage and despawn dead units.
+    // 4. Apply combat damage, trigger hit flash, and despawn dead units.
     for dmg in pending_damage {
         if let Some(hp) = pools.health.get_mut(dmg.target) {
             hp.hp -= dmg.amount;
+            pools.hit_flashes.insert(dmg.target, HIT_FLASH_DURATION);
             if hp.hp <= 0.0 {
                 pools.queue_despawn(dmg.target);
             }
@@ -582,5 +595,54 @@ mod tests {
             (reg_after.stronghold_hp - reg_after.stronghold_max_hp).abs() < 0.01,
             "stronghold should regenerate to 100% HP after ~20s with no enemies"
         );
+    }
+
+    #[test]
+    fn test_marching_armies_clash_mid_map_far_from_banners() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new();
+        let mut events = EventQueue::new();
+
+        // Pick a meeting region that is far (> 300px) from both Armies' Banners.
+        let banner0 = nations[0].capital_region;
+        let banner1 = nations[1].capital_region;
+        let arena_reg = map
+            .regions
+            .iter()
+            .find(|r| {
+                r.center_world.distance(map.region(banner0).center_world) > 300.0
+                    && r.center_world.distance(map.region(banner1).center_world) > 300.0
+            })
+            .expect("map has a region far from both starting capitals")
+            .id;
+        let arena = map.region(arena_reg).center_world;
+        move_banner(&mut nations[0], 0, banner0, &map);
+        move_banner(&mut nations[1], 0, banner1, &map);
+
+        for i in 0..4 {
+            let y = (i as f32 - 1.5) * 8.0;
+            pools.spawn_unit(FactionId(0), arena + vec2(-18.0, y), ArmyLink::Army(0));
+            pools.spawn_unit(FactionId(1), arena + vec2(18.0, y), ArmyLink::Army(0));
+        }
+
+        let initial_units = pools.units.len();
+        for _ in 0..360 {
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+
+        assert!(
+            pools.units.len() < initial_units,
+            "marching armies meeting far from their banners should clash and suffer casualties"
+        );
+        pools.audit_no_leaks();
     }
 }

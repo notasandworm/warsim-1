@@ -44,12 +44,12 @@
 
 * **Armies:** Each nation commands a list of **Armies** stored in `Vec<Army>`. v0.1 starts with **2 Armies (`Army 1`, `Army 2`)** on the 1x map, with the structure ready to unlock `Army 3` on larger maps.
 * **Banner Pins:** Each Army is represented on the map by a floating **Banner** pin showing its live unit count (for example `A1: 24`, or `A1: 24 CUT` when unsupplied).
-* **Army Highlighting (Minimal):** When an Army is selected, every Soldier linked to that Army shows a crisp white-gold outer ring/halo. Unselected friendlies are not dimmed, and no centroid-to-banner line is drawn.
+* **Army Highlighting (Minimal):** When an Army is selected, every Soldier linked to that Army shows a subtle 1px cream outline around its square. Unselected friendlies are not dimmed, and no centroid-to-banner line is drawn.
 * **Orders (Hybrid Region + Intercept):**
   * **Region Order (Right-Click a Region):**
     * **Owned Region:** Defend the region's Stronghold/Mine.
     * **Enemy / Neutral Region:** March in and attack its Stronghold.
-  * **Intercept Order (Right-Click an Enemy Banner Pin):**
+  * **Intercept Order (Right-Click an Enemy Banner Pin or Soldier):**
     * Dynamically follows that enemy Banner's `banner_region` across the map (recomputing the flow field only when the enemy Banner changes regions).
     * Shows a target reticle on the targeted enemy Banner and an `INT` tag on the intercepting Army's HUD tab.
     * If the target nation is eliminated or the target Army has 0 live Soldiers left, the order falls back to holding its current region.
@@ -77,7 +77,7 @@ All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage, 
 * **`Engaging`:** Steer toward a locked enemy target acquired from the faction-bucketed combat target grid.
 * **`Fighting`:** Attack on cooldown (applying the `0.75x` penalty if the attacker's Army is cut off from supply).
 * **`Retreating`:** Ignore enemies and sprint directly to the Banner (triggered by Retreat `R`).
-* **Banner Leash:** Units that chase enemies too far from their Banner's region drop their target and return to `Marching`.
+* **Mid-Map Clashing & Chase Range:** Soldiers engage any enemy within aggro range with a clear line of sight (not blocked by a river/cliff), even when far from their Banner, so armies clash naturally mid-march. Targets drop only if the enemy dies, moves beyond chase range (`140` world units), or crosses behind impassable terrain.
 
 ---
 

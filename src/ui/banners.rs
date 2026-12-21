@@ -39,21 +39,62 @@ pub fn hit_test_banner(
     None
 }
 
-/// Draws Soldiers as solid faction-colored squares, with a bright white-gold halo around units
-/// belonging to the currently selected player Army.
+/// Returns `(faction, army_idx)` for the nearest live unit within `radius` of `world_pos`
+/// that belongs to an active Army of an alive nation.
+pub fn hit_test_unit_army(
+    pools: &UnitPools,
+    nations: &[NationState],
+    world_pos: Vec2,
+    radius: f32,
+) -> Option<(FactionId, usize)> {
+    let mut best: Option<(FactionId, usize)> = None;
+    let mut best_dist_sq = radius * radius;
+
+    for (id, unit) in pools.units.iter() {
+        let fi = unit.faction.index();
+        if fi >= nations.len() || !nations[fi].alive {
+            continue;
+        }
+        let Some(&ArmyLink::Army(a_idx)) = pools.army_links.get(id) else {
+            continue;
+        };
+        if a_idx >= nations[fi].armies.len() {
+            continue;
+        }
+        let Some(&pos) = pools.positions.get(id) else {
+            continue;
+        };
+        let d_sq = pos.distance_squared(world_pos);
+        if d_sq <= best_dist_sq {
+            best_dist_sq = d_sq;
+            best = Some((unit.faction, a_idx));
+        }
+    }
+
+    best
+}
+
+/// Draws Soldiers as solid faction-colored squares, flashing briefly white when hit,
+/// with a subtle 1px cream outline around units in the selected player Army.
 pub fn draw_units(pools: &UnitPools, player_faction: usize, selected_army: usize) {
-    let halo_color = Color::from_rgba(255, 250, 210, 235);
+    let outline_color = Color::from_rgba(255, 250, 220, 190);
+    let flash_color = Color::from_rgba(255, 252, 235, 255);
     for (id, unit) in pools.units.iter() {
         let Some(&pos) = pools.positions.get(id) else {
             continue;
         };
-        let color = accent_color(Some(unit.faction));
+        let flashing = pools.hit_flashes.get(id).copied().unwrap_or(0.0) > 0.0;
+        let color = if flashing {
+            flash_color
+        } else {
+            accent_color(Some(unit.faction))
+        };
         draw_rectangle(pos.x - 2.5, pos.y - 2.5, 5.0, 5.0, color);
 
         if unit.faction.index() == player_faction
             && pools.army_links.get(id) == Some(&ArmyLink::Army(selected_army))
         {
-            draw_circle_lines(pos.x, pos.y, 4.8, 1.4, halo_color);
+            draw_rectangle_lines(pos.x - 3.0, pos.y - 3.0, 6.0, 6.0, 1.0, outline_color);
         }
     }
 }

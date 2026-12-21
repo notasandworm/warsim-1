@@ -326,13 +326,14 @@ fn eliminate_nation(
     events.send(GameEvent::NationEliminated { faction });
 }
 
-/// Checks Capital-capture defeat and anti-mop-up capitulation rules.
+/// Checks Capital-capture defeat and AI-only anti-mop-up capitulation rules.
 /// Returns `Some(winner)` when only 1 nation remains alive.
 pub fn check_eliminations(
     map: &mut MapGrid,
     nations: &mut [NationState],
     pools: &mut UnitPools,
     events: &mut EventQueue<GameEvent>,
+    human_faction: Option<FactionId>,
 ) -> Option<FactionId> {
     let total_regions = map.regions.len().max(1);
     let neutral_count = map.regions.iter().filter(|r| r.owner.is_none()).count();
@@ -357,7 +358,8 @@ pub fn check_eliminations(
             .iter()
             .filter(|r| r.owner == Some(faction) && r.kind == RegionKind::Mine)
             .count();
-        let capitulated = expansion_over
+        let capitulated = human_faction != Some(faction)
+            && expansion_over
             && owned_mines == 0
             && (owned_regions as f32 / total_regions as f32) < CAPITULATION_REGION_RATIO;
 
@@ -416,7 +418,7 @@ mod tests {
 
         // Capture Faction 1's Capital.
         map.region_mut(f1_cap).owner = Some(FactionId(0));
-        check_eliminations(&mut map, &mut nations, &mut pools, &mut events);
+        check_eliminations(&mut map, &mut nations, &mut pools, &mut events, None);
 
         assert!(!nations[1].alive);
         assert_eq!(map.region(extra).owner, None, "remaining regions must turn neutral");
@@ -446,8 +448,42 @@ mod tests {
         }
         assert!(map.region(f2_cap).owner == Some(FactionId(2)));
 
-        check_eliminations(&mut map, &mut nations, &mut pools, &mut events);
+        check_eliminations(&mut map, &mut nations, &mut pools, &mut events, None);
         assert!(!nations[2].alive, "nation with 0 mines and <15% map should capitulate");
+    }
+
+    #[test]
+    fn test_human_player_never_auto_capitulates_while_holding_capital() {
+        let mut map = generate_map(55);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut events = EventQueue::new();
+
+        // Give nearly all neutral regions to Faction 1 so expansion_over is true,
+        // leaving Faction 0 (human) and Faction 2 (AI) with only their Capitals (0 Mines, <15% map).
+        let f0_cap = nations[0].capital_region;
+        let f2_cap = nations[2].capital_region;
+        for r in &mut map.regions {
+            if r.id != f0_cap && r.id != f2_cap && r.owner.is_none() {
+                r.owner = Some(FactionId(1));
+            }
+        }
+
+        check_eliminations(
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut events,
+            Some(FactionId(0)),
+        );
+        assert!(
+            nations[0].alive,
+            "human player must not auto-capitulate while holding their capital"
+        );
+        assert!(
+            !nations[2].alive,
+            "AI nation with 0 mines and <15% map should still capitulate"
+        );
     }
 
     #[test]
@@ -467,7 +503,7 @@ mod tests {
             update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
             step_combat(dt, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
             update_macro_ai(dt, &map, &mut nations, &mut pools, &mut ai);
-            check_eliminations(&mut map, &mut nations, &mut pools, &mut events);
+            check_eliminations(&mut map, &mut nations, &mut pools, &mut events, None);
 
             events.flip();
             for ev in events.drain() {

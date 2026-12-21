@@ -3,11 +3,11 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
 
 pub const CELL_SIZE: f32 = 12.0;
-pub const GRID_WIDTH: usize = 160;
-pub const GRID_HEIGHT: usize = 90;
-pub const REGION_COUNT: usize = 18;
+pub const GRID_WIDTH: usize = 320;
+pub const GRID_HEIGHT: usize = 180;
+pub const REGION_COUNT: usize = 48;
 pub const FACTION_COUNT: usize = 4;
-pub const MINE_COUNT: usize = 8;
+pub const MINE_COUNT: usize = 20;
 pub const BRIDGE_WIDTH_CELLS: usize = 5;
 
 pub type RegionId = u16;

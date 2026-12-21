@@ -6,7 +6,7 @@ mod ui;
 
 use coffeebean::toolkit::prelude::*;
 
-use crate::app::{GameCtx, WORLD_HEIGHT, WORLD_WIDTH};
+use crate::app::{GameCtx, SCREEN_HEIGHT, SCREEN_WIDTH};
 use crate::scenes::play::PlayScene;
 
 fn window_conf() -> Conf {
@@ -21,7 +21,7 @@ fn window_conf() -> Conf {
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    let vscreen = VirtualScreen::new(WORLD_WIDTH, WORLD_HEIGHT, FilterMode::Nearest);
+    let vscreen = VirtualScreen::new(SCREEN_WIDTH, SCREEN_HEIGHT, FilterMode::Nearest);
     let mut timestep = FixedTimestep::new_60hz();
     let mut ctx = GameCtx::new();
     let mut scenes = SceneStack::with_scene(Box::new(PlayScene::new(1337)), &mut ctx);

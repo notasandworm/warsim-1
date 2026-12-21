@@ -2,8 +2,10 @@ use coffeebean::toolkit::prelude::*;
 
 use crate::sim::events::GameEvent;
 
-pub const WORLD_WIDTH: f32 = 1920.0;
-pub const WORLD_HEIGHT: f32 = 1080.0;
+pub const SCREEN_WIDTH: f32 = 1920.0;
+pub const SCREEN_HEIGHT: f32 = 1080.0;
+pub const WORLD_WIDTH: f32 = 3840.0;
+pub const WORLD_HEIGHT: f32 = 2160.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GameAction {
@@ -69,8 +71,8 @@ impl GameCtx {
             .with_msdf_title(msdf_bold, 28.0);
 
         let bounds = Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT);
-        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 1.0, bounds)
-            .with_zoom_limits(1.0, 3.0);
+        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 0.5, bounds)
+            .with_zoom_limits(0.5, 2.5);
 
         Self {
             input: build_default_input_mapper(),
@@ -84,8 +86,8 @@ impl GameCtx {
     #[allow(dead_code)]
     pub fn new_headless() -> Self {
         let bounds = Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT);
-        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 1.0, bounds)
-            .with_zoom_limits(1.0, 3.0);
+        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 0.5, bounds)
+            .with_zoom_limits(0.5, 2.5);
 
         Self {
             input: build_default_input_mapper(),

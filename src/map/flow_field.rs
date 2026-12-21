@@ -184,7 +184,7 @@ mod tests {
         let goal_pos = map.region(goal_region).center_world;
 
         let mut reached = false;
-        for _ in 0..800 {
+        for _ in 0..1600 {
             if pos.distance(goal_pos) <= CELL_SIZE * 1.5 {
                 reached = true;
                 break;

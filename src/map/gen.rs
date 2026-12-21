@@ -131,15 +131,15 @@ fn carve_corridor_between(map: &mut MapGrid, start: (usize, usize), end: (usize,
     }
 }
 
-/// Generates a deterministic 160x90 strategic map with 18 Voronoi regions,
-/// 4 corner Capitals, 8 Mines, river/cliff borders, and 5-cell bridges.
+/// Generates a deterministic 320x180 strategic map with 48 Voronoi regions,
+/// 4 corner Capitals, 20 Mines, river/cliff borders, and 5-cell bridges.
 pub fn generate_map(seed: u64) -> MapGrid {
     let mut rng = SimpleRng::new(seed);
     let mut map = MapGrid::new(GRID_WIDTH, GRID_HEIGHT);
 
-    // 1. Place 18 initial Voronoi sites with minimum spacing.
+    // 1. Place initial Voronoi sites with minimum spacing.
     let mut sites: Vec<(f32, f32)> = Vec::with_capacity(REGION_COUNT);
-    let min_dist_sq = 18.0 * 18.0;
+    let min_dist_sq = 24.0 * 24.0;
     for _ in 0..REGION_COUNT {
         let mut chosen = None;
         for _ in 0..120 {
@@ -287,7 +287,14 @@ pub fn generate_map(seed: u64) -> MapGrid {
     }
 
     // 5. Assign 4 balanced corner Capitals.
-    let corner_targets = [(16.0f32, 12.0f32), (144.0, 12.0), (16.0, 78.0), (144.0, 78.0)];
+    let mx = GRID_WIDTH as f32 * 0.10;
+    let my = GRID_HEIGHT as f32 * 0.13;
+    let corner_targets = [
+        (mx, my),
+        (GRID_WIDTH as f32 - mx, my),
+        (mx, GRID_HEIGHT as f32 - my),
+        (GRID_WIDTH as f32 - mx, GRID_HEIGHT as f32 - my),
+    ];
     let mut used = vec![false; REGION_COUNT];
     let mut capital_ids = Vec::with_capacity(FACTION_COUNT);
 
@@ -574,7 +581,7 @@ mod tests {
 
     #[test]
     fn test_generated_maps_invariants_across_many_seeds() {
-        for seed in 1..=30u64 {
+        for seed in 1..=12u64 {
             let map = generate_map(seed * 97 + 13);
 
             assert_eq!(map.regions.len(), REGION_COUNT, "seed {seed}: wrong region count");

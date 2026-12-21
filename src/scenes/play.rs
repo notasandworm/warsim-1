@@ -264,6 +264,7 @@ impl Scene<GameCtx> for PlayScene {
             &mut self.nations,
             &mut self.pools,
             &mut ctx.events,
+            Some(FactionId(PLAYER_FACTION as u8)),
         ) {
             self.outcome = if winner.index() == PLAYER_FACTION {
                 MatchOutcome::Victory(winner)

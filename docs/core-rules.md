@@ -36,7 +36,7 @@
 ## 3. Victory & Elimination
 
 * **Capital Capture = Immediate Defeat:** Capturing a nation's Capital eliminates that nation immediately. Its remaining owned regions turn neutral and its remaining units disband/rout.
-* **Anti-Mop-Up Capitulation:** If a nation holds **0 Mines** and drops below **~15% of the map**, it automatically capitulates so late-game cleanup never drags out.
+* **Anti-Mop-Up Capitulation (AI Only):** If an AI nation holds **0 Mines** and drops below **~15% of the map** after opening expansion, it automatically capitulates so late-game cleanup never drags out. The human player is never auto-capitulated while holding their Capital.
 
 ---
 

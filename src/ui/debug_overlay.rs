@@ -19,18 +19,56 @@ const BLUEPRINT_LINE_COLOR: Color = Color {
     a: 0.65,
 };
 
+#[derive(Clone, Copy, Default)]
+struct ArmyDebugStats {
+    pos_sum: Vec2,
+    pos_count: u32,
+    marching: usize,
+    engaging: usize,
+    fighting: usize,
+    retreating: usize,
+}
+
+impl ArmyDebugStats {
+    fn dominant_label(self) -> &'static str {
+        let total = self.marching + self.engaging + self.fighting + self.retreating;
+        if total == 0 {
+            return "Idle";
+        }
+        let max = self
+            .marching
+            .max(self.engaging)
+            .max(self.fighting)
+            .max(self.retreating);
+        if self.fighting == max {
+            "Fight"
+        } else if self.engaging == max {
+            "Engage"
+        } else if self.retreating == max {
+            "Retreat"
+        } else {
+            "March"
+        }
+    }
+
+    fn centroid(self) -> Option<Vec2> {
+        if self.pos_count == 0 {
+            None
+        } else {
+            Some(self.pos_sum / self.pos_count as f32)
+        }
+    }
+}
+
 /// Returns a short label for the most common `CombatState` among live soldiers
 /// belonging to `(faction, army_idx)`, or `"Idle"` if the Army has no live units.
+#[allow(dead_code)]
 pub fn dominant_combat_state_label(
     pools: &UnitPools,
     faction: FactionId,
     army_idx: usize,
 ) -> &'static str {
-    let mut marching = 0usize;
-    let mut engaging = 0usize;
-    let mut fighting = 0usize;
-    let mut retreating = 0usize;
-
+    let mut stats = ArmyDebugStats::default();
     for (id, unit) in pools.units.iter() {
         if unit.faction != faction {
             continue;
@@ -39,29 +77,13 @@ pub fn dominant_combat_state_label(
             continue;
         }
         match pools.combat_states.get(id).copied() {
-            Some(CombatState::Marching) => marching += 1,
-            Some(CombatState::Engaging(_)) => engaging += 1,
-            Some(CombatState::Fighting(_)) => fighting += 1,
-            Some(CombatState::Retreating) => retreating += 1,
-            None => marching += 1,
+            Some(CombatState::Marching) | None => stats.marching += 1,
+            Some(CombatState::Engaging(_)) => stats.engaging += 1,
+            Some(CombatState::Fighting(_)) => stats.fighting += 1,
+            Some(CombatState::Retreating) => stats.retreating += 1,
         }
     }
-
-    let total = marching + engaging + fighting + retreating;
-    if total == 0 {
-        return "Idle";
-    }
-
-    let max = marching.max(engaging).max(fighting).max(retreating);
-    if fighting == max {
-        "Fight"
-    } else if engaging == max {
-        "Engage"
-    } else if retreating == max {
-        "Retreat"
-    } else {
-        "March"
-    }
+    stats.dominant_label()
 }
 
 /// Formats an Army's `ArmyOrder` paired with its dominant `CombatState` label.
@@ -81,10 +103,9 @@ pub fn format_army_debug_tag(army: &Army, state_label: &str) -> String {
 }
 
 /// Computes the mean world position of all live soldiers in `(faction, army_idx)`.
+#[allow(dead_code)]
 pub fn army_centroid(pools: &UnitPools, faction: FactionId, army_idx: usize) -> Option<Vec2> {
-    let mut sum = Vec2::ZERO;
-    let mut count = 0u32;
-
+    let mut stats = ArmyDebugStats::default();
     for (id, unit) in pools.units.iter() {
         if unit.faction != faction {
             continue;
@@ -93,16 +114,11 @@ pub fn army_centroid(pools: &UnitPools, faction: FactionId, army_idx: usize) -> 
             continue;
         }
         if let Some(&pos) = pools.positions.get(id) {
-            sum += pos;
-            count += 1;
+            stats.pos_sum += pos;
+            stats.pos_count += 1;
         }
     }
-
-    if count == 0 {
-        None
-    } else {
-        Some(sum / count as f32)
-    }
+    stats.centroid()
 }
 
 fn draw_arrow(from: Vec2, to: Vec2, color: Color) {
@@ -162,10 +178,39 @@ pub fn draw_debug_overlay(
         }
     }
 
-    // 2. Enemy Army target arrows and Order | State tags.
+    // 2. Aggregate enemy Army centroids and combat-state tallies in a single pass.
+    let mut stats_by_nation: Vec<Vec<ArmyDebugStats>> = nations
+        .iter()
+        .map(|n| vec![ArmyDebugStats::default(); n.armies.len()])
+        .collect();
+
+    for (id, unit) in pools.units.iter() {
+        let fi = unit.faction.index();
+        if fi == player_faction || fi >= nations.len() || !nations[fi].alive {
+            continue;
+        }
+        let Some(&ArmyLink::Army(a_idx)) = pools.army_links.get(id) else {
+            continue;
+        };
+        let Some(entry) = stats_by_nation[fi].get_mut(a_idx) else {
+            continue;
+        };
+        if let Some(&pos) = pools.positions.get(id) {
+            entry.pos_sum += pos;
+            entry.pos_count += 1;
+        }
+        match pools.combat_states.get(id).copied() {
+            Some(CombatState::Marching) | None => entry.marching += 1,
+            Some(CombatState::Engaging(_)) => entry.engaging += 1,
+            Some(CombatState::Fighting(_)) => entry.fighting += 1,
+            Some(CombatState::Retreating) => entry.retreating += 1,
+        }
+    }
+
+    // 3. Enemy Army target arrows and Order | State tags.
     let tag_text_color = Color::from_rgba(245, 240, 210, 255);
-    for nation in nations {
-        if !nation.alive || nation.faction.index() == player_faction {
+    for (fi, nation) in nations.iter().enumerate() {
+        if !nation.alive || fi == player_faction {
             continue;
         }
         let base_accent = accent_color(Some(nation.faction));
@@ -175,13 +220,16 @@ pub fn draw_debug_overlay(
             if army.current == 0 {
                 continue;
             }
+            let stats = stats_by_nation[fi]
+                .get(army.id)
+                .copied()
+                .unwrap_or_default();
 
-            if let Some(from) = army_centroid(pools, nation.faction, army.id) {
+            if let Some(from) = stats.centroid() {
                 draw_arrow(from, army.banner_world, arrow_color);
             }
 
-            let state_label = dominant_combat_state_label(pools, nation.faction, army.id);
-            let tag = format_army_debug_tag(army, state_label);
+            let tag = format_army_debug_tag(army, stats.dominant_label());
             let pin_pos = banner_pin_pos(army);
             draw_hover_nameplate(
                 &tag,

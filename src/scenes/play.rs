@@ -153,7 +153,9 @@ impl PlayScene {
                     army.flow_dirty = true;
                 }
             }
-            self.renderer.rebuild_non_flooding(&self.map);
+            if !self.renderer.rebuild_region(&self.map, region_id) {
+                self.pending_supply_rebuild = true;
+            }
             return true;
         }
         player.toggle_road_queue(region_id)

@@ -70,17 +70,44 @@ pub struct MapRenderer {
     texture: Option<Texture2D>,
     dirty: bool,
     floods: Vec<CaptureFlood>,
+    border_mask: Vec<bool>,
+    region_cells: Vec<Vec<(usize, usize)>>,
 }
 
 impl MapRenderer {
     /// Creates a CPU-backed map image with lazy GPU texture initialization (headless-safe).
     pub fn new(map: &MapGrid) -> Self {
         let image = Image::gen_image_color(map.width as u16, map.height as u16, BLACK);
+        let total = map.width * map.height;
+        let mut border_mask = vec![false; total];
+        let mut region_cells = vec![Vec::new(); map.regions.len()];
+
+        for y in 0..map.height {
+            for x in 0..map.width {
+                let rid = map.cell(x, y).region_id;
+                let idx = map.idx(x, y);
+                let is_border = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)]
+                    .iter()
+                    .any(|&(dx, dy)| {
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        map.in_bounds(nx, ny)
+                            && map.cell(nx as usize, ny as usize).region_id != rid
+                    });
+                border_mask[idx] = is_border;
+                if let Some(cells) = region_cells.get_mut(rid as usize) {
+                    cells.push((x, y));
+                }
+            }
+        }
+
         let mut renderer = Self {
             image,
             texture: None,
             dirty: true,
             floods: Vec::new(),
+            border_mask,
+            region_cells,
         };
         renderer.rebuild_full(map);
         renderer
@@ -90,22 +117,42 @@ impl MapRenderer {
     pub fn rebuild_full(&mut self, map: &MapGrid) {
         for y in 0..map.height {
             for x in 0..map.width {
-                let c = Self::compute_cell_color(map, x, y, None);
+                let is_border = self.border_mask[map.idx(x, y)];
+                let c = Self::compute_cell_color(map, x, y, is_border, None);
                 self.image.set_pixel(x as u32, y as u32, c);
             }
         }
         self.dirty = true;
     }
 
+    /// Recomputes pixels for a single region if it is not currently animating a capture flood.
+    /// Returns `false` if the region is flooding and the caller should schedule a later rebuild.
+    pub fn rebuild_region(&mut self, map: &MapGrid, region_id: RegionId) -> bool {
+        if self.floods.iter().any(|f| f.region_id == region_id) {
+            return false;
+        }
+        if let Some(cells) = self.region_cells.get(region_id as usize) {
+            for &(x, y) in cells {
+                let is_border = self.border_mask[map.idx(x, y)];
+                let c = Self::compute_cell_color(map, x, y, is_border, None);
+                self.image.set_pixel(x as u32, y as u32, c);
+            }
+            self.dirty = true;
+        }
+        true
+    }
+
     /// Recomputes pixels for all regions that are not currently animating a capture flood.
     pub fn rebuild_non_flooding(&mut self, map: &MapGrid) {
-        for y in 0..map.height {
-            for x in 0..map.width {
-                let rid = map.cell(x, y).region_id;
-                if !self.floods.iter().any(|f| f.region_id == rid) {
-                    let c = Self::compute_cell_color(map, x, y, None);
-                    self.image.set_pixel(x as u32, y as u32, c);
-                }
+        for (rid, cells) in self.region_cells.iter().enumerate() {
+            let rid = rid as RegionId;
+            if self.floods.iter().any(|f| f.region_id == rid) {
+                continue;
+            }
+            for &(x, y) in cells {
+                let is_border = self.border_mask[map.idx(x, y)];
+                let c = Self::compute_cell_color(map, x, y, is_border, None);
+                self.image.set_pixel(x as u32, y as u32, c);
             }
         }
         self.dirty = true;
@@ -114,7 +161,7 @@ impl MapRenderer {
     /// Starts an animated radial color-flood wave inside `region_id`.
     pub fn trigger_capture_flood(
         &mut self,
-        map: &MapGrid,
+        _map: &MapGrid,
         region_id: RegionId,
         origin_world: Vec2,
         old_owner: Option<FactionId>,
@@ -122,15 +169,13 @@ impl MapRenderer {
     ) {
         let origin_cell = vec2(origin_world.x / CELL_SIZE, origin_world.y / CELL_SIZE);
         let mut max_radius_sq = 1.0f32;
-        for y in 0..map.height {
-            for x in 0..map.width {
-                if map.cell(x, y).region_id == region_id {
-                    let dx = x as f32 + 0.5 - origin_cell.x;
-                    let dy = y as f32 + 0.5 - origin_cell.y;
-                    let d2 = dx * dx + dy * dy;
-                    if d2 > max_radius_sq {
-                        max_radius_sq = d2;
-                    }
+        if let Some(cells) = self.region_cells.get(region_id as usize) {
+            for &(x, y) in cells {
+                let dx = x as f32 + 0.5 - origin_cell.x;
+                let dy = y as f32 + 0.5 - origin_cell.y;
+                let d2 = dx * dx + dy * dy;
+                if d2 > max_radius_sq {
+                    max_radius_sq = d2;
                 }
             }
         }
@@ -158,11 +203,11 @@ impl MapRenderer {
         }
 
         // Update only cells belonging to actively flooding regions.
-        for y in 0..map.height {
-            for x in 0..map.width {
-                let rid = map.cell(x, y).region_id;
-                if let Some(flood) = self.floods.iter().find(|f| f.region_id == rid) {
-                    let c = Self::compute_cell_color(map, x, y, Some(flood));
+        for flood in &self.floods {
+            if let Some(cells) = self.region_cells.get(flood.region_id as usize) {
+                for &(x, y) in cells {
+                    let is_border = self.border_mask[map.idx(x, y)];
+                    let c = Self::compute_cell_color(map, x, y, is_border, Some(flood));
                     self.image.set_pixel(x as u32, y as u32, c);
                 }
             }
@@ -181,6 +226,7 @@ impl MapRenderer {
         map: &MapGrid,
         x: usize,
         y: usize,
+        is_border: bool,
         active_flood: Option<&CaptureFlood>,
     ) -> Color {
         let cell = map.cell(x, y);
@@ -232,14 +278,6 @@ impl MapRenderer {
                 if cell.overlay == Some(TileOverlay::Road) {
                     color = lerp_color(color, ROAD_TINT, 0.62);
                 }
-
-                // Darken border pixels for crisp Territorial.io region outlines.
-                let is_border = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
-                    let nx = x as i32 + dx;
-                    let ny = y as i32 + dy;
-                    map.in_bounds(nx, ny)
-                        && map.cell(nx as usize, ny as usize).region_id != cell.region_id
-                });
 
                 if is_border {
                     color.r *= BORDER_DARKEN;

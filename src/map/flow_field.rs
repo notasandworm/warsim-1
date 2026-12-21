@@ -1,0 +1,208 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use coffeebean::toolkit::prelude::{Vec2, vec2};
+
+use crate::map::grid::{MapGrid, RegionId};
+
+const WALL_ADJACENT_PENALTY: u32 = 2;
+
+/// Dijkstra flow field over the 160x90 cell grid pointing toward a region's center.
+/// Adds a +2 cost penalty on cells adjacent to impassable rivers/cliffs so continuous
+/// units curve cleanly around bridge corners without wall jitter.
+#[derive(Clone, Debug)]
+pub struct FlowField {
+    width: usize,
+    height: usize,
+    #[allow(dead_code)]
+    pub target_region: RegionId,
+    dirs: Vec<Vec2>,
+}
+
+impl FlowField {
+    pub fn empty(width: usize, height: usize, target_region: RegionId) -> Self {
+        Self {
+            width,
+            height,
+            target_region,
+            dirs: vec![Vec2::ZERO; width * height],
+        }
+    }
+
+    pub fn compute(map: &MapGrid, target_region: RegionId) -> Self {
+        let width = map.width;
+        let height = map.height;
+        let total = width * height;
+        let mut dist = vec![u32::MAX; total];
+        let mut heap = BinaryHeap::new();
+
+        let goal = map.region(target_region).center_cell;
+        let goal_idx = map.idx(goal.0, goal.1);
+        if map.cell(goal.0, goal.1).terrain.is_passable() {
+            dist[goal_idx] = 0;
+            heap.push(Reverse((0u32, goal.0, goal.1)));
+        }
+
+        // Precompute whether each passable cell borders any impassable river/cliff.
+        let mut wall_adj = vec![false; total];
+        for y in 0..height {
+            for x in 0..width {
+                let idx = map.idx(x, y);
+                if !map.cells[idx].terrain.is_passable() {
+                    continue;
+                }
+                let near_wall = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    map.in_bounds(nx, ny)
+                        && !map.cell(nx as usize, ny as usize).terrain.is_passable()
+                });
+                wall_adj[idx] = near_wall;
+            }
+        }
+
+        while let Some(Reverse((cost, x, y))) = heap.pop() {
+            let idx = map.idx(x, y);
+            if cost > dist[idx] {
+                continue;
+            }
+
+            for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if !map.in_bounds(nx, ny) {
+                    continue;
+                }
+                let (ux, uy) = (nx as usize, ny as usize);
+                let nidx = map.idx(ux, uy);
+                if !map.cells[nidx].terrain.is_passable() {
+                    continue;
+                }
+
+                let step_cost = 1 + if wall_adj[nidx] {
+                    WALL_ADJACENT_PENALTY
+                } else {
+                    0
+                };
+                let next_cost = cost.saturating_add(step_cost);
+                if next_cost < dist[nidx] {
+                    dist[nidx] = next_cost;
+                    heap.push(Reverse((next_cost, ux, uy)));
+                }
+            }
+        }
+
+        // Derive normalized flow direction vectors from 8-neighbor gradient descent.
+        let mut dirs = vec![Vec2::ZERO; total];
+        const DIRS_8: [(i32, i32); 8] = [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+            (1, 1),
+        ];
+
+        for y in 0..height {
+            for x in 0..width {
+                let idx = map.idx(x, y);
+                let my_dist = dist[idx];
+                if my_dist == u32::MAX || my_dist == 0 {
+                    continue;
+                }
+
+                let mut best_dist = my_dist;
+                let mut best_dir = Vec2::ZERO;
+
+                for &(dx, dy) in &DIRS_8 {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if !map.in_bounds(nx, ny) {
+                        continue;
+                    }
+                    let (ux, uy) = (nx as usize, ny as usize);
+                    let nidx = map.idx(ux, uy);
+                    if !map.cells[nidx].terrain.is_passable() {
+                        continue;
+                    }
+                    // Prevent diagonal corner cutting across rivers/cliffs.
+                    if dx != 0 && dy != 0 {
+                        let c1 = map.cell((x as i32 + dx) as usize, y).terrain.is_passable();
+                        let c2 = map.cell(x, (y as i32 + dy) as usize).terrain.is_passable();
+                        if !c1 || !c2 {
+                            continue;
+                        }
+                    }
+
+                    let nd = dist[nidx];
+                    if nd < best_dist {
+                        best_dist = nd;
+                        best_dir = vec2(dx as f32, dy as f32).normalize();
+                    }
+                }
+
+                dirs[idx] = best_dir;
+            }
+        }
+
+        Self {
+            width,
+            height,
+            target_region,
+            dirs,
+        }
+    }
+
+    #[inline]
+    pub fn sample_world(&self, map: &MapGrid, pos: Vec2) -> Vec2 {
+        let Some((cx, cy)) = map.world_to_cell(pos) else {
+            return Vec2::ZERO;
+        };
+        if cx >= self.width || cy >= self.height {
+            return Vec2::ZERO;
+        }
+        self.dirs[cy * self.width + cx]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::r#gen::generate_map;
+    use crate::map::grid::CELL_SIZE;
+
+    #[test]
+    fn test_flow_field_routes_across_bridge_with_wall_penalty() {
+        let map = generate_map(1337);
+        let start_region = map.regions.iter().find(|r| r.owner == Some(crate::map::grid::FactionId(0))).unwrap().id;
+        let goal_region = map.regions.iter().find(|r| r.owner == Some(crate::map::grid::FactionId(1))).unwrap().id;
+
+        let ff = FlowField::compute(&map, goal_region);
+        let mut pos = map.region(start_region).center_world;
+        let goal_pos = map.region(goal_region).center_world;
+
+        let mut reached = false;
+        for _ in 0..800 {
+            if pos.distance(goal_pos) <= CELL_SIZE * 1.5 {
+                reached = true;
+                break;
+            }
+            let dir = ff.sample_world(&map, pos);
+            assert!(
+                dir.length_squared() > 0.1,
+                "flow field produced zero vector before reaching target at {:?}",
+                pos
+            );
+            pos += dir * (CELL_SIZE * 0.45);
+            let (cx, cy) = map.world_to_cell(pos).expect("unit stayed inside map bounds");
+            assert!(
+                map.cell(cx, cy).terrain.is_passable(),
+                "flow field steered unit into impassable terrain at ({cx}, {cy})"
+            );
+        }
+
+        assert!(reached, "expected unit following flow field to reach goal region");
+    }
+}

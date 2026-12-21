@@ -300,35 +300,69 @@ impl MapGrid {
             .all(|r| visited[self.idx(r.center_cell.0, r.center_cell.1)])
     }
 
-    /// Returns true if any unbuilt road blueprint segment connects to `region_id`.
+    /// Returns true if `region_id` contains any passable road blueprint cell that is not yet paved.
     pub fn has_unbuilt_road(&self, region_id: RegionId) -> bool {
         self.road_segments
             .iter()
-            .any(|seg| !seg.built && (seg.a == region_id || seg.b == region_id))
+            .filter(|seg| seg.a == region_id || seg.b == region_id)
+            .flat_map(|seg| seg.cells.iter())
+            .any(|&(x, y)| {
+                if !self.in_bounds(x as i32, y as i32) {
+                    return false;
+                }
+                let cell = self.cell(x, y);
+                cell.region_id == region_id
+                    && cell.road_blueprint
+                    && cell.is_passable()
+                    && cell.overlay.is_none()
+            })
     }
 
-    /// Builds all unbuilt road blueprint segments touching `region_id`, stamping
-    /// `TileOverlay::Road` onto passable cells without overwriting bridges.
-    /// Returns the number of newly paved segments.
+    /// Stamps `TileOverlay::Road` on unbuilt road blueprint cells strictly inside `region_id`
+    /// (without overwriting bridges or spilling into neighboring regions).
+    /// Marks any `RoadSegment` as `built` once all of its passable blueprint cells are paved.
+    /// Returns the number of newly paved cells.
     pub fn build_roads_for_region(&mut self, region_id: RegionId) -> usize {
         let mut to_stamp = Vec::new();
-        let mut built_count = 0usize;
-        for seg in &mut self.road_segments {
-            if !seg.built && (seg.a == region_id || seg.b == region_id) {
-                seg.built = true;
-                built_count += 1;
+        for seg in &self.road_segments {
+            if seg.a == region_id || seg.b == region_id {
                 to_stamp.extend_from_slice(&seg.cells);
             }
         }
+        let mut paved_cells = 0usize;
         for (x, y) in to_stamp {
             if self.in_bounds(x as i32, y as i32) {
                 let cell = self.cell_mut(x, y);
-                if cell.is_passable() && cell.overlay.is_none() {
+                if cell.region_id == region_id
+                    && cell.road_blueprint
+                    && cell.is_passable()
+                    && cell.overlay.is_none()
+                {
                     cell.overlay = Some(TileOverlay::Road);
+                    paved_cells += 1;
                 }
             }
         }
-        built_count
+
+        // Update each touching segment's `built` flag based on actual cell state.
+        let mut updates = Vec::new();
+        for (idx, seg) in self.road_segments.iter().enumerate() {
+            if seg.a == region_id || seg.b == region_id {
+                let all_built = seg.cells.iter().all(|&(x, y)| {
+                    if !self.in_bounds(x as i32, y as i32) {
+                        return true;
+                    }
+                    let cell = self.cell(x, y);
+                    !cell.road_blueprint || cell.overlay.is_some()
+                });
+                updates.push((idx, all_built));
+            }
+        }
+        for (idx, all_built) in updates {
+            self.road_segments[idx].built = all_built;
+        }
+
+        paved_cells
     }
 
     /// Recomputes `supplied` flags on all regions using BFS rooted at each surviving Capital.
@@ -428,22 +462,42 @@ mod tests {
     #[test]
     fn test_build_roads_for_region_stamps_blueprint_and_preserves_bridge() {
         let mut map = make_chain_map();
+        // Assign cells (0,0) and (1,0) to region 0, and (2,0) and (3,0) to region 1.
+        map.cell_mut(0, 0).region_id = 0;
+        map.cell_mut(1, 0).region_id = 0;
+        map.cell_mut(2, 0).region_id = 1;
+        map.cell_mut(3, 0).region_id = 1;
+
+        map.cell_mut(0, 0).road_blueprint = true;
         map.cell_mut(1, 0).terrain = Terrain::River;
         map.cell_mut(1, 0).overlay = Some(TileOverlay::Bridge);
         map.cell_mut(2, 0).road_blueprint = true;
+        map.cell_mut(3, 0).road_blueprint = true;
         map.road_segments.push(RoadSegment {
             a: 0,
             b: 1,
-            cells: vec![(0, 0), (1, 0), (2, 0)],
+            cells: vec![(0, 0), (1, 0), (2, 0), (3, 0)],
             built: false,
         });
 
+        // Paving region 1 only paves cells inside region 1 (does not spill into region 0).
+        assert!(map.has_unbuilt_road(0));
         assert!(map.has_unbuilt_road(1));
-        assert_eq!(map.build_roads_for_region(1), 1);
+        assert_eq!(map.build_roads_for_region(1), 2);
         assert!(!map.has_unbuilt_road(1));
-        assert_eq!(map.cell(0, 0).overlay, Some(TileOverlay::Road));
+        assert!(map.has_unbuilt_road(0), "region 0 blueprint should remain unbuilt");
+        assert_eq!(map.cell(0, 0).overlay, None, "paving region 1 must not spill into region 0");
         assert_eq!(map.cell(1, 0).overlay, Some(TileOverlay::Bridge));
         assert_eq!(map.cell(2, 0).overlay, Some(TileOverlay::Road));
+        assert_eq!(map.cell(3, 0).overlay, Some(TileOverlay::Road));
+        assert!(!map.road_segments[0].built);
+
+        // Now paving region 0 completes the shared segment.
+        assert_eq!(map.build_roads_for_region(0), 1);
+        assert!(!map.has_unbuilt_road(0));
+        assert_eq!(map.cell(0, 0).overlay, Some(TileOverlay::Road));
+        assert_eq!(map.cell(1, 0).overlay, Some(TileOverlay::Bridge));
+        assert!(map.road_segments[0].built);
         assert_eq!(map.build_roads_for_region(1), 0);
     }
 }

@@ -143,13 +143,17 @@ pub fn draw_debug_overlay(
     fonts: &FontRegistry,
     _theme: &UiTheme,
 ) {
-    // 1. Unbuilt road blueprints as dashed world-space paths.
+    // 1. Unbuilt road blueprint cells as dashed world-space paths.
     for seg in &map.road_segments {
-        if seg.built {
-            continue;
-        }
         for (i, pair) in seg.cells.windows(2).enumerate() {
             if !i.is_multiple_of(2) {
+                continue;
+            }
+            let c0 = map.cell(pair[0].0, pair[0].1);
+            let c1 = map.cell(pair[1].0, pair[1].1);
+            let unbuilt0 = c0.road_blueprint && c0.overlay.is_none();
+            let unbuilt1 = c1.road_blueprint && c1.overlay.is_none();
+            if !unbuilt0 && !unbuilt1 {
                 continue;
             }
             let a = map.cell_to_world_center(pair[0].0, pair[0].1);

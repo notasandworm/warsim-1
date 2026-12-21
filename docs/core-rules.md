@@ -41,8 +41,8 @@ All tuning constants live in `src/map/types_terrain.rs`:
 | Overlay | `Bridge` | Yes | `10` | `1.00x` | Inherit base terrain |
 
 * **Road Blueprints & 1-Click `Pave Road` (`40 Gold`, `[B]`):**
-  * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. Only starter roads touching Capitals begin paved.
-  * Unbuilt road blueprints are hidden in normal gameplay (viewable via the `[F3]` debug overlay). Clicking `Pave Road [B]` while hovering (or with your selected Army Banner inside) an owned, supplied region with unbuilt blueprints paves immediately if `gold >= 40g` and the queue is empty, or pushes the region onto the FIFO **Road Build Queue** otherwise.
+  * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. At match start, only blueprint cells strictly inside Capital regions begin paved; neighboring regions stay unpaved until claimed and paved individually.
+  * Paving a region only stamps `TileOverlay::Road` on blueprint cells inside that region (stopping cleanly at the border, and granting road speed/pathing bonuses only on paved cells). Unbuilt blueprint cells are hidden in normal gameplay and viewable via the `[F3]` debug overlay.
   * While a road is queued, Soldier auto-training pauses so Gold accumulates to `40g`, then the queued road paves automatically, flow fields refresh, and auto-training resumes. Pressing `[B]` again on a queued region cancels it. Queued regions that lose ownership, supply, or unbuilt blueprints are pruned automatically.
 * **Impassable Voronoi Barriers:**
   * `River` and `Cliff` barrier edges along Voronoi cell faces remain the gameplay backbone for chokepoints and bridges. In the future fantasy map renderer, `River` edges can be styled as winding rivers and `Cliff` edges as mountain/cliff ridges without changing Region Graph or supply logic.

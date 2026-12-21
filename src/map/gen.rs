@@ -274,15 +274,17 @@ fn shortest_passable_path(
     None
 }
 
-fn stamp_road_blueprint(map: &mut MapGrid, path: &[(usize, usize)], built: bool) {
+fn stamp_road_blueprint(map: &mut MapGrid, path: &[(usize, usize)]) {
     for &(px, py) in path {
         if !map.in_bounds(px as i32, py as i32) {
             continue;
         }
+        let is_capital =
+            map.regions[map.cell(px, py).region_id as usize].kind == RegionKind::Capital;
         let cell = map.cell_mut(px, py);
         if cell.is_passable() && cell.overlay != Some(TileOverlay::Bridge) {
             cell.road_blueprint = true;
-            if built && cell.overlay.is_none() {
+            if is_capital && cell.overlay.is_none() {
                 cell.overlay = Some(TileOverlay::Road);
             }
         }
@@ -375,14 +377,16 @@ fn build_road_network(map: &mut MapGrid, rng: &mut SimpleRng) {
         };
 
         if let Some(path) = path_opt {
-            let starts_built = map.regions[a as usize].kind == RegionKind::Capital
-                || map.regions[b as usize].kind == RegionKind::Capital;
-            stamp_road_blueprint(map, &path, starts_built);
+            stamp_road_blueprint(map, &path);
+            let all_built = path.iter().all(|&(x, y)| {
+                let cell = map.cell(x, y);
+                !cell.road_blueprint || cell.overlay.is_some()
+            });
             map.road_segments.push(RoadSegment {
                 a,
                 b,
                 cells: path,
-                built: starts_built,
+                built: all_built,
             });
         }
     }
@@ -941,8 +945,11 @@ mod tests {
         assert!(has_road, "expected Road overlay cells");
         assert!(has_bridge, "expected Bridge overlay cells");
         assert!(
-            map.road_segments.iter().any(|s| s.built),
-            "expected starter built road segments touching Capitals"
+            map.cells
+                .iter()
+                .filter(|c| c.overlay == Some(TileOverlay::Road))
+                .all(|c| map.region(c.region_id).kind == RegionKind::Capital),
+            "starter roads should only be paved inside Capital regions"
         );
         assert!(
             map.road_segments.iter().any(|s| !s.built),

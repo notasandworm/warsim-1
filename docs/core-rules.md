@@ -10,15 +10,16 @@
 ## 1. Economy & Territory
 
 * **Single Resource (Gold):** Matches start with **120 Gold**. Gold is used by your Capital to continuously auto-train Soldiers up to your Population Cap.
-* **Regions & Strongholds:** The 2x war-room map (`320x180` cells, `3840x2160` world) is divided into **48 discrete Regions**, including **4 Capitals** and **20 Mines**. Every region contains a **Stronghold**.
+* **Regions & Strongholds:** The war-room map (`400x225` cells, `4800x2700` world, driven by `MapConfig`) is divided into **48 discrete Regions**, including **4 Capitals** and **20 Mines**. Every region contains a **Stronghold**. Press `[F6]` to cycle map archetypes (`Classic`, `InlandSea`, `TwinContinents`).
 * **Gold Income:**
   * Your **Capital** provides a base trickle of **3.5 Gold/s** so a nation can always recover from early raids.
   * Supplied **Mine regions** provide up to **8.0 Gold/s** each. After a Mine region is captured, its output ramps up linearly from `0%` to `100%` over **10 seconds** (rewards holding territory, discourages drive-by flips).
 * **Population Cap:**
   * Every owned region increases a nation's combat unit cap: `60 + 20 * owned_regions`, soft-capped at **280 per nation** (~1,120 total units across 4 nations).
 * **Territory Supply Line Cutoffs (*Company of Heroes* rule):**
-  * Whenever any region changes ownership, run a BFS on the Region Graph starting from each surviving nation's Capital.
-  * Any owned region without an unbroken path of owned regions back to its Capital **dims visually**. Cut-off Mine regions stop generating Gold until reconnected, and reconnected regions immediately repaint back to full color (even while another region is playing a capture flood).
+  * Whenever any region changes ownership or a Port is built, run a BFS on the Region Graph starting from each surviving nation's Capital.
+  * Supply traverses land/bridge neighbors (`Land | Bridge`) and **Port-to-Port overseas links** (any two owned, built Ports sharing the same `WaterBodyId`). Raw amphibious beachheads without a built Port remain **Cut Off** (`!supplied`) until a Port is built on both shores.
+  * Any owned region without an unbroken path of owned supply links back to its Capital **dims visually**. Cut-off Mine regions stop generating Gold until reconnected, and reconnected regions immediately repaint back to full color (even while another region is playing a capture flood).
 * **Cut for v0.1 (Miners):**
   * Physical Miner units are intentionally cut for v0.1 to keep the core loop focused on map tactics, supply cutoffs, and territory coloring.
   * *Optional v0.2+ economy sinks:* Upgradable Mines (1-click Tier 1 -> Tier 2 fortification/income boost) or autonomous Supply Convoys moving along the Region Graph.
@@ -36,18 +37,30 @@ All tuning constants live in `src/map/types_terrain.rs`:
 | Base | `Plains` | Yes | `10` | `1.00x` | None |
 | Base | `Forest` | Yes | `14` | `0.75x` | `-20%` damage taken |
 | Base | `Hills` | Yes | `13` | `0.80x` | `+20%` damage dealt |
+| Base | `ShallowWater` | Yes | `26` | `0.55x` | `0.40x` dmg dealt, `1.60x` dmg taken |
+| Base | `DeepWater` | Yes | `36` | `0.50x` | `0.40x` dmg dealt, `1.60x` dmg taken |
 | Base | `River` / `Cliff` | No | `MAX` | `0.00x` | Impassable barrier |
 | Overlay | `Road` | Inherit | `7` | `1.30x` | Inherit base terrain |
 | Overlay | `Bridge` | Yes | `10` | `1.00x` | Inherit base terrain |
 
-* **Road Blueprints & 1-Click `Pave Road` (`40 Gold`, `[B]`):**
+* **Free Amphibious Crossings & Disembark Debuff:**
+  * Armies can cross `ShallowWater` and `DeepWater` freely as transport boats (no Port required to launch an invasion). High water path costs (`26` / `36` vs. `Plains: 10`) naturally prefer land detours around small bays and cross open water when shorter overall.
+  * Stepping from water onto land applies a **`3.5s` `disembark_debuff`** (tracked via sparse set `UnitPools::disembark_debuff`): **`0.75x` move speed**, **`0.75x` damage dealt**, and **`1.35x` damage taken** while landing.
+  * Landing on land inside a **friendly region with a built Port** immediately clears `disembark_debuff`.
+* **Ports (`60 Gold`, `[P]`) & Unified FIFO Build Queue:**
+  * Every coastal region receives an orthogonal `PortSite` (independent of `RegionKind`, so Capitals and Mines can also have Ports).
+  * A Port can be built on **any owned coastal region, even when unsupplied**, so players can build home and beachhead Ports in either order to establish Port-to-Port overseas Supply across a shared `WaterBodyId`.
+  * `Pave Road` (`40 Gold`, `[B]`) and `Build Port` (`60 Gold`, `[P]`) share a unified FIFO `BuildOrder` queue. While any order is queued, Soldier auto-training pauses until Gold covers the front order, executes it, refreshes supply/flow fields, and resumes auto-training. Repeating the hotkey on a queued region cancels it. Queued orders that lose ownership or become unbuildable are pruned automatically.
+* **Road Blueprints (`40 Gold`, `[B]`):**
   * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. At match start, only blueprint cells strictly inside Capital regions begin paved; neighboring regions stay unpaved until claimed and paved individually.
   * Paving a region only stamps `TileOverlay::Road` on blueprint cells inside that region (stopping cleanly at the border, and granting road speed/pathing bonuses only on paved cells). Unbuilt blueprint cells are hidden in normal gameplay and viewable via the `[F3]` debug overlay.
-  * While a road is queued, Soldier auto-training pauses so Gold accumulates to `40g`, then the queued road paves automatically, flow fields refresh, and auto-training resumes. Pressing `[B]` again on a queued region cancels it. Queued regions that lose ownership, supply, or unbuilt blueprints are pruned automatically.
-* **Impassable Voronoi Barriers:**
-  * `River` and `Cliff` barrier edges along Voronoi cell faces remain the gameplay backbone for chokepoints and bridges. In the future fantasy map renderer, `River` edges can be styled as winding rivers and `Cliff` edges as mountain/cliff ridges without changing Region Graph or supply logic.
-* **Deferred for v0.2+ (Option B):**
-  * **Fortify Stronghold** (upgrading Stronghold HP / adding a defensive `Fort` overlay) and **Upgrade Mine** (Tier 1 -> Tier 2 income boost) are intentionally deferred while `Pave Road` serves as the first Gold sink.
+* **Impassable Voronoi Shoreline Barriers:**
+  * `River` and `Cliff` barrier edges along Voronoi cell faces remain the gameplay backbone for chokepoints and bridges. Coastal `River` and `Cliff` barriers extend all the way to the shoreline (no dry 1-cell land gap), so armies flanking around a coastal cliff tip must wade/boat through `ShallowWater` and incur both water crossing and `disembark_debuff` penalties.
+* **Deferred (Phase 3 / Future):**
+  * **Additional Fantasy Map Archetypes:** `Archipelago`, `Continental`, `LakesAndBays`, and `Fjords` inside `generate_landmask` with tuned `MapConfig` presets.
+  * **Connected Elevation-Driven Draining Rivers:** Replace random Voronoi border `River` segments with downhill river chains draining into `WaterBodyId` coastlines.
+  * **Expanded Naval & Economy Depth:** Fortify Stronghold (`BuildOrder::Fortify` for coastal/land forts) and Upgrade Mine (`BuildOrder::UpgradeMine` Tier 1 -> Tier 2 income boost).
+  * **Fantasy Cartographic / Parchment Map Styling:** Layered over `water_depth`, `coastline_mask`, and `WaterBodyId`.
 
 ---
 
@@ -120,6 +133,7 @@ Rival nations run lightweight **Utility Scoring** over the Region Graph every **
 * **Region Scoring:**
   * *Defense (owned border regions):* Weighted by enemy presence, Mine value, Capital proximity/value, and supply chokepoint importance.
   * *Offense (neighbor regions):* Weighted by neutral Mines, undefended enemy Mines, and an opportunism bonus if that enemy is fighting a third nation, minus an enemy strength penalty.
+* **Land-First Amphibious Expansion & Ports:** Prefers `land_neighbors` on the current landmass for primary targets and retreats. When no attractive land targets remain (or an enemy coastal region across a shared `WaterBodyId` is weak/undefended), scores overseas coastal regions for opportunistic amphibious invasions. Units crossing open water (`region_at_world == None`) are attributed to their Army's `banner_region`. AI automatically queues `BuildOrder::Port` on both shores to establish Port-to-Port overseas Supply.
 * **Target Stability & Siege Commitment:** Preserves existing Army-to-target matching (with distance tie-breaking) so `Army 1` and `Army 2` never swap back and forth between equal targets. Current targets receive a **`+14.0`** commitment hysteresis bonus, plus **`+16.0`** when the target Stronghold is below **95% HP**, so armies finish active sieges instead of oscillating.
 * **Army Assignment:** `Army 1` and `Army 2` take the top two distinct frontline/raid targets without swapping assignments unnecessarily.
 * **Force Split Adjustment:** Shifts between `100/0` (single-target focus), `75/25` (Capital defense or heavy frontline threat), and `50/50` (balanced two-front push).

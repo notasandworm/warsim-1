@@ -218,15 +218,17 @@ The rigid pre-routed `SeaLane` corridors from Phase 2A proved too restrictive. *
 * `src/ui/hud.rs`:
   * Update hover text and Port build/queue button text to reflect that any owned coastal region can build a Port (even when unsupplied) for `60g` to establish Port-to-Port Supply and skip the disembark debuff.
 
+### 3.3 Shoreline Barrier Polish
+* In `src/map/gen.rs`:
+  * Extend `River` and `Cliff` barrier edges all the way to the shoreline in `carve_land_barriers_and_bridges` (removing the `!is_adjacent_to_water` exclusion while keeping Stronghold clearance).
+  * In `find_coastal_port_cell`, prefer coastal cells that are not 8-adjacent to barriers (falling back to any non-barrier shoreline cell if needed) and remove the 3x3 clearing pass so `PortSite` placement never punches a dry gap in a coastal cliff tip.
+  * Armies attempting to flank around a coastal cliff tip must now wade/boat through `ShallowWater`, automatically incurring water crossing penalties and the `3.5s` `disembark_debuff`.
+
 ---
 
-## 4. Phase 3: Future Extension Points (Design Notes Only)
+## 4. Phase 3: Deferred Future Extension Points
 
-Now that `MapConfig`, `MapArchetype`, `LandmassId`, `WaterBodyId`, `water_depth`, orthogonal `PortSite`, typed `RegionConnection`s, and the unified `BuildOrder` queue are in place, later features plug in without simulation rewrites:
-
-* **Additional Fantasy Archetypes:** Add `Archipelago`, `Continental`, `LakesAndBays`, and `Fjords` directly inside `generate_landmask` with tuned `MapConfig` presets.
-* **Connected Draining Rivers:** Replace random land-to-land Voronoi border `River` segments with elevation-driven river chains tracing Voronoi edges downhill until they drain into a `WaterBodyId` coastline.
-* **Expanded Naval & Economy Depth:** Optional shallow-water amphibious embarkation, coastal forts (`BuildOrder::Fortify`), Mine upgrades (`BuildOrder::UpgradeMine`), and fantasy parchment map styling layered over `water_depth`, `coastline_mask`, and `WaterBodyId`.
+Phase 3 is intentionally deferred. The completed bodies-of-water foundation ends at Phase 2B plus the Shoreline Barrier Polish above. All deferred Phase 3 items are now tracked in `docs/core-rules.md` under **Deferred (Phase 3 / Future)**.
 
 ---
 

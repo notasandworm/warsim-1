@@ -81,6 +81,7 @@ fn is_near_any_center(x: usize, y: usize, centers: &[(usize, usize)], pad: i32) 
         .any(|&(cx, cy)| (ix - cx as i32).abs() <= pad && (iy - cy as i32).abs() <= pad)
 }
 
+#[cfg(test)]
 fn is_adjacent_to_water(map: &MapGrid, x: usize, y: usize) -> bool {
     DIRS_4.iter().any(|&(dx, dy)| {
         let nx = x as i32 + dx;
@@ -982,9 +983,9 @@ fn carve_corridor_between(map: &mut MapGrid, start: (usize, usize), end: (usize,
     }
 }
 
-/// Stage 6: Carve Voronoi border River/Cliff barriers strictly on land-to-land borders
-/// (skipping cells near Strongholds or adjacent to water), carve 5-cell bridges, and
-/// guarantee connectivity within every landmass.
+/// Stage 6: Carve Voronoi border River/Cliff barriers along land-to-land borders,
+/// extending all the way to the shoreline (skipping only cells near Strongholds),
+/// carve 5-cell bridges, and guarantee connectivity within every landmass.
 fn carve_land_barriers_and_bridges(
     map: &mut MapGrid,
     edge_cells: &BTreeMap<(RegionId, RegionId), Vec<(usize, usize)>>,
@@ -1018,13 +1019,11 @@ fn carve_land_barriers_and_bridges(
             continue;
         }
 
-        // Filter out cells adjacent to water or near Stronghold footprints.
+        // Filter out cells near Stronghold footprints; barriers extend all the way to the shoreline.
         let eligible: Vec<(usize, usize)> = border
             .iter()
             .copied()
-            .filter(|&(bx, by)| {
-                !is_near_any_center(bx, by, center_cells, 2) && !is_adjacent_to_water(map, bx, by)
-            })
+            .filter(|&(bx, by)| !is_near_any_center(bx, by, center_cells, 2))
             .collect();
         if eligible.len() < 4 {
             continue;
@@ -1523,21 +1522,42 @@ fn build_road_network(map: &mut MapGrid, rng: &mut SimpleRng) {
 }
 
 /// Finds a passable land cell in `rid` that is 4-adjacent to water in `wid`,
-/// preferring the cell closest to `target_cell`. Also clears any River/Cliff pinch
-/// immediately around the landing cell so armies can always embark cleanly.
+/// preferring shoreline cells that are not 8-adjacent to River/Cliff barriers
+/// (falling back to any non-barrier shoreline cell if needed), and closest to `target_cell`.
 fn find_coastal_port_cell(
-    map: &mut MapGrid,
+    map: &MapGrid,
     rid: RegionId,
     wid: WaterBodyId,
     target_cell: (usize, usize),
 ) -> Option<((usize, usize), (usize, usize))> {
-    let mut best: Option<((usize, usize), (usize, usize), f32)> = None;
+    let mut best_clear: Option<((usize, usize), (usize, usize), f32)> = None;
+    let mut best_any: Option<((usize, usize), (usize, usize), f32)> = None;
+
     for y in 0..map.height {
         for x in 0..map.width {
             let cell = map.cell(x, y);
             if cell.region_id != Some(rid) || matches!(cell.terrain, Terrain::River | Terrain::Cliff)
             {
                 continue;
+            }
+            let mut near_barrier = false;
+            'scan: for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if map.in_bounds(nx, ny)
+                        && matches!(
+                            map.cell(nx as usize, ny as usize).terrain,
+                            Terrain::River | Terrain::Cliff
+                        )
+                    {
+                        near_barrier = true;
+                        break 'scan;
+                    }
+                }
             }
             for &(dx, dy) in &DIRS_4 {
                 let nx = x as i32 + dx;
@@ -1554,31 +1574,18 @@ fn find_coastal_port_cell(
                         target_cell.0 as f32,
                         target_cell.1 as f32,
                     );
-                    if best.is_none_or(|(_, _, bd)| d2 < bd) {
-                        best = Some(((x, y), (ux, uy), d2));
+                    if !near_barrier && best_clear.is_none_or(|(_, _, bd)| d2 < bd) {
+                        best_clear = Some(((x, y), (ux, uy), d2));
+                    }
+                    if best_any.is_none_or(|(_, _, bd)| d2 < bd) {
+                        best_any = Some(((x, y), (ux, uy), d2));
                     }
                 }
             }
         }
     }
 
-    let (land_cell, water_cell, _) = best?;
-    // Ensure landing cell and its immediate region neighbors are passable land.
-    for dy in -1i32..=1 {
-        for dx in -1i32..=1 {
-            let nx = land_cell.0 as i32 + dx;
-            let ny = land_cell.1 as i32 + dy;
-            if !map.in_bounds(nx, ny) {
-                continue;
-            }
-            let (ux, uy) = (nx as usize, ny as usize);
-            let cell = map.cell_mut(ux, uy);
-            if cell.region_id == Some(rid) && matches!(cell.terrain, Terrain::River | Terrain::Cliff)
-            {
-                cell.terrain = Terrain::Plains;
-            }
-        }
-    }
+    let (land_cell, water_cell, _) = best_clear.or(best_any)?;
     Some((land_cell, water_cell))
 }
 
@@ -1973,6 +1980,116 @@ mod tests {
                 .filter(|c| c.overlay == Some(TileOverlay::Road))
                 .all(|c| c.is_passable()),
             "road overlays should only sit on passable terrain"
+        );
+    }
+
+    #[test]
+    fn test_coastal_barriers_extend_to_shoreline() {
+        use crate::map::flow_field::FlowField;
+        use crate::map::grid::CELL_SIZE;
+
+        // 1. Generated maps should place barrier terrain directly on shoreline-adjacent
+        //    region-border cells instead of leaving a 1-cell dry gap.
+        let mut saw_coastal_barrier_cell = false;
+        for archetype in [MapArchetype::InlandSea, MapArchetype::TwinContinents] {
+            let map = generate_map_with(1337, archetype);
+            let barrier_pairs: BTreeSet<(RegionId, RegionId)> = map
+                .edges
+                .iter()
+                .filter(|e| e.is_barrier)
+                .map(|e| if e.a < e.b { (e.a, e.b) } else { (e.b, e.a) })
+                .collect();
+
+            for y in 0..map.height {
+                for x in 0..map.width {
+                    let c = map.cell(x, y);
+                    let Some(rid) = c.region_id else {
+                        continue;
+                    };
+                    if !is_adjacent_to_water(&map, x, y) {
+                        continue;
+                    }
+                    let on_barrier_edge = DIRS_4.iter().any(|&(dx, dy)| {
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        if !map.in_bounds(nx, ny) {
+                            return false;
+                        }
+                        if let Some(nrid) = map.cell(nx as usize, ny as usize).region_id
+                            && nrid != rid
+                        {
+                            let key = if rid < nrid { (rid, nrid) } else { (nrid, rid) };
+                            barrier_pairs.contains(&key)
+                        } else {
+                            false
+                        }
+                    });
+                    if on_barrier_edge
+                        && matches!(c.terrain, Terrain::River | Terrain::Cliff)
+                    {
+                        saw_coastal_barrier_cell = true;
+                    }
+                }
+            }
+
+            // Every coastal region must still retain a passable PortSite inside its bounds.
+            for r in &map.regions {
+                if r.is_coastal {
+                    let port = r.port.expect("coastal region must keep a PortSite");
+                    let pc = map.cell(port.cell.0, port.cell.1);
+                    assert_eq!(pc.region_id, Some(r.id));
+                    assert!(pc.is_passable());
+                }
+            }
+        }
+        assert!(
+            saw_coastal_barrier_cell,
+            "expected River/Cliff barrier cells directly adjacent to water on coastal barrier edges"
+        );
+
+        // 2. Synthetic coastal cliff reaching ShallowWater: a FlowField routing around the
+        //    cliff tip must step into ShallowWater (no dry land sneak path).
+        let mut map = MapGrid::new(12, 8);
+        for y in 0..8 {
+            for x in 0..12 {
+                let idx = map.idx(x, y);
+                if y >= 6 {
+                    map.cells[idx].terrain = Terrain::ShallowWater;
+                    map.cells[idx].region_id = None;
+                    map.water_body_ids[idx] = Some(0);
+                    map.water_depth[idx] = 1;
+                } else {
+                    map.cells[idx].terrain = Terrain::Plains;
+                    map.cells[idx].region_id = Some(if x < 6 { 0 } else { 1 });
+                }
+            }
+        }
+        // Extend Cliff all the way down to y = 5 (touching ShallowWater at y = 6).
+        for y in 0..=5 {
+            map.cell_mut(6, y).terrain = Terrain::Cliff;
+        }
+        let ff = FlowField::compute_to_cell(&map, (9, 4), 1);
+        let mut pos = coffeebean::toolkit::prelude::Vec2::new((3.5) * CELL_SIZE, (4.5) * CELL_SIZE);
+        let mut entered_water = false;
+        for _ in 0..240 {
+            let cx = (pos.x / CELL_SIZE).floor() as usize;
+            let cy = (pos.y / CELL_SIZE).floor() as usize;
+            if map.cell(cx, cy).terrain == Terrain::ShallowWater {
+                entered_water = true;
+                break;
+            }
+            if (cx, cy) == (9, 4) {
+                break;
+            }
+            let dir = ff.sample_world(&map, pos);
+            if dir.length_squared() < 1e-4 {
+                break;
+            }
+            pos += dir * (CELL_SIZE * 0.25);
+        }
+        assert!(
+            entered_water,
+            "pathing around a coastal cliff extending to water must step into ShallowWater"
         );
     }
 }

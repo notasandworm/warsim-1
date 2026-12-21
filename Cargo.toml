@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 coffeebean = { path = "../coffeebean/", version = "=0.8.0" }
+macroquad = "0.4.16"

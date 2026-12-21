@@ -1,0 +1,359 @@
+use coffeebean::toolkit::prelude::*;
+
+use crate::map::grid::{
+    CELL_SIZE, FactionId, MapGrid, RegionId, RegionKind, Terrain, accent_color, territory_color,
+};
+
+const RIVER_COLOR: Color = Color {
+    r: 0.24,
+    g: 0.36,
+    b: 0.46,
+    a: 1.0,
+};
+const CLIFF_COLOR: Color = Color {
+    r: 0.22,
+    g: 0.20,
+    b: 0.19,
+    a: 1.0,
+};
+const BRIDGE_COLOR: Color = Color {
+    r: 0.54,
+    g: 0.45,
+    b: 0.34,
+    a: 1.0,
+};
+const BORDER_DARKEN: f32 = 0.72;
+const FLOOD_SPEED_CELLS_PER_SEC: f32 = 85.0;
+const FLOOD_WAVE_THICKNESS: f32 = 2.8;
+
+#[derive(Clone, Debug)]
+struct CaptureFlood {
+    region_id: RegionId,
+    origin_cell: Vec2,
+    radius_cells: f32,
+    max_radius_cells: f32,
+    old_owner: Option<FactionId>,
+    new_owner: FactionId,
+}
+
+pub struct MapRenderer {
+    pub image: Image,
+    texture: Option<Texture2D>,
+    dirty: bool,
+    floods: Vec<CaptureFlood>,
+}
+
+impl MapRenderer {
+    /// Creates a CPU-backed map image with lazy GPU texture initialization (headless-safe).
+    pub fn new(map: &MapGrid) -> Self {
+        let image = Image::gen_image_color(map.width as u16, map.height as u16, BLACK);
+        let mut renderer = Self {
+            image,
+            texture: None,
+            dirty: true,
+            floods: Vec::new(),
+        };
+        renderer.rebuild_full(map);
+        renderer
+    }
+
+    /// Recomputes every pixel in the CPU map image from `map`.
+    pub fn rebuild_full(&mut self, map: &MapGrid) {
+        for y in 0..map.height {
+            for x in 0..map.width {
+                let c = Self::compute_cell_color(map, x, y, None);
+                self.image.set_pixel(x as u32, y as u32, c);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Starts an animated radial color-flood wave inside `region_id`.
+    pub fn trigger_capture_flood(
+        &mut self,
+        map: &MapGrid,
+        region_id: RegionId,
+        origin_world: Vec2,
+        old_owner: Option<FactionId>,
+        new_owner: FactionId,
+    ) {
+        let origin_cell = vec2(origin_world.x / CELL_SIZE, origin_world.y / CELL_SIZE);
+        let mut max_radius_sq = 1.0f32;
+        for y in 0..map.height {
+            for x in 0..map.width {
+                if map.cell(x, y).region_id == region_id {
+                    let dx = x as f32 + 0.5 - origin_cell.x;
+                    let dy = y as f32 + 0.5 - origin_cell.y;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 > max_radius_sq {
+                        max_radius_sq = d2;
+                    }
+                }
+            }
+        }
+
+        // Remove any previous flood for this region so the latest capture wins cleanly.
+        self.floods.retain(|f| f.region_id != region_id);
+        self.floods.push(CaptureFlood {
+            region_id,
+            origin_cell,
+            radius_cells: 0.0,
+            max_radius_cells: max_radius_sq.sqrt() + FLOOD_WAVE_THICKNESS,
+            old_owner,
+            new_owner,
+        });
+    }
+
+    /// Advances active radial flood animations and writes updated pixels to the CPU image.
+    pub fn update(&mut self, dt: f32, map: &MapGrid) {
+        if self.floods.is_empty() {
+            return;
+        }
+
+        for flood in &mut self.floods {
+            flood.radius_cells += dt * FLOOD_SPEED_CELLS_PER_SEC;
+        }
+
+        // Update only cells belonging to actively flooding regions.
+        for y in 0..map.height {
+            for x in 0..map.width {
+                let rid = map.cell(x, y).region_id;
+                if let Some(flood) = self.floods.iter().find(|f| f.region_id == rid) {
+                    let c = Self::compute_cell_color(map, x, y, Some(flood));
+                    self.image.set_pixel(x as u32, y as u32, c);
+                }
+            }
+        }
+
+        self.floods.retain(|f| f.radius_cells < f.max_radius_cells);
+        self.dirty = true;
+    }
+
+    #[allow(dead_code)]
+    pub fn active_flood_count(&self) -> usize {
+        self.floods.len()
+    }
+
+    fn compute_cell_color(
+        map: &MapGrid,
+        x: usize,
+        y: usize,
+        active_flood: Option<&CaptureFlood>,
+    ) -> Color {
+        let cell = map.cell(x, y);
+        match cell.terrain {
+            Terrain::River => RIVER_COLOR,
+            Terrain::Cliff => CLIFF_COLOR,
+            Terrain::Bridge => BRIDGE_COLOR,
+            Terrain::Land => {
+                let region = map.region(cell.region_id);
+                let mut color = if let Some(flood) = active_flood {
+                    let dx = x as f32 + 0.5 - flood.origin_cell.x;
+                    let dy = y as f32 + 0.5 - flood.origin_cell.y;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist <= flood.radius_cells - FLOOD_WAVE_THICKNESS {
+                        territory_color(Some(flood.new_owner), region.supplied)
+                    } else if dist <= flood.radius_cells {
+                        accent_color(Some(flood.new_owner))
+                    } else {
+                        territory_color(flood.old_owner, true)
+                    }
+                } else {
+                    territory_color(region.owner, region.supplied)
+                };
+
+                // Darken border pixels for crisp Territorial.io region outlines.
+                let is_border = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    map.in_bounds(nx, ny)
+                        && map.cell(nx as usize, ny as usize).region_id != cell.region_id
+                });
+
+                if is_border {
+                    color.r *= BORDER_DARKEN;
+                    color.g *= BORDER_DARKEN;
+                    color.b *= BORDER_DARKEN;
+                }
+
+                color
+            }
+        }
+    }
+
+    /// Lazily creates and updates the Nearest-filtered GPU texture, then draws the full map.
+    pub fn draw(&mut self, map: &MapGrid) {
+        if self.texture.is_none() {
+            let tex = Texture2D::from_image(&self.image);
+            tex.set_filter(FilterMode::Nearest);
+            self.texture = Some(tex);
+            self.dirty = false;
+        }
+
+        if let Some(ref tex) = self.texture {
+            if self.dirty {
+                tex.update(&self.image);
+                self.dirty = false;
+            }
+            draw_texture_ex(
+                tex,
+                0.0,
+                0.0,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(
+                        map.width as f32 * CELL_SIZE,
+                        map.height as f32 * CELL_SIZE,
+                    )),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    /// Draws Capitals (48x48), Strongholds (36x36), Mines (24x24), and hover highlights.
+    pub fn draw_structures(
+        map: &MapGrid,
+        hovered_region: Option<RegionId>,
+        fonts: &FontRegistry,
+    ) {
+        for region in &map.regions {
+            let center = region.center_world;
+            let accent = accent_color(region.owner);
+            let is_hovered = hovered_region == Some(region.id);
+
+            match region.kind {
+                RegionKind::Capital => {
+                    let size = 48.0;
+                    let half = size * 0.5;
+                    draw_rectangle(center.x - half, center.y - half, size, size, Color::from_rgba(24, 22, 20, 235));
+                    draw_rectangle_lines(center.x - half, center.y - half, size, size, 3.0, Color::from_rgba(222, 192, 118, 255));
+                    draw_rectangle_lines(
+                        center.x - half + 5.0,
+                        center.y - half + 5.0,
+                        size - 10.0,
+                        size - 10.0,
+                        2.0,
+                        accent,
+                    );
+                    draw_rectangle(center.x - 10.0, center.y - 10.0, 20.0, 20.0, accent);
+                }
+                RegionKind::Standard => {
+                    let size = 36.0;
+                    let half = size * 0.5;
+                    draw_rectangle(center.x - half, center.y - half, size, size, Color::from_rgba(28, 26, 24, 220));
+                    draw_rectangle_lines(center.x - half, center.y - half, size, size, 2.0, accent);
+                    draw_rectangle(center.x - 7.0, center.y - 7.0, 14.0, 14.0, accent);
+                }
+                RegionKind::Mine => {
+                    // Stronghold footprint (36x36) behind the gold mine marker (24x24).
+                    let sh_size = 36.0;
+                    let sh_half = sh_size * 0.5;
+                    let mine_color = if region.owner.is_some() && !region.supplied {
+                        Color::from_rgba(128, 108, 56, 255)
+                    } else {
+                        Color::from_rgba(242, 198, 66, 255)
+                    };
+                    draw_rectangle(
+                        center.x - sh_half,
+                        center.y - sh_half,
+                        sh_size,
+                        sh_size,
+                        Color::from_rgba(26, 24, 22, 220),
+                    );
+                    draw_rectangle_lines(
+                        center.x - sh_half,
+                        center.y - sh_half,
+                        sh_size,
+                        sh_size,
+                        2.0,
+                        accent,
+                    );
+                    let m_size = 24.0;
+                    let m_half = m_size * 0.5;
+                    draw_rectangle(center.x - m_half, center.y - m_half, m_size, m_size, mine_color);
+                    draw_rectangle_lines(
+                        center.x - m_half,
+                        center.y - m_half,
+                        m_size,
+                        m_size,
+                        1.5,
+                        Color::from_rgba(32, 26, 16, 255),
+                    );
+                }
+            }
+
+            if is_hovered {
+                draw_rectangle_lines(
+                    center.x - 28.0,
+                    center.y - 28.0,
+                    56.0,
+                    56.0,
+                    2.5,
+                    Color::from_rgba(255, 250, 220, 235),
+                );
+            }
+
+            // Compact region label underneath structure.
+            let label = match region.kind {
+                RegionKind::Capital => format!("CAP {}", region.id),
+                RegionKind::Mine => {
+                    if region.owner.is_some() && !region.supplied {
+                        format!("MINE {} (CUT)", region.id)
+                    } else {
+                        format!("MINE {}", region.id)
+                    }
+                }
+                RegionKind::Standard => format!("R{}", region.id),
+            };
+            let label_rect = Rect::new(center.x - 48.0, center.y + 26.0, 96.0, 18.0);
+            draw_ui_text_in_rect(
+                &label,
+                label_rect,
+                14.0,
+                Color::from_rgba(242, 238, 226, 235),
+                TextAlign::Center,
+                Some(fonts),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::r#gen::generate_map;
+
+    #[test]
+    fn test_capture_flood_advances_and_completes_headless() {
+        let mut map = generate_map(42);
+        let target_id = map
+            .regions
+            .iter()
+            .find(|r| r.owner.is_none())
+            .expect("generated map has neutral regions")
+            .id;
+
+        let origin = map.region(target_id).center_world;
+        let center_cell = map.region(target_id).center_cell;
+        let mut renderer = MapRenderer::new(&map);
+
+        let before = renderer.image.get_pixel(center_cell.0 as u32, center_cell.1 as u32);
+        map.region_mut(target_id).owner = Some(FactionId(0));
+        map.recompute_supply();
+
+        renderer.trigger_capture_flood(&map, target_id, origin, None, FactionId(0));
+        assert_eq!(renderer.active_flood_count(), 1);
+
+        // Advance past wave thickness so center pixel flips to new owner/wave color.
+        renderer.update(0.1, &map);
+        let during = renderer.image.get_pixel(center_cell.0 as u32, center_cell.1 as u32);
+        assert_ne!(before, during, "capture flood should visibly update CPU image pixels");
+
+        // Advance until flood completes across the entire region.
+        for _ in 0..30 {
+            renderer.update(0.1, &map);
+        }
+        assert_eq!(renderer.active_flood_count(), 0, "capture flood should complete and prune itself");
+    }
+}

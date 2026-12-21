@@ -1,0 +1,103 @@
+use coffeebean::toolkit::prelude::*;
+
+use crate::sim::events::GameEvent;
+
+pub const WORLD_WIDTH: f32 = 1920.0;
+pub const WORLD_HEIGHT: f32 = 1080.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GameAction {
+    SelectArmy1,
+    SelectArmy2,
+    OrderBanner,
+    SwordsmanDelta,
+    SpearmanDelta,
+    ArcherDelta,
+    ShiftModifier,
+    AssignUnassigned,
+    RetreatArmy,
+    CamLeft,
+    CamRight,
+    CamUp,
+    CamDown,
+    RegenerateMap,
+    Quit,
+}
+
+pub fn build_default_input_mapper() -> InputMapper<GameAction> {
+    let mut input = InputMapper::new();
+    input.bind(GameAction::SelectArmy1, KeyCode::Key1);
+    input.bind(GameAction::SelectArmy2, KeyCode::Key2);
+    input.bind(GameAction::OrderBanner, MouseButton::Right);
+    input.bind(GameAction::SwordsmanDelta, KeyCode::Q);
+    input.bind(GameAction::SpearmanDelta, KeyCode::W);
+    input.bind(GameAction::ArcherDelta, KeyCode::E);
+    input.bind(GameAction::ShiftModifier, KeyCode::LeftShift);
+    input.bind(GameAction::ShiftModifier, KeyCode::RightShift);
+    input.bind(GameAction::AssignUnassigned, KeyCode::A);
+    input.bind(GameAction::RetreatArmy, KeyCode::R);
+    // Arrow keys avoid conflicting with W (SpearmanDelta) and A (AssignUnassigned).
+    input.bind(GameAction::CamLeft, KeyCode::Left);
+    input.bind(GameAction::CamRight, KeyCode::Right);
+    input.bind(GameAction::CamUp, KeyCode::Up);
+    input.bind(GameAction::CamDown, KeyCode::Down);
+    input.bind(GameAction::RegenerateMap, KeyCode::F5);
+    input.bind(GameAction::Quit, KeyCode::Escape);
+    input
+}
+
+pub struct GameCtx {
+    pub input: InputMapper<GameAction>,
+    pub events: EventQueue<GameEvent>,
+    pub fonts: FontRegistry,
+    pub theme: UiTheme,
+    pub camera: PanZoomCamera,
+}
+
+impl GameCtx {
+    pub fn new() -> Self {
+        let regular_png = include_bytes!("../../coffeebean/assets/fonts/NotoSans-Regular.msdf.png");
+        let regular_json =
+            include_bytes!("../../coffeebean/assets/fonts/NotoSans-Regular.msdf.json");
+        let bold_png = include_bytes!("../../coffeebean/assets/fonts/NotoSans-Bold.msdf.png");
+        let bold_json = include_bytes!("../../coffeebean/assets/fonts/NotoSans-Bold.msdf.json");
+
+        let msdf_regular = FontRegistry::load_msdf_prebaked(regular_png, regular_json);
+        let msdf_bold = FontRegistry::load_msdf_prebaked(bold_png, bold_json);
+
+        if let Some(ref regular) = msdf_regular {
+            set_primary_msdf_font(regular.clone());
+        }
+
+        let fonts = FontRegistry::new()
+            .with_msdf_body(msdf_regular)
+            .with_msdf_title(msdf_bold, 28.0);
+
+        let bounds = Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT);
+        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 1.0, bounds)
+            .with_zoom_limits(1.0, 3.0);
+
+        Self {
+            input: build_default_input_mapper(),
+            events: EventQueue::new(),
+            fonts,
+            theme: UiTheme::obsidian(),
+            camera,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn new_headless() -> Self {
+        let bounds = Rect::new(0.0, 0.0, WORLD_WIDTH, WORLD_HEIGHT);
+        let camera = PanZoomCamera::new(vec2(WORLD_WIDTH * 0.5, WORLD_HEIGHT * 0.5), 1.0, bounds)
+            .with_zoom_limits(1.0, 3.0);
+
+        Self {
+            input: build_default_input_mapper(),
+            events: EventQueue::new(),
+            fonts: FontRegistry::new(),
+            theme: UiTheme::obsidian(),
+            camera,
+        }
+    }
+}

@@ -1,0 +1,345 @@
+use std::collections::VecDeque;
+
+use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
+
+pub const CELL_SIZE: f32 = 12.0;
+pub const GRID_WIDTH: usize = 160;
+pub const GRID_HEIGHT: usize = 90;
+pub const REGION_COUNT: usize = 18;
+pub const FACTION_COUNT: usize = 4;
+pub const MINE_COUNT: usize = 8;
+pub const BRIDGE_WIDTH_CELLS: usize = 5;
+
+pub type RegionId = u16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FactionId(pub u8);
+
+impl FactionId {
+    #[allow(dead_code)]
+    #[inline]
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self.0 {
+            0 => "Azure",
+            1 => "Crimson",
+            2 => "Emerald",
+            3 => "Amber",
+            _ => "Unknown",
+        }
+    }
+}
+
+/// Muted war-room territory color. Slightly dimmed when owned but cut off from Capital supply.
+pub fn territory_color(owner: Option<FactionId>, supplied: bool) -> Color {
+    let base = match owner {
+        None => Color::from_rgba(148, 142, 128, 255),
+        Some(FactionId(0)) => Color::from_rgba(86, 118, 148, 255),
+        Some(FactionId(1)) => Color::from_rgba(150, 88, 86, 255),
+        Some(FactionId(2)) => Color::from_rgba(88, 134, 96, 255),
+        Some(FactionId(3)) => Color::from_rgba(156, 130, 80, 255),
+        Some(_) => Color::from_rgba(120, 120, 120, 255),
+    };
+
+    if owner.is_some() && !supplied {
+        Color::new(base.r * 0.68, base.g * 0.68, base.b * 0.68, 1.0)
+    } else {
+        base
+    }
+}
+
+/// High-saturation color used for units, banners, and structure accents.
+pub fn accent_color(owner: Option<FactionId>) -> Color {
+    match owner {
+        None => Color::from_rgba(218, 212, 196, 255),
+        Some(FactionId(0)) => Color::from_rgba(78, 174, 255, 255),
+        Some(FactionId(1)) => Color::from_rgba(242, 76, 72, 255),
+        Some(FactionId(2)) => Color::from_rgba(76, 218, 112, 255),
+        Some(FactionId(3)) => Color::from_rgba(246, 192, 62, 255),
+        Some(_) => Color::from_rgba(210, 210, 210, 255),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Terrain {
+    Land,
+    River,
+    Cliff,
+    Bridge,
+}
+
+impl Terrain {
+    #[inline]
+    pub fn is_passable(self) -> bool {
+        matches!(self, Terrain::Land | Terrain::Bridge)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionKind {
+    Standard,
+    Capital,
+    Mine,
+}
+
+impl RegionKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            RegionKind::Standard => "Standard",
+            RegionKind::Capital => "Capital",
+            RegionKind::Mine => "Mine",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub terrain: Terrain,
+    pub region_id: RegionId,
+}
+
+#[derive(Clone, Debug)]
+pub struct Region {
+    pub id: RegionId,
+    pub center_cell: (usize, usize),
+    pub center_world: Vec2,
+    pub kind: RegionKind,
+    pub owner: Option<FactionId>,
+    pub supplied: bool,
+    pub stronghold_hp: f32,
+    pub stronghold_max_hp: f32,
+    pub mine_ramp: f32,
+    #[allow(dead_code)]
+    pub cell_count: usize,
+    pub neighbors: Vec<RegionId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BorderEdge {
+    pub a: RegionId,
+    pub b: RegionId,
+    pub is_barrier: bool,
+    pub has_bridge: bool,
+    pub bridge_center: Option<(usize, usize)>,
+}
+
+pub struct MapGrid {
+    pub width: usize,
+    pub height: usize,
+    pub cells: Vec<Cell>,
+    pub regions: Vec<Region>,
+    pub edges: Vec<BorderEdge>,
+}
+
+impl MapGrid {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            cells: vec![
+                Cell {
+                    terrain: Terrain::Land,
+                    region_id: 0,
+                };
+                width * height
+            ],
+            regions: Vec::new(),
+            edges: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn in_bounds(&self, x: i32, y: i32) -> bool {
+        x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height
+    }
+
+    #[inline]
+    pub fn idx(&self, x: usize, y: usize) -> usize {
+        y * self.width + x
+    }
+
+    #[inline]
+    pub fn cell(&self, x: usize, y: usize) -> &Cell {
+        &self.cells[self.idx(x, y)]
+    }
+
+    #[inline]
+    pub fn cell_mut(&mut self, x: usize, y: usize) -> &mut Cell {
+        let i = self.idx(x, y);
+        &mut self.cells[i]
+    }
+
+    #[inline]
+    pub fn world_to_cell(&self, world_pos: Vec2) -> Option<(usize, usize)> {
+        if !world_pos.x.is_finite() || !world_pos.y.is_finite() {
+            return None;
+        }
+        let cx = (world_pos.x / CELL_SIZE).floor() as i32;
+        let cy = (world_pos.y / CELL_SIZE).floor() as i32;
+        if self.in_bounds(cx, cy) {
+            Some((cx as usize, cy as usize))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn cell_to_world_center(&self, x: usize, y: usize) -> Vec2 {
+        vec2((x as f32 + 0.5) * CELL_SIZE, (y as f32 + 0.5) * CELL_SIZE)
+    }
+
+    #[inline]
+    pub fn region_at_world(&self, world_pos: Vec2) -> Option<RegionId> {
+        let (cx, cy) = self.world_to_cell(world_pos)?;
+        Some(self.cell(cx, cy).region_id)
+    }
+
+    #[inline]
+    pub fn region(&self, id: RegionId) -> &Region {
+        &self.regions[id as usize]
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub fn region_mut(&mut self, id: RegionId) -> &mut Region {
+        &mut self.regions[id as usize]
+    }
+
+    /// Runs a 4-neighbor BFS over passable cells from region 0's center to confirm
+    /// every region's center cell is reachable.
+    #[allow(dead_code)]
+    pub fn is_all_regions_reachable(&self) -> bool {
+        if self.regions.is_empty() {
+            return true;
+        }
+
+        let start = self.regions[0].center_cell;
+        if !self.cell(start.0, start.1).terrain.is_passable() {
+            return false;
+        }
+
+        let mut visited = vec![false; self.width * self.height];
+        let mut queue = VecDeque::new();
+        let start_idx = self.idx(start.0, start.1);
+        visited[start_idx] = true;
+        queue.push_back(start);
+
+        while let Some((x, y)) = queue.pop_front() {
+            let dirs = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)];
+            for (dx, dy) in dirs {
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if !self.in_bounds(nx, ny) {
+                    continue;
+                }
+                let (ux, uy) = (nx as usize, ny as usize);
+                let nidx = self.idx(ux, uy);
+                if !visited[nidx] && self.cells[nidx].terrain.is_passable() {
+                    visited[nidx] = true;
+                    queue.push_back((ux, uy));
+                }
+            }
+        }
+
+        self.regions
+            .iter()
+            .all(|r| visited[self.idx(r.center_cell.0, r.center_cell.1)])
+    }
+
+    /// Recomputes `supplied` flags on all regions using BFS rooted at each surviving Capital.
+    pub fn recompute_supply(&mut self) {
+        for r in &mut self.regions {
+            r.supplied = false;
+        }
+
+        let capitals: Vec<(RegionId, FactionId)> = self
+            .regions
+            .iter()
+            .filter_map(|r| {
+                if r.kind == RegionKind::Capital {
+                    r.owner.map(|owner| (r.id, owner))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let mut queue = VecDeque::new();
+        for (cap_id, faction) in capitals {
+            let cap = &mut self.regions[cap_id as usize];
+            if cap.supplied {
+                continue;
+            }
+            cap.supplied = true;
+            queue.push_back(cap_id);
+
+            while let Some(curr) = queue.pop_front() {
+                let neighbors = self.regions[curr as usize].neighbors.clone();
+                for n_id in neighbors {
+                    let n_reg = &mut self.regions[n_id as usize];
+                    if !n_reg.supplied && n_reg.owner == Some(faction) {
+                        n_reg.supplied = true;
+                        queue.push_back(n_id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_chain_map() -> MapGrid {
+        let mut map = MapGrid::new(6, 2);
+        for id in 0..3u16 {
+            map.regions.push(Region {
+                id,
+                center_cell: (id as usize * 2, 0),
+                center_world: map.cell_to_world_center(id as usize * 2, 0),
+                kind: match id {
+                    0 => RegionKind::Capital,
+                    2 => RegionKind::Mine,
+                    _ => RegionKind::Standard,
+                },
+                owner: Some(FactionId(0)),
+                supplied: false,
+                stronghold_hp: 100.0,
+                stronghold_max_hp: 100.0,
+                mine_ramp: 1.0,
+                cell_count: 4,
+                neighbors: match id {
+                    0 => vec![1],
+                    1 => vec![0, 2],
+                    _ => vec![1],
+                },
+            });
+        }
+        map
+    }
+
+    #[test]
+    fn test_supply_bfs_cutoff_and_reconnection() {
+        let mut map = make_chain_map();
+        map.recompute_supply();
+        assert!(map.region(0).supplied);
+        assert!(map.region(1).supplied);
+        assert!(map.region(2).supplied);
+
+        // Cut the middle region off by flipping ownership to another faction.
+        map.region_mut(1).owner = Some(FactionId(1));
+        map.recompute_supply();
+        assert!(map.region(0).supplied);
+        assert!(!map.region(1).supplied);
+        assert!(!map.region(2).supplied, "outer mine should lose supply when link is cut");
+
+        // Reconnect the middle region.
+        map.region_mut(1).owner = Some(FactionId(0));
+        map.recompute_supply();
+        assert!(map.region(2).supplied, "outer mine should regain supply when reconnected");
+    }
+}

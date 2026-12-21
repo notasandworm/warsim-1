@@ -3,7 +3,7 @@
 **Genre Blend:** *Company of Heroes* (territory income & supply cutoffs) x *Territorial.io* (map-painting dopamine) x *Total War* (macro Army Banners)  
 **Core Fantasy:** Command hundreds of autonomous soldiers across a war-room map with zero individual unit micromanagement. Focus on strategic positioning, force allocation, and supply cutoffs.
 
-> Related docs: [PLAN.md](PLAN.md) (technical architecture & v0.1 implementation plan), [controls.md](controls.md) (inputs, HUD interactions & `InputMapper` bindings).
+> Related docs: [controls.md](controls.md) (inputs, HUD interactions & `InputMapper` bindings).
 
 ---
 

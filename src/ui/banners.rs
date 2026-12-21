@@ -74,6 +74,59 @@ pub fn hit_test_unit_army(
     best
 }
 
+/// Selects a friendly Army inside a world-space drag rectangle.
+/// Prefers matching friendly Banner pins (highest unit count, tie-break lowest ID),
+/// otherwise picks the friendly Army with the most Soldiers inside `world_rect`.
+pub fn select_army_in_rect(
+    pools: &UnitPools,
+    nations: &[NationState],
+    player_faction: usize,
+    world_rect: Rect,
+) -> Option<usize> {
+    let nation = nations.get(player_faction)?;
+    if !nation.alive {
+        return None;
+    }
+
+    let banner_pick = nation
+        .armies
+        .iter()
+        .filter(|army| {
+            world_rect.overlaps(&banner_hit_rect(army))
+                || world_rect.contains(banner_pin_pos(army))
+        })
+        .max_by(|a, b| a.current.cmp(&b.current).then_with(|| b.id.cmp(&a.id)))
+        .map(|a| a.id);
+    if banner_pick.is_some() {
+        return banner_pick;
+    }
+
+    let mut counts = vec![0usize; nation.armies.len()];
+    for (id, unit) in pools.units.iter() {
+        if unit.faction.index() != player_faction {
+            continue;
+        }
+        let Some(&ArmyLink::Army(a_idx)) = pools.army_links.get(id) else {
+            continue;
+        };
+        if a_idx >= counts.len() {
+            continue;
+        }
+        if let Some(&pos) = pools.positions.get(id) {
+            if world_rect.contains(pos) {
+                counts[a_idx] += 1;
+            }
+        }
+    }
+
+    counts
+        .iter()
+        .enumerate()
+        .filter(|&(_, &c)| c > 0)
+        .max_by(|(ia, ca), (ib, cb)| ca.cmp(cb).then_with(|| ib.cmp(ia)))
+        .map(|(i, _)| i)
+}
+
 /// Draws Soldiers as solid faction-colored squares, flashing briefly white when hit,
 /// with a subtle 1px cream outline around units in the selected player Army.
 pub fn draw_units(pools: &UnitPools, player_faction: usize, selected_army: usize) {
@@ -223,5 +276,62 @@ pub fn draw_banners(
                 badge_border,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::r#gen::generate_map;
+    use crate::sim::army::{init_nations, recount_rosters};
+
+    #[test]
+    fn test_select_army_in_rect_prefers_banner_then_majority_units() {
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        // Move Army 2's Banner away from Army 1's Banner so hit rects do not overlap,
+        // and place Army 1 Soldiers inside Army 2's Banner box.
+        let cap = nations[0].capital_region;
+        let other = map.region(cap).neighbors[0];
+        crate::sim::army::move_banner(&mut nations[0], 1, other, &map);
+        let pin2 = banner_pin_pos(&nations[0].armies[1]);
+        pools.spawn_unit(FactionId(0), pin2, ArmyLink::Army(0));
+        pools.spawn_unit(FactionId(0), pin2 + vec2(4.0, 0.0), ArmyLink::Army(0));
+        recount_rosters(&mut nations, &pools);
+
+        let banner_box = Rect::new(pin2.x - 10.0, pin2.y - 10.0, 20.0, 20.0);
+        assert_eq!(
+            select_army_in_rect(&pools, &nations, 0, banner_box),
+            Some(1),
+            "drag box overlapping a friendly Banner should prefer that Banner"
+        );
+
+        // Place Soldiers far from any Banner: 2 from Army 0, 3 from Army 1, plus 5 enemies.
+        let field = vec2(2500.0, 1500.0);
+        for i in 0..2 {
+            pools.spawn_unit(FactionId(0), field + vec2(i as f32 * 4.0, 0.0), ArmyLink::Army(0));
+        }
+        for i in 0..3 {
+            pools.spawn_unit(FactionId(0), field + vec2(i as f32 * 4.0, 8.0), ArmyLink::Army(1));
+        }
+        for i in 0..5 {
+            pools.spawn_unit(FactionId(1), field + vec2(i as f32 * 4.0, 16.0), ArmyLink::Army(0));
+        }
+        recount_rosters(&mut nations, &pools);
+
+        let unit_box = Rect::new(field.x - 10.0, field.y - 10.0, 40.0, 40.0);
+        assert_eq!(
+            select_army_in_rect(&pools, &nations, 0, unit_box),
+            Some(1),
+            "drag box over Soldiers only should select the friendly Army with the most Soldiers"
+        );
+
+        // Drag box over enemy Soldiers only or empty space returns None.
+        let enemy_only_box = Rect::new(field.x - 4.0, field.y + 14.0, 30.0, 8.0);
+        assert_eq!(select_army_in_rect(&pools, &nations, 0, enemy_only_box), None);
+        let empty_box = Rect::new(10.0, 10.0, 30.0, 30.0);
+        assert_eq!(select_army_in_rect(&pools, &nations, 0, empty_box), None);
     }
 }

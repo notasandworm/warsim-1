@@ -68,6 +68,20 @@ impl MapRenderer {
         self.dirty = true;
     }
 
+    /// Recomputes pixels for all regions that are not currently animating a capture flood.
+    pub fn rebuild_non_flooding(&mut self, map: &MapGrid) {
+        for y in 0..map.height {
+            for x in 0..map.width {
+                let rid = map.cell(x, y).region_id;
+                if !self.floods.iter().any(|f| f.region_id == rid) {
+                    let c = Self::compute_cell_color(map, x, y, None);
+                    self.image.set_pixel(x as u32, y as u32, c);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
     /// Starts an animated radial color-flood wave inside `region_id`.
     pub fn trigger_capture_flood(
         &mut self,
@@ -355,5 +369,63 @@ mod tests {
             renderer.update(0.1, &map);
         }
         assert_eq!(renderer.active_flood_count(), 0, "capture flood should complete and prune itself");
+    }
+
+    #[test]
+    fn test_supply_reconnection_updates_pixels_even_during_active_flood() {
+        let mut map = generate_map(42);
+        let cap = map
+            .regions
+            .iter()
+            .find(|r| r.kind == RegionKind::Capital && r.owner == Some(FactionId(0)))
+            .expect("map has faction 0 capital")
+            .id;
+        let cap_neighbors = map.region(cap).neighbors.clone();
+        let (mid, outer) = cap_neighbors
+            .iter()
+            .copied()
+            .find_map(|m| {
+                let o = map
+                    .region(m)
+                    .neighbors
+                    .iter()
+                    .copied()
+                    .find(|&n| n != cap && !cap_neighbors.contains(&n))?;
+                Some((m, o))
+            })
+            .expect("map has a 2-hop region from faction 0 capital");
+
+        map.region_mut(mid).owner = Some(FactionId(0));
+        map.region_mut(outer).owner = Some(FactionId(0));
+        map.recompute_supply();
+
+        let outer_cell = map.region(outer).center_cell;
+        let mid_origin = map.region(mid).center_world;
+        let mut renderer = MapRenderer::new(&map);
+        let supplied_px = renderer.image.get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
+
+        for _ in 0..2 {
+            // Cut off mid while triggering a capture flood on mid.
+            map.region_mut(mid).owner = Some(FactionId(1));
+            map.recompute_supply();
+            renderer.trigger_capture_flood(&map, mid, mid_origin, Some(FactionId(0)), FactionId(1));
+            renderer.rebuild_non_flooding(&map);
+            let cutoff_px = renderer.image.get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
+            assert!(renderer.active_flood_count() > 0);
+            assert_ne!(cutoff_px, supplied_px, "cut-off outer region should dim immediately");
+
+            // Reconnect mid while triggering a capture flood on mid.
+            map.region_mut(mid).owner = Some(FactionId(0));
+            map.recompute_supply();
+            renderer.trigger_capture_flood(&map, mid, mid_origin, Some(FactionId(1)), FactionId(0));
+            renderer.rebuild_non_flooding(&map);
+            let reconnected_px =
+                renderer.image.get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
+            assert!(renderer.active_flood_count() > 0);
+            assert_eq!(
+                reconnected_px, supplied_px,
+                "reconnected outer region should restore full color even during active flood"
+            );
+        }
     }
 }

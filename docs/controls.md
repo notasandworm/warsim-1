@@ -1,6 +1,6 @@
 # Controls & Input Bindings
 
-**Design Philosophy:** Zero individual unit micromanagement. You never box-select soldiers or right-click targets for individual squads. All interaction happens at the **Army**, **Banner**, and **Region** level.
+**Design Philosophy:** Zero individual unit micromanagement. Box-selecting on the map selects a whole friendly **Army** (never individual soldiers), and right-click orders always apply to an **Army**, **Banner**, or **Region**.
 
 > Related docs: [PLAN.md](PLAN.md) (technical architecture & v0.1 implementation plan), [core-rules.md](core-rules.md) (gameplay rules & mechanics).
 
@@ -10,7 +10,7 @@
 
 | Input | Action | Behavior |
 | :--- | :--- | :--- |
-| **`1`, `2`** *(or `Left-Click` own Banner or Soldier)* | Select Army | Selects which Army receives Banner move/intercept orders and Retreat, and outlines its Soldiers with a subtle 1px cream border. |
+| **`1`, `2`** *(or `Left-Click` / `Left-Drag` own Banner or Soldiers)* | Select Army | Selects which Army receives Banner move/intercept orders and Retreat, and outlines its Soldiers with a subtle 1px cream border. Drag-box prefers a friendly Banner inside the box, otherwise selects the Army with the most Soldiers inside it. |
 | **`Right-Click` on Region** | Move Selected Banner | **Owned Region:** Defend Stronghold / Mine.<br>**Enemy / Neutral Region:** March and Attack. Cancels any active Intercept order. |
 | **`Right-Click` on Enemy Banner or Soldier** | Intercept Enemy Army | Dynamically follows that enemy Banner's region across the map until canceled, retreated, or the enemy Army is wiped out. |
 | **`Q`, `E`** *(or HUD Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
@@ -52,7 +52,7 @@ pub enum GameAction {
 | `GameAction` | Default `Bind` | Notes |
 | :--- | :--- | :--- |
 | `SelectArmy1` / `SelectArmy2` | `Bind::Key(KeyCode::Key1)` / `Bind::Key(KeyCode::Key2)` | Switches active Army index. |
-| `SelectOnMap` | `Bind::Mouse(MouseButton::Left)` | Selects a friendly Army when clicking its Banner pin or one of its Soldiers on the map. |
+| `SelectOnMap` | `Bind::Mouse(MouseButton::Left)` | Selects a friendly Army on click (Banner pin or Soldier) or drag-box (prefers Banner, otherwise majority Soldiers inside the box). |
 | `OrderBanner` | `Bind::Mouse(MouseButton::Right)` | Hits an enemy Banner or Soldier for `Intercept`, otherwise resolves `region_id` for a `Region` order. |
 | `ShiftSplitA1` | `Bind::Key(KeyCode::Q)` | Steps Force Split toward Army 1. |
 | `ShiftSplitA2` | `Bind::Key(KeyCode::E)` | Steps Force Split toward Army 2. |

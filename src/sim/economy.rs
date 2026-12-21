@@ -34,8 +34,20 @@ pub fn pick_reinforce_link(nation: &NationState) -> ArmyLink {
 
     match (s0, s1) {
         (false, false) => ArmyLink::Reserve,
-        (true, false) => ArmyLink::Army(0),
-        (false, true) => ArmyLink::Army(1),
+        (true, false) => {
+            if nation.split_a1_pct > 0 {
+                ArmyLink::Army(0)
+            } else {
+                ArmyLink::Reserve
+            }
+        }
+        (false, true) => {
+            if nation.split_a1_pct < 100 {
+                ArmyLink::Army(1)
+            } else {
+                ArmyLink::Reserve
+            }
+        }
         (true, true) => {
             if nation.split_a1_pct == 100 {
                 return ArmyLink::Army(0);
@@ -241,5 +253,58 @@ mod tests {
         assert!(!nations[0].armies[0].supplied);
         assert!(!nations[0].armies[1].supplied);
         assert!(nations[0].reserve > reserve_before);
+    }
+
+    #[test]
+    fn test_newly_spawned_units_march_out_of_capital_to_army_rally_point() {
+        use crate::sim::combat::{CombatWorld, step_combat};
+        use coffeebean::toolkit::prelude::EventQueue;
+
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new();
+        let mut events = EventQueue::new();
+        let mut rng = SimpleRng::new(7);
+
+        let cap = nations[0].capital_region;
+        let cap_pos = map.region(cap).center_world;
+        let rally_region = map.region(cap).neighbors[0];
+        let rally_pos = map.region(rally_region).center_world;
+        move_banner(&mut nations[0], 0, rally_region, &map);
+
+        let dt = 1.0 / 60.0;
+        for _ in 0..180 {
+            update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
+            step_combat(dt, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+        }
+
+        recount_rosters(&mut nations, &pools);
+        assert!(
+            nations[0].armies[0].current > 0,
+            "newly spawned units should reinforce Army 1"
+        );
+        assert_eq!(
+            nations[0].armies[1].current, 0,
+            "idle Army 2 should not receive spawns under default 100/0 split"
+        );
+
+        let start_dist = cap_pos.distance(rally_pos);
+        let avg_dist: f32 = pools
+            .units
+            .iter()
+            .filter_map(|(id, u)| {
+                if u.faction == FactionId(0) {
+                    pools.positions.get(id).map(|p| p.distance(rally_pos))
+                } else {
+                    None
+                }
+            })
+            .sum::<f32>()
+            / nations[0].armies[0].current as f32;
+        assert!(
+            avg_dist < start_dist * 0.85,
+            "spawned units should march out of the Capital toward the Army rally point (start={start_dist}, avg={avg_dist})"
+        );
     }
 }

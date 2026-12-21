@@ -79,7 +79,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             pop_cap: 80,
             pop_used: 0,
             armies,
-            split_a1_pct: 50,
+            split_a1_pct: 100,
             reserve: 0,
             train_cooldown: 0.0,
         });
@@ -251,6 +251,25 @@ pub fn rebalance_armies(nation: &mut NationState, pools: &mut UnitPools) {
 pub fn set_force_split(nation: &mut NationState, a1_pct: u8, pools: &mut UnitPools) {
     nation.split_a1_pct = a1_pct.min(100);
     rebalance_armies(nation, pools);
+}
+
+/// Switches a 100/0 or 0/100 Force Split to 50/50 when the idle second Army is first deployed
+/// out of the Capital.
+pub fn auto_split_on_deploy(
+    nation: &mut NationState,
+    army_idx: usize,
+    was_at_capital: bool,
+    target_region: RegionId,
+    pools: &mut UnitPools,
+) {
+    if !was_at_capital || target_region == nation.capital_region {
+        return;
+    }
+    if (army_idx == 1 && nation.split_a1_pct == 100)
+        || (army_idx == 0 && nation.split_a1_pct == 0)
+    {
+        set_force_split(nation, 50, pools);
+    }
 }
 
 /// Steps the Force Split ratio across `SPLIT_PRESETS` (`100, 75, 50, 25, 0`).

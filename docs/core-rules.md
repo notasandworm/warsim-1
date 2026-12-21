@@ -42,7 +42,8 @@ All tuning constants live in `src/map/types_terrain.rs`:
 
 * **Road Blueprints & 1-Click `Pave Road` (`40 Gold`, `[B]`):**
   * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. Only starter roads touching Capitals begin paved.
-  * Unbuilt road blueprints are hidden in normal gameplay (viewable via the `[F3]` debug overlay). Clicking `Pave Road [B]` while hovering (or with your selected Army Banner inside) an owned, supplied region with unbuilt blueprints pays `40 Gold` to pave every road segment connected to that region, immediately refreshing flow fields and map visuals.
+  * Unbuilt road blueprints are hidden in normal gameplay (viewable via the `[F3]` debug overlay). Clicking `Pave Road [B]` while hovering (or with your selected Army Banner inside) an owned, supplied region with unbuilt blueprints paves immediately if `gold >= 40g` and the queue is empty, or pushes the region onto the FIFO **Road Build Queue** otherwise.
+  * While a road is queued, Soldier auto-training pauses so Gold accumulates to `40g`, then the queued road paves automatically, flow fields refresh, and auto-training resumes. Pressing `[B]` again on a queued region cancels it. Queued regions that lose ownership, supply, or unbuilt blueprints are pruned automatically.
 * **Impassable Voronoi Barriers:**
   * `River` and `Cliff` barrier edges along Voronoi cell faces remain the gameplay backbone for chokepoints and bridges. In the future fantasy map renderer, `River` edges can be styled as winding rivers and `Cliff` edges as mountain/cliff ridges without changing Region Graph or supply logic.
 * **Deferred for v0.2+ (Option B):**
@@ -93,6 +94,8 @@ All tuning constants live in `src/map/types_terrain.rs`:
 * **Retreat (`R`):**
   * Moves the selected Army's Banner **one hop along the Region Graph toward the Capital** (preferring an owned region without enemies if tied; no-op if already at the Capital).
   * Cancels any active Intercept order and switches that Army's units into the `Retreating` state so they disengage and sprint back to the new Banner position at **1.25x** move speed.
+* **Deferred (Depleted Army Alert):**
+  * Add a UI-directed blinking Army HUD card when a deployed Army is wiped out or severely depleted, rather than auto-recalling its Banner, so players keep full control over forward rally points.
 
 ---
 

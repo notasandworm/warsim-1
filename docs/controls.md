@@ -15,7 +15,7 @@
 | **`Right-Click` on Enemy Banner or Soldier** | Intercept Enemy Army | Dynamically follows that enemy Banner's region across the map until canceled, retreated, or the enemy Army is wiped out. |
 | **`Q`, `E`** *(or HUD Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
 | **`R`** | Retreat Army | Moves the selected Army's Banner one hop toward your Capital along the Region Graph, cancels Intercept, and sets its units to `Retreating`. |
-| **`B`** *(or HUD `Pave Road` button)* | Pave Road | Spends `40 Gold` to pave all unbuilt road blueprint segments connected to the hovered owned, supplied region (or the selected Army's current region). |
+| **`B`** *(or HUD `Pave Road` button)* | Pave / Queue Road | Paves all unbuilt road blueprints touching the hovered (or selected Army's) owned, supplied region for `40 Gold`. Queues it (pausing Soldier auto-training until `40g`) if funds are short or another road is queued; pressing again on a queued region cancels it. |
 | **`Left-Click` HUD** | Army Tabs & Force Split | Select Army tabs, click any of the 5 Force Split presets (`100/0`..`0/100`), or click `Retreat Army`. |
 | **Mouse Wheel / Middle-Drag / Arrow Keys** | Camera Pan & Zoom | Controls `PanZoomCamera` zoom and panning across the war-room map. |
 | **`F5`** | Regenerate Map | Starts a new match with the next deterministic map seed. |
@@ -63,7 +63,7 @@ pub enum GameAction {
 | `ShiftSplitA1` | `Bind::Key(KeyCode::Q)` | Steps Force Split toward Army 1. |
 | `ShiftSplitA2` | `Bind::Key(KeyCode::E)` | Steps Force Split toward Army 2. |
 | `RetreatArmy` | `Bind::Key(KeyCode::R)` | One hop toward Capital; cancels Intercept. |
-| `BuildRoad` | `Bind::Key(KeyCode::B)` | Spends `40 Gold` to pave road blueprints touching the hovered or selected Army's owned, supplied region. |
+| `BuildRoad` | `Bind::Key(KeyCode::B)` | Paves, queues (pausing auto-training), or cancels road paving on the target owned, supplied region. |
 | `CamLeft / Right / Up / Down` | Arrow keys | Keeps camera pan separate from Army hotkeys. |
 | `RegenerateMap` | `Bind::Key(KeyCode::F5)` | Generates a fresh map seed. |
 | `TogglePause` | `Bind::Key(KeyCode::Space)` | Pauses/resumes simulation updates. |

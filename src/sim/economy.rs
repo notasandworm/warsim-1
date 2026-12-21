@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::{EntityId, SimpleRng, Vec2, vec2};
 
-use crate::map::grid::{CELL_SIZE, MapGrid, RegionKind};
+use crate::map::grid::{CELL_SIZE, MapGrid, ROAD_BUILD_COST, RegionKind};
 use crate::sim::army::{NationState, recompute_army_supply, recount_rosters};
 use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SQUAD_SIZE, UnitPools};
 
@@ -68,14 +68,15 @@ pub fn pick_reinforce_link(nation: &NationState) -> ArmyLink {
     }
 }
 
-/// Updates Mine income ramp-up, Population Cap, Gold income, and Capital auto-training.
+/// Updates Mine income ramp-up, Population Cap, Gold income, queued road paving,
+/// and Capital auto-training. Returns `true` if any queued road was paved this tick.
 pub fn update_economy(
     dt: f32,
     map: &mut MapGrid,
     nations: &mut [NationState],
     pools: &mut UnitPools,
     rng: &mut SimpleRng,
-) {
+) -> bool {
     // 1. Ramp supplied owned Mines linearly 0% -> 100% over 10 seconds.
     for region in &mut map.regions {
         if region.kind != RegionKind::Mine {
@@ -123,9 +124,35 @@ pub fn update_economy(
     recompute_army_supply(map, nations);
     recount_rosters(nations, pools);
 
+    let mut any_road_built = false;
+
     for nation in nations.iter_mut() {
         if !nation.alive {
+            nation.road_queue.clear();
             continue;
+        }
+
+        // Prune queued roads whose region lost ownership, supply, or unbuilt blueprints.
+        let faction = nation.faction;
+        nation.road_queue.retain(|&rid| {
+            let reg = map.region(rid);
+            reg.owner == Some(faction) && reg.supplied && map.has_unbuilt_road(rid)
+        });
+
+        // Process queued roads in FIFO order before Soldier auto-training spends Gold.
+        while let Some(&next_rid) = nation.road_queue.front() {
+            if !map.has_unbuilt_road(next_rid) {
+                nation.road_queue.pop_front();
+                continue;
+            }
+            if nation.gold < ROAD_BUILD_COST {
+                break;
+            }
+            nation.gold -= ROAD_BUILD_COST;
+            nation.road_queue.pop_front();
+            if map.build_roads_for_region(next_rid) > 0 {
+                any_road_built = true;
+            }
         }
 
         let target_link = pick_reinforce_link(nation);
@@ -153,6 +180,11 @@ pub fn update_economy(
                     nation.armies[a_idx].current = nation.armies[a_idx].current.saturating_add(1);
                 }
             }
+        }
+
+        // Pause Soldier auto-training while a queued road waits for Gold.
+        if !nation.road_queue.is_empty() {
+            continue;
         }
 
         nation.train_cooldown -= dt;
@@ -188,6 +220,16 @@ pub fn update_economy(
         }
         nation.train_cooldown = TRAIN_INTERVAL_SEC;
     }
+
+    if any_road_built {
+        for nation in nations.iter_mut() {
+            for army in &mut nation.armies {
+                army.flow_dirty = true;
+            }
+        }
+    }
+
+    any_road_built
 }
 
 #[cfg(test)]
@@ -306,5 +348,87 @@ mod tests {
             avg_dist < start_dist * 0.85,
             "spawned units should march out of the Capital toward the Army rally point (start={start_dist}, avg={avg_dist})"
         );
+    }
+
+    #[test]
+    fn test_road_queue_pauses_training_then_paves_and_resumes() {
+        let mut map = generate_map(1337);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut rng = SimpleRng::new(9);
+
+        let target_rid = map
+            .regions
+            .iter()
+            .find(|r| r.kind != RegionKind::Capital && map.has_unbuilt_road(r.id))
+            .expect("map has an unbuilt road region")
+            .id;
+        map.region_mut(target_rid).owner = Some(FactionId(0));
+        map.region_mut(target_rid).supplied = true;
+
+        nations[0].gold = 10.0;
+        nations[0].armies[0].flow_dirty = false;
+        assert!(nations[0].toggle_road_queue(target_rid));
+
+        let f0_count = |pools: &UnitPools| {
+            pools.units.iter().filter(|(_, u)| u.faction == FactionId(0)).count()
+        };
+
+        // While waiting to reach 40g, no new Soldiers should train for faction 0.
+        let units_before = f0_count(&pools);
+        let built_early = update_economy(1.0, &mut map, &mut nations, &mut pools, &mut rng);
+        assert!(!built_early);
+        assert_eq!(f0_count(&pools), units_before, "auto-training should pause for queued road");
+        assert!(nations[0].is_road_queued(target_rid));
+
+        // Once Gold crosses 40g, the road paves, queue clears, and flow fields mark dirty.
+        nations[0].gold = ROAD_BUILD_COST;
+        let built_now = update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
+        assert!(built_now);
+        assert!(!map.has_unbuilt_road(target_rid));
+        assert!(nations[0].road_queue.is_empty());
+        assert!(nations[0].armies[0].flow_dirty);
+
+        // Next tick with enough Gold resumes Soldier auto-training for faction 0.
+        nations[0].gold = 20.0;
+        nations[0].train_cooldown = 0.0;
+        update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
+        assert!(f0_count(&pools) > units_before, "auto-training should resume after road is paved");
+    }
+
+    #[test]
+    fn test_road_queue_prunes_lost_region_and_supports_cancel() {
+        let mut map = generate_map(1337);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut rng = SimpleRng::new(9);
+
+        let rids: Vec<_> = map
+            .regions
+            .iter()
+            .filter(|r| r.kind != RegionKind::Capital && map.has_unbuilt_road(r.id))
+            .take(2)
+            .map(|r| r.id)
+            .collect();
+        let (r1, r2) = (rids[0], rids[1]);
+        map.region_mut(r1).owner = Some(FactionId(0));
+        map.region_mut(r1).supplied = true;
+        map.region_mut(r2).owner = Some(FactionId(0));
+        map.region_mut(r2).supplied = true;
+
+        nations[0].gold = 10.0;
+        assert!(nations[0].toggle_road_queue(r1));
+        assert!(nations[0].toggle_road_queue(r2));
+
+        // Cancelling r2 removes it without spending Gold.
+        assert!(!nations[0].toggle_road_queue(r2));
+        assert!(!nations[0].is_road_queued(r2));
+        assert_eq!(nations[0].gold, 10.0);
+
+        // Losing supply/ownership of r1 auto-prunes it and resumes auto-training.
+        map.region_mut(r1).owner = Some(FactionId(1));
+        let built = update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
+        assert!(!built);
+        assert!(nations[0].road_queue.is_empty());
     }
 }

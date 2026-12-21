@@ -114,7 +114,7 @@ impl PlayScene {
                     );
                 }
                 HudCommand::BuildRoad { region_id } => {
-                    self.try_build_road(region_id);
+                    self.toggle_or_build_road(region_id);
                 }
                 HudCommand::NewMatch => {
                     self.regenerate(ctx);
@@ -139,26 +139,32 @@ impl PlayScene {
         })
     }
 
-    fn try_build_road(&mut self, region_id: RegionId) -> bool {
+    fn toggle_or_build_road(&mut self, region_id: RegionId) -> bool {
         let player = &mut self.nations[PLAYER_FACTION];
         let reg = self.map.region(region_id);
         if !player.alive
             || reg.owner != Some(player.faction)
             || !reg.supplied
             || !self.map.has_unbuilt_road(region_id)
-            || player.gold < ROAD_BUILD_COST
         {
             return false;
         }
-        player.gold -= ROAD_BUILD_COST;
-        self.map.build_roads_for_region(region_id);
-        for nation in &mut self.nations {
-            for army in &mut nation.armies {
-                army.flow_dirty = true;
-            }
+        if player.is_road_queued(region_id) {
+            player.toggle_road_queue(region_id);
+            return true;
         }
-        self.renderer.rebuild_non_flooding(&self.map);
-        true
+        if player.road_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
+            player.gold -= ROAD_BUILD_COST;
+            self.map.build_roads_for_region(region_id);
+            for nation in &mut self.nations {
+                for army in &mut nation.armies {
+                    army.flow_dirty = true;
+                }
+            }
+            self.renderer.rebuild_non_flooding(&self.map);
+            return true;
+        }
+        player.toggle_road_queue(region_id)
     }
 }
 
@@ -208,7 +214,7 @@ impl Scene<GameCtx> for PlayScene {
 
             if ctx.input.consume_pressed(GameAction::BuildRoad) {
                 if let Some(region_id) = self.road_target_region() {
-                    self.try_build_road(region_id);
+                    self.toggle_or_build_road(region_id);
                 }
             }
 
@@ -325,13 +331,19 @@ impl Scene<GameCtx> for PlayScene {
         }
 
         recount_rosters(&mut self.nations, &self.pools);
-        update_economy(
+        let roads_built = update_economy(
             fixed_dt,
             &mut self.map,
             &mut self.nations,
             &mut self.pools,
             &mut self.rng,
         );
+        if roads_built {
+            self.renderer.rebuild_non_flooding(&self.map);
+            if self.renderer.active_flood_count() > 0 {
+                self.pending_supply_rebuild = true;
+            }
+        }
         step_combat(
             fixed_dt,
             &mut self.map,

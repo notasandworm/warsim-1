@@ -274,7 +274,7 @@ pub fn draw_war_room_hud(
         btn_x += btn_w + btn_gap;
     }
 
-    // Right: Pave Road [B] and Retreat Army [R]
+    // Right: Pave/Queue Road [B] and Retreat Army [R]
     let road_target_region = [
         hovered_region,
         selected_army.map(|idx| player.armies[idx].banner_region),
@@ -285,11 +285,38 @@ pub fn draw_war_room_hud(
         let reg = map.region(rid);
         reg.owner == Some(player.faction) && reg.supplied && map.has_unbuilt_road(rid)
     });
-    let can_build_road =
-        player.alive && road_target_region.is_some() && player.gold >= ROAD_BUILD_COST;
-    let road_label = match road_target_region {
-        Some(rid) => format!("Pave R{} ({:.0}g)", rid, ROAD_BUILD_COST),
-        None => format!("Pave Road ({:.0}g)", ROAD_BUILD_COST),
+    let can_build_road = player.alive && road_target_region.is_some();
+    let is_target_queued = road_target_region.is_some_and(|rid| player.is_road_queued(rid));
+    let road_label = if let Some(rid) = road_target_region {
+        if is_target_queued {
+            format!("Cancel R{} Road", rid)
+        } else if player.road_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
+            format!("Pave R{} ({:.0}g)", rid, ROAD_BUILD_COST)
+        } else {
+            format!("Queue R{} ({:.0}g)", rid, ROAD_BUILD_COST)
+        }
+    } else if let Some(&front) = player.road_queue.front() {
+        if player.road_queue.len() > 1 {
+            format!(
+                "Queued R{} ({:.0}/{:.0}g) +{}",
+                front,
+                player.gold,
+                ROAD_BUILD_COST,
+                player.road_queue.len() - 1
+            )
+        } else {
+            format!(
+                "Queued R{} ({:.0}/{:.0}g)",
+                front, player.gold, ROAD_BUILD_COST
+            )
+        }
+    } else {
+        format!("Pave Road ({:.0}g)", ROAD_BUILD_COST)
+    };
+    let road_style = if is_target_queued {
+        &theme.button_primary
+    } else {
+        &theme.button
     };
     let road_rect = Rect::new(BOTTOM_BAR_RECT.x + 1060.0, BOTTOM_BAR_RECT.y + 16.0, 356.0, 40.0);
     if draw_button_with_hint(
@@ -298,7 +325,7 @@ pub fn draw_war_room_hud(
         "[B]",
         15.0,
         theme.text_muted,
-        &theme.button,
+        road_style,
         Some(fonts),
         bar_input,
         can_build_road,
@@ -379,6 +406,43 @@ pub fn draw_war_room_hud(
             rect,
             13.0,
             Color::from_rgba(150, 230, 245, 255),
+            TextAlign::Center,
+            Some(fonts),
+        );
+        pill_x += rect.w + 8.0;
+    }
+    if let Some(&front) = player.road_queue.front() {
+        let label = if player.road_queue.len() > 1 {
+            format!(
+                "ROAD QUEUE: R{} ({:.0}/{:.0}g) [+{}]",
+                front,
+                player.gold,
+                ROAD_BUILD_COST,
+                player.road_queue.len() - 1
+            )
+        } else {
+            format!(
+                "ROAD QUEUE: R{} ({:.0}/{:.0}g)",
+                front, player.gold, ROAD_BUILD_COST
+            )
+        };
+        let rect = Rect::new(pill_x, pill_y, 268.0, 28.0);
+        draw_panel(
+            rect,
+            &PanelStyle {
+                bg_color: Color::from_rgba(24, 20, 14, 235),
+                border_color: Color::from_rgba(186, 152, 92, 255),
+                border_thickness: 1.5,
+                shadow_offset: Vec2::ZERO,
+                shadow_color: BLANK,
+                decor: FrameDecor::Plain,
+            },
+        );
+        draw_ui_text_in_rect(
+            &label,
+            rect,
+            13.0,
+            Color::from_rgba(235, 210, 150, 255),
             TextAlign::Center,
             Some(fonts),
         );

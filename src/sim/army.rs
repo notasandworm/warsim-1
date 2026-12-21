@@ -46,6 +46,24 @@ pub struct NationState {
     pub split_a1_pct: u8,
     pub reserve: u16,
     pub train_cooldown: f32,
+    pub road_queue: VecDeque<RegionId>,
+}
+
+impl NationState {
+    pub fn is_road_queued(&self, region_id: RegionId) -> bool {
+        self.road_queue.contains(&region_id)
+    }
+
+    /// Toggles `region_id` in the FIFO road queue. Returns `true` if queued, `false` if cancelled.
+    pub fn toggle_road_queue(&mut self, region_id: RegionId) -> bool {
+        if let Some(pos) = self.road_queue.iter().position(|&r| r == region_id) {
+            self.road_queue.remove(pos);
+            false
+        } else {
+            self.road_queue.push_back(region_id);
+            true
+        }
+    }
 }
 
 /// Initializes 4 nations anchored at their starting Capitals, each with 2 Armies.
@@ -89,6 +107,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             split_a1_pct: 100,
             reserve: 0,
             train_cooldown: 0.0,
+            road_queue: VecDeque::new(),
         });
     }
     nations

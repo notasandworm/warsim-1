@@ -1,0 +1,11 @@
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Crown Body -->
+  <path d="M10 46 L6 20 L21 32 L32 14 L43 32 L58 20 L54 46 Z" fill="#e6c35c" stroke="#e6c35c" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Base Band -->
+  <rect x="10" y="48" width="44" height="6" rx="2" fill="#c99b38"/>
+  <!-- Tip Pearls -->
+  <circle cx="6" cy="17" r="3" fill="#e6c35c"/>
+  <circle cx="32" cy="11" r="3.5" fill="#e6c35c"/>
+  <circle cx="58" cy="17" r="3" fill="#e6c35c"/>
+</svg>

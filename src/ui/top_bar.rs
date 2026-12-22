@@ -141,41 +141,43 @@ pub fn draw_top_bar(
     }
     x += pop_adv;
 
-    let (mine_text, mine_color) = if cutoff_mines > 0 {
-        (
-            format!("{} ({} Cut)", active_mines, cutoff_mines),
-            Color::from_rgba(255, 152, 86, 255),
-        )
-    } else {
-        (format!("{}", active_mines), theme.text)
-    };
+    let mine_text = format!("{}", active_mines);
     let (mine_rect, mine_adv) = draw_stat_with_icon(
         x,
         top_rect.y,
         top_rect.h,
         Some(IconId::Mine),
         &mine_text,
-        mine_color,
+        theme.text,
         ui,
         icons,
         fonts,
     );
-    if cutoff_mines > 0
-        && let Some(atlas) = icons
-    {
-        let warn_sz = ui.px(14.0);
-        atlas.draw(
-            IconId::Cutoff,
-            Rect::new(
-                mine_rect.x + mine_rect.w - ui.px(2.0),
-                top_rect.y + (top_rect.h - warn_sz) * 0.5,
-                warn_sz,
-                warn_sz,
-            ),
-            WHITE,
+    let mut mine_hover_rect = mine_rect;
+    let mut cutoff_adv = 0.0;
+    if cutoff_mines > 0 {
+        let cut_text = format!("{}", cutoff_mines);
+        let cut_x = x + mine_adv - ui.px(6.0);
+        let (cut_rect, adv) = draw_stat_with_icon(
+            cut_x,
+            top_rect.y,
+            top_rect.h,
+            Some(IconId::Cutoff),
+            &cut_text,
+            Color::from_rgba(255, 152, 86, 255),
+            ui,
+            icons,
+            fonts,
         );
+        mine_hover_rect = Rect::new(
+            mine_rect.x,
+            mine_rect.y,
+            (cut_rect.x + cut_rect.w) - mine_rect.x,
+            mine_rect.h,
+        );
+        cutoff_adv = adv - ui.px(6.0);
     }
-    if mine_rect.contains(input.mouse_pos) {
+    if mine_hover_rect.contains(input.mouse_pos) {
         tooltip.show(
             TooltipContent::titled(
                 "Gold Mines",
@@ -188,7 +190,7 @@ pub fn draw_top_bar(
             input,
         );
     }
-    x += mine_adv + if cutoff_mines > 0 { ui.px(14.0) } else { 0.0 };
+    x += mine_adv + cutoff_adv;
 
     // Right controls: [Meta] [Pause/Play] [? Controls [F1]].
     let btn_h = ui.px(30.0);
@@ -266,7 +268,7 @@ pub fn draw_top_bar(
     }
 
     let meta_text = format!(
-        "{} · {} #{}",
+        "{} / {} #{}",
         map.archetype.name(),
         map.map_size.name(),
         seed

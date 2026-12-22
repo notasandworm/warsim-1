@@ -4,7 +4,7 @@ use crate::map::grid::{
     CELL_SIZE, FactionId, MapGrid, RegionId, RegionKind, Terrain, TileOverlay, accent_color,
     territory_color,
 };
-use crate::ui::icons::{IconAtlas, IconId};
+use crate::ui::icons::IconAtlas;
 
 const RIVER_COLOR: Color = Color {
     r: 0.24,
@@ -474,7 +474,7 @@ impl MapRenderer {
                     draw_rectangle(center.x - 7.0, center.y - 7.0, 14.0, 14.0, accent);
                 }
                 RegionKind::Mine => {
-                    // Stronghold footprint (36x36) behind the Mine icon (or procedural gold marker).
+                    // Stronghold footprint (36x36) behind the Mine icon (screen-space icon drawn by world_labels when atlas is loaded).
                     let sh_size = 36.0;
                     let sh_half = sh_size * 0.5;
                     let cutoff = region.owner.is_some() && !region.supplied;
@@ -493,14 +493,7 @@ impl MapRenderer {
                         2.0,
                         accent,
                     );
-                    if let Some(atlas) = icons {
-                        let tint = if cutoff {
-                            Color::from_rgba(145, 130, 95, 255)
-                        } else {
-                            WHITE
-                        };
-                        atlas.draw_centered(IconId::Mine, center, 28.0, tint);
-                    } else {
+                    if icons.is_none() {
                         let mine_color = if cutoff {
                             Color::from_rgba(128, 108, 56, 255)
                         } else {
@@ -547,8 +540,10 @@ impl MapRenderer {
                 );
             }
 
-            // Coastal Port marker (unbuilt wooden dock outline vs. built faction harbor icon).
-            if let Some(port) = region.port {
+            // Procedural fallback for Coastal Port marker when no IconAtlas is loaded.
+            if icons.is_none()
+                && let Some(port) = region.port
+            {
                 let pw = port.world;
                 let s = 18.0;
                 let half = s * 0.5;
@@ -561,26 +556,22 @@ impl MapRenderer {
                         Color::from_rgba(24, 34, 42, 240),
                     );
                     draw_rectangle_lines(pw.x - half, pw.y - half, s, s, 2.0, accent);
-                    if let Some(atlas) = icons {
-                        atlas.draw_centered(IconId::Port, pw, 14.0, WHITE);
-                    } else {
-                        draw_line(
-                            pw.x,
-                            pw.y - 4.0,
-                            pw.x,
-                            pw.y + 4.0,
-                            1.5,
-                            Color::from_rgba(235, 242, 246, 255),
-                        );
-                        draw_line(
-                            pw.x - 4.0,
-                            pw.y - 1.0,
-                            pw.x + 4.0,
-                            pw.y - 1.0,
-                            1.5,
-                            Color::from_rgba(235, 242, 246, 255),
-                        );
-                    }
+                    draw_line(
+                        pw.x,
+                        pw.y - 4.0,
+                        pw.x,
+                        pw.y + 4.0,
+                        1.5,
+                        Color::from_rgba(235, 242, 246, 255),
+                    );
+                    draw_line(
+                        pw.x - 4.0,
+                        pw.y - 1.0,
+                        pw.x + 4.0,
+                        pw.y - 1.0,
+                        1.5,
+                        Color::from_rgba(235, 242, 246, 255),
+                    );
                 } else if is_hovered {
                     draw_rectangle(
                         pw.x - half + 1.0,
@@ -597,14 +588,6 @@ impl MapRenderer {
                         1.5,
                         Color::from_rgba(218, 198, 152, 220),
                     );
-                    if let Some(atlas) = icons {
-                        atlas.draw_centered(
-                            IconId::Port,
-                            pw,
-                            13.0,
-                            Color::from_rgba(235, 224, 196, 175),
-                        );
-                    }
                 }
             }
         }

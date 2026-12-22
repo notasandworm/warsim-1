@@ -4,7 +4,7 @@ use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, UnitPools};
 use crate::ui::debug_overlay::army_centroid;
-use crate::ui::icons::{IconAtlas, IconId};
+use crate::ui::icons::IconAtlas;
 use crate::ui::selection::{HudSelection, OrderPulse};
 
 /// World-space position of an Army's floating Banner pushpin.
@@ -19,7 +19,75 @@ pub fn banner_hit_rect(army: &Army) -> Rect {
     Rect::new(pin.x - 24.0, pin.y - 34.0, 48.0, 52.0)
 }
 
+/// Zoom-clamped screen-space Banner sprite size so Banners remain legible when zoomed out.
+#[inline]
+pub fn banner_screen_size(zoom: f32, ui: &UiScale) -> f32 {
+    (48.0 * zoom).clamp(ui.px(32.0), ui.px(46.0))
+}
+
+/// Screen-space center for an Army's Banner icon, offset left/right of its anchor so two Armies
+/// on a Capital stay separated from the centered Capital Crown at every zoom level.
+pub fn banner_screen_center(
+    camera: &PanZoomCamera,
+    screen_size: Vec2,
+    ui: &UiScale,
+    army: &Army,
+) -> Vec2 {
+    let base = camera.world_to_screen(army.banner_world, screen_size);
+    let offset_x = if army.id == 0 {
+        -ui.px(24.0)
+    } else {
+        ui.px(24.0)
+    };
+    base + vec2(offset_x, -ui.px(14.0))
+}
+
+/// Screen-space hit rectangle covering both the Banner sprite and the count pill directly above it.
+pub fn banner_screen_hit_rect(
+    camera: &PanZoomCamera,
+    screen_size: Vec2,
+    ui: &UiScale,
+    army: &Army,
+) -> Rect {
+    let sz = banner_screen_size(camera.zoom, ui);
+    let center = banner_screen_center(camera, screen_size, ui, army);
+    let half = (sz * 0.55).max(ui.px(18.0));
+    Rect::new(
+        center.x - half,
+        center.y - half - ui.px(20.0),
+        half * 2.0,
+        half * 2.0 + ui.px(20.0),
+    )
+}
+
+/// Returns `(faction, army_idx)` if `mouse_screen` hits a visible Army Banner in screen space.
+pub fn hit_test_banner_screen(
+    camera: &PanZoomCamera,
+    screen_size: Vec2,
+    ui: &UiScale,
+    nations: &[NationState],
+    player_faction: usize,
+    mouse_screen: Vec2,
+) -> Option<(FactionId, usize)> {
+    for nation in nations {
+        if !nation.alive {
+            continue;
+        }
+        let is_player = nation.faction.index() == player_faction;
+        for army in &nation.armies {
+            if !is_player && army.current == 0 {
+                continue;
+            }
+            if banner_screen_hit_rect(camera, screen_size, ui, army).contains(mouse_screen) {
+                return Some((nation.faction, army.id));
+            }
+        }
+    }
+    None
+}
+
 /// Returns `(faction, army_idx)` if `world_pos` hits a visible Army Banner pin.
+#[allow(dead_code)]
 pub fn hit_test_banner(
     nations: &[NationState],
     player_faction: usize,
@@ -233,7 +301,6 @@ pub fn draw_banners(
     icons: Option<&IconAtlas>,
 ) {
     let intercept_color = Color::from_rgba(255, 110, 70, 255);
-    let selected_halo_fill = Color::from_rgba(255, 248, 200, 48);
     let selected_halo_ring = Color::from_rgba(255, 248, 200, 235);
 
     // 1. Subtle order line from the active friendly Army's live centroid to its Banner.
@@ -260,7 +327,7 @@ pub fn draw_banners(
         draw_circle_lines(pulse.world_pos.x, pulse.world_pos.y, radius, 2.5, col);
     }
 
-    // 3. Banner sprites & intercept reticles.
+    // 3. Procedural Banner pin fallback (screen-space sprites are drawn by world_labels when icons are present) & intercept reticles.
     for nation in nations {
         if !nation.alive {
             continue;
@@ -274,28 +341,13 @@ pub fn draw_banners(
                 continue;
             }
 
-            let is_selected = if is_player {
-                selection.is_friendly_selected(army.id)
-            } else {
-                selection.enemy_army() == Some((nation.faction, army.id))
-            };
-            let pin_pos = banner_pin_pos(army);
-            let sprite_center = pin_pos + vec2(0.0, -4.0);
-
-            if let Some(atlas) = icons {
-                if is_selected {
-                    draw_circle(sprite_center.x, sprite_center.y, 20.0, selected_halo_fill);
-                    draw_circle_lines(
-                        sprite_center.x,
-                        sprite_center.y,
-                        20.0,
-                        2.0,
-                        selected_halo_ring,
-                    );
-                }
-                atlas.draw_centered(IconId::BannerPole, sprite_center, 38.0, WHITE);
-                atlas.draw_centered(IconId::BannerCloth, sprite_center, 38.0, color);
-            } else {
+            if icons.is_none() {
+                let is_selected = if is_player {
+                    selection.is_friendly_selected(army.id)
+                } else {
+                    selection.enemy_army() == Some((nation.faction, army.id))
+                };
+                let pin_pos = banner_pin_pos(army);
                 draw_line(
                     pin_pos.x,
                     pin_pos.y + 12.0,
@@ -429,5 +481,36 @@ mod tests {
         );
         let empty_box = Rect::new(10.0, 10.0, 30.0, 30.0);
         assert_eq!(select_army_in_rect(&pools, &nations, 0, empty_box), None);
+    }
+
+    #[test]
+    fn test_banner_screen_hit_test_stays_clickable_and_separated_when_zoomed_out() {
+        let map = generate_map(42);
+        let nations = init_nations(&map);
+        let screen_size = vec2(1600.0, 900.0);
+        let ui = UiScale::from_dimensions(
+            screen_size.x,
+            screen_size.y,
+            UiScale::DEFAULT_REF_HEIGHT,
+            1.0,
+        );
+        let bounds = Rect::new(0.0, 0.0, map.world_width(), map.world_height());
+        let cap_world = nations[0].armies[0].banner_world;
+        let camera = PanZoomCamera::new(cap_world, 0.35, bounds).with_zoom_limits(0.2, 2.5);
+
+        let c0 = banner_screen_center(&camera, screen_size, &ui, &nations[0].armies[0]);
+        let c1 = banner_screen_center(&camera, screen_size, &ui, &nations[0].armies[1]);
+        assert!(
+            (c1.x - c0.x).abs() >= 36.0,
+            "co-located banners should remain separated horizontally at zoom 0.35"
+        );
+        assert_eq!(
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, c0),
+            Some((FactionId(0), 0))
+        );
+        assert_eq!(
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, c1),
+            Some((FactionId(0), 1))
+        );
     }
 }

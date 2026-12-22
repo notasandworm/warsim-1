@@ -85,7 +85,7 @@ pub fn draw_army_dock(
         let title = format!("[{}] Army {}", a_idx + 1, a_idx + 1);
         let count_str = format!("{}", army.current);
         let count_w = fonts.measure_text(&count_str, ui.font(13.0)).width + ui.px(4.0);
-        let soldier_sz = ui.px(14.0);
+        let soldier_sz = ui.px(16.0);
         let right_block_w = count_w + if icons.is_some() { soldier_sz + ui.px(4.0) } else { 0.0 };
 
         draw_ui_text_in_rect(

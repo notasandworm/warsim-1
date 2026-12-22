@@ -40,7 +40,7 @@ fn draw_hover_readout_chip(
         format_tile_label(c.terrain, c.overlay)
     });
     let hover_text = match (hovered_region, tile_label) {
-        (Some(rid), Some(tile)) => format!("R{} · {}", rid, tile),
+        (Some(rid), Some(tile)) => format!("R{} | {}", rid, tile),
         (Some(rid), None) => format!("R{}", rid),
         (None, Some(tile)) => tile,
         (None, None) => return None,

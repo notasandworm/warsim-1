@@ -19,7 +19,7 @@ use crate::sim::ecs::UnitPools;
 use crate::sim::events::GameEvent;
 use crate::sim::rules::{MatchOutcome, check_eliminations};
 use crate::ui::banners::{
-    draw_banners, draw_stronghold_bars, draw_units, hit_test_banner, hit_test_unit_army,
+    draw_banners, draw_stronghold_bars, draw_units, hit_test_banner_screen, hit_test_unit_army,
     select_army_in_rect,
 };
 use crate::ui::debug_overlay::draw_debug_overlay;
@@ -601,6 +601,7 @@ impl Scene<GameCtx> for PlayScene {
             self.middle_drag_last = None;
         }
 
+        let ui = UiScale::from_screen(1.0);
         let world_mouse = ctx.camera.screen_to_world(mouse_screen, screen_size);
         self.world_mouse = world_mouse;
         if mouse_inside && !self.pointer_over_hud {
@@ -608,7 +609,14 @@ impl Scene<GameCtx> for PlayScene {
             self.hovered_region = self
                 .hovered_cell
                 .and_then(|(cx, cy)| self.map.cell(cx, cy).region_id);
-            self.hovered_banner = hit_test_banner(&self.nations, PLAYER_FACTION, world_mouse);
+            self.hovered_banner = hit_test_banner_screen(
+                &ctx.camera,
+                screen_size,
+                &ui,
+                &self.nations,
+                PLAYER_FACTION,
+                mouse_screen,
+            );
             self.hovered_unit_army =
                 hit_test_unit_army(&self.pools, &self.nations, world_mouse, 18.0);
         } else {
@@ -736,7 +744,6 @@ impl Scene<GameCtx> for PlayScene {
 
         // 2. Native screen-space pass for crisp projected labels and UiScale-driven HUD.
         set_default_camera();
-        let ui = UiScale::from_screen(1.0);
         draw_world_labels(
             &ctx.camera,
             screen_size,

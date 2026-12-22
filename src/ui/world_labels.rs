@@ -3,7 +3,7 @@ use coffeebean::toolkit::prelude::*;
 use crate::map::grid::{MapGrid, RegionId, RegionKind, accent_color};
 use crate::sim::army::{ArmyOrder, NationState};
 use crate::sim::ecs::UnitPools;
-use crate::ui::banners::banner_pin_pos;
+use crate::ui::banners::{banner_pin_pos, banner_screen_center, banner_screen_size};
 use crate::ui::debug_overlay::{dominant_combat_state_label, format_army_debug_tag};
 use crate::ui::icons::{IconAtlas, IconId};
 use crate::ui::selection::HudSelection;
@@ -90,8 +90,8 @@ fn draw_banner_count_badge(
     );
 }
 
-/// Projects world-space region labels, living Capital crowns, Army Banner numbers/counts,
-/// and optional `[F3]` debug tags into native screen coordinates so icons and text stay crisp.
+/// Projects zoom-clamped Mine/Port icons, Region labels, living Capital crowns, layered
+/// Army Banners with numerals/count pills, and optional `[F3]` debug tags into native screen coordinates.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_world_labels(
     camera: &PanZoomCamera,
@@ -110,7 +110,101 @@ pub fn draw_world_labels(
 ) {
     let show_standard_labels = camera.zoom >= camera.min_zoom * STANDARD_LABEL_ZOOM_FACTOR;
 
-    // 1. Region labels (always show Capitals and Mines; show Standard R# on hover/select/zoom).
+    // 1. Zoom-clamped screen-space Mine and Port badges so they stay readable when zoomed out.
+    if let Some(atlas) = icons {
+        let mine_sz = (32.0 * camera.zoom).clamp(ui.px(20.0), ui.px(32.0));
+        let port_sz = (28.0 * camera.zoom).clamp(ui.px(18.0), ui.px(28.0));
+
+        for region in &map.regions {
+            let accent = accent_color(region.owner);
+            let is_hovered = hovered_region == Some(region.id);
+            let is_selected = selection.province() == Some(region.id);
+
+            if region.kind == RegionKind::Mine {
+                let screen_pos = camera.world_to_screen(region.center_world, screen_size);
+                if is_on_screen(screen_pos, screen_size) {
+                    let box_sz = mine_sz + ui.px(4.0);
+                    let half = box_sz * 0.5;
+                    draw_rectangle(
+                        screen_pos.x - half,
+                        screen_pos.y - half,
+                        box_sz,
+                        box_sz,
+                        Color::from_rgba(24, 22, 20, 235),
+                    );
+                    draw_rectangle_lines(
+                        screen_pos.x - half,
+                        screen_pos.y - half,
+                        box_sz,
+                        box_sz,
+                        2.0,
+                        accent,
+                    );
+                    let cutoff = region.owner.is_some() && !region.supplied;
+                    let tint = if cutoff {
+                        Color::from_rgba(145, 130, 95, 255)
+                    } else {
+                        WHITE
+                    };
+                    atlas.draw_centered(IconId::Mine, screen_pos, mine_sz, tint);
+                }
+            }
+
+            if let Some(port) = region.port {
+                let screen_pos = camera.world_to_screen(port.world, screen_size);
+                if !is_on_screen(screen_pos, screen_size) {
+                    continue;
+                }
+                if port.built {
+                    let box_sz = port_sz + ui.px(5.0);
+                    let half = box_sz * 0.5;
+                    draw_rectangle(
+                        screen_pos.x - half,
+                        screen_pos.y - half,
+                        box_sz,
+                        box_sz,
+                        Color::from_rgba(20, 32, 44, 240),
+                    );
+                    draw_rectangle_lines(
+                        screen_pos.x - half,
+                        screen_pos.y - half,
+                        box_sz,
+                        box_sz,
+                        2.0,
+                        accent,
+                    );
+                    atlas.draw_centered(IconId::Port, screen_pos, port_sz, WHITE);
+                } else if is_hovered || is_selected {
+                    let box_sz = port_sz + ui.px(4.0);
+                    let half = box_sz * 0.5;
+                    draw_rectangle(
+                        screen_pos.x - half,
+                        screen_pos.y - half,
+                        box_sz,
+                        box_sz,
+                        Color::from_rgba(78, 62, 44, 200),
+                    );
+                    draw_rectangle_lines(
+                        screen_pos.x - half,
+                        screen_pos.y - half,
+                        box_sz,
+                        box_sz,
+                        1.5,
+                        Color::from_rgba(218, 198, 152, 225),
+                    );
+                    atlas.draw_centered(
+                        IconId::Port,
+                        screen_pos,
+                        port_sz,
+                        Color::from_rgba(235, 224, 196, 190),
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Region labels (always show Capitals and Mines; show Standard R# on hover/select/zoom).
+    let label_offset_y = (24.0 * camera.zoom).max(ui.px(14.0)) + ui.px(4.0);
     for region in &map.regions {
         let is_hovered = hovered_region == Some(region.id);
         let is_selected = selection.province() == Some(region.id);
@@ -122,8 +216,8 @@ pub fn draw_world_labels(
             continue;
         }
 
-        let world_anchor = region.center_world + vec2(0.0, 26.0);
-        let screen_pos = camera.world_to_screen(world_anchor, screen_size) + vec2(0.0, ui.px(4.0));
+        let screen_pos =
+            camera.world_to_screen(region.center_world, screen_size) + vec2(0.0, label_offset_y);
         if !is_on_screen(screen_pos, screen_size) {
             continue;
         }
@@ -196,9 +290,10 @@ pub fn draw_world_labels(
         );
     }
 
-    // 2. Crown icons above living nations' Capitals.
+    // 3. Crown icons above living nations' Capitals.
     if let Some(atlas) = icons {
         let crown_size = ui.px(24.0);
+        let cap_half_screen = (24.0 * camera.zoom).max(ui.px(10.0));
         for nation in nations {
             if !nation.alive {
                 continue;
@@ -210,8 +305,9 @@ pub fn draw_world_labels(
                 continue;
             }
             let damaged = region.stronghold_hp < region.stronghold_max_hp - 0.5;
-            let crown_world = region.center_world + vec2(0.0, if damaged { -48.0 } else { -34.0 });
-            let crown_screen = camera.world_to_screen(crown_world, screen_size);
+            let cap_screen = camera.world_to_screen(region.center_world, screen_size);
+            let crown_screen =
+                cap_screen - vec2(0.0, cap_half_screen + ui.px(if damaged { 22.0 } else { 13.0 }));
             if !is_on_screen(crown_screen, screen_size) {
                 continue;
             }
@@ -219,10 +315,13 @@ pub fn draw_world_labels(
         }
     }
 
-    // 3. Army Banner cloth numbers, soldier count pills, and optional [F3] debug tags.
+    // 4. Layered Army Banners, cloth numerals, soldier count pills, and optional [F3] debug tags.
     let intercept_color = Color::from_rgba(255, 110, 70, 255);
     let cutoff_border = Color::from_rgba(255, 130, 60, 255);
     let debug_text_color = Color::from_rgba(245, 240, 210, 255);
+    let selected_halo_fill = Color::from_rgba(255, 248, 200, 48);
+    let selected_halo_ring = Color::from_rgba(255, 248, 200, 235);
+    let banner_sz = banner_screen_size(camera.zoom, ui);
 
     for nation in nations {
         if !nation.alive {
@@ -236,40 +335,67 @@ pub fn draw_world_labels(
                 continue;
             }
 
+            let is_selected = if is_player {
+                selection.is_friendly_selected(army.id)
+            } else {
+                selection.enemy_army() == Some((nation.faction, army.id))
+            };
             let is_intercepting = is_player && matches!(army.order, ArmyOrder::Intercept { .. });
-            let pin_world = banner_pin_pos(army);
 
-            // Cloth center is just below sprite_center (pin_world + (0, -4)).
-            let cloth_screen = camera.world_to_screen(pin_world + vec2(0.0, -2.5), screen_size);
-            if is_on_screen(cloth_screen, screen_size) {
-                let num_str = format!("{}", army.id + 1);
-                let num_font = ui.font(12.0);
-                // Crisp dark outline behind the cloth numeral so it stays readable on any faction color.
-                for (ox, oy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-                    fonts.draw_text_aligned(
-                        &num_str,
-                        cloth_screen.x + ox,
-                        cloth_screen.y + oy,
-                        num_font,
-                        Color::from_rgba(16, 14, 14, 240),
-                        TextAlign::CenterXY,
+            let (cloth_screen, badge_screen) = if let Some(atlas) = icons {
+                let banner_center = banner_screen_center(camera, screen_size, ui, army);
+                if !is_on_screen(banner_center, screen_size) {
+                    continue;
+                }
+                if is_selected {
+                    let halo_r = banner_sz * 0.56;
+                    draw_circle(banner_center.x, banner_center.y, halo_r, selected_halo_fill);
+                    draw_circle_lines(
+                        banner_center.x,
+                        banner_center.y,
+                        halo_r,
+                        2.0,
+                        selected_halo_ring,
                     );
                 }
+                atlas.draw_centered(IconId::BannerPole, banner_center, banner_sz, WHITE);
+                atlas.draw_centered(IconId::BannerCloth, banner_center, banner_sz, color);
+
+                (
+                    banner_center + vec2(0.0, banner_sz * 0.05),
+                    banner_center - vec2(0.0, banner_sz * 0.50 + ui.px(3.0)),
+                )
+            } else {
+                let pin_world = banner_pin_pos(army);
+                let cloth = camera.world_to_screen(pin_world + vec2(0.0, -2.5), screen_size);
+                let badge = camera.world_to_screen(pin_world + vec2(0.0, -22.0), screen_size)
+                    - vec2(0.0, ui.px(4.0));
+                if !is_on_screen(badge, screen_size) {
+                    continue;
+                }
+                (cloth, badge)
+            };
+
+            let num_str = format!("{}", army.id + 1);
+            let num_font = ui.font(12.5);
+            for (ox, oy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
                 fonts.draw_text_aligned(
                     &num_str,
-                    cloth_screen.x,
-                    cloth_screen.y,
+                    cloth_screen.x + ox,
+                    cloth_screen.y + oy,
                     num_font,
-                    Color::from_rgba(252, 248, 236, 255),
+                    Color::from_rgba(16, 14, 14, 240),
                     TextAlign::CenterXY,
                 );
             }
-
-            let badge_screen = camera.world_to_screen(pin_world + vec2(0.0, -22.0), screen_size)
-                - vec2(0.0, ui.px(4.0));
-            if !is_on_screen(badge_screen, screen_size) {
-                continue;
-            }
+            fonts.draw_text_aligned(
+                &num_str,
+                cloth_screen.x,
+                cloth_screen.y,
+                num_font,
+                Color::from_rgba(252, 248, 236, 255),
+                TextAlign::CenterXY,
+            );
 
             let count_text = if !army.supplied && icons.is_none() {
                 format!("{} CUT", army.current)

@@ -109,8 +109,8 @@ pub fn draw_nations_panel(
 
     let toggle_size = ui.px(22.0);
     let toggle_rect = Rect::new(
-        header_rect.x + header_rect.w - toggle_size - ui.px(8.0),
-        header_rect.y + (header_h - toggle_size) * 0.5 + ui.px(1.0),
+        header_rect.x + header_rect.w - toggle_size - ui.px(11.0),
+        header_rect.y + (header_h - toggle_size) * 0.5 + ui.px(2.0),
         toggle_size,
         toggle_size,
     );

@@ -56,7 +56,7 @@ fn draw_action_icon_button(
         (
             style.disabled_bg_color,
             style.disabled_border_color,
-            style.disabled_text_color,
+            Color::from_rgba(166, 170, 182, 230),
         )
     } else if resp.pressed {
         (
@@ -93,7 +93,7 @@ fn draw_action_icon_button(
         let tint = if enabled {
             WHITE
         } else {
-            Color::new(0.65, 0.65, 0.65, 0.55)
+            Color::new(0.76, 0.76, 0.76, 0.74)
         };
         atlas.draw(
             icon,
@@ -120,7 +120,7 @@ fn draw_action_icon_button(
         if enabled {
             theme.text_muted
         } else {
-            style.disabled_text_color
+            Color::from_rgba(136, 140, 152, 210)
         },
         TextAlign::Right,
         Some(fonts),

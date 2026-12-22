@@ -5,7 +5,8 @@ use crate::config::MatchSettings;
 use crate::map::r#gen::generate_map_from;
 use crate::map::grid::{FactionId, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId};
 use crate::map::render::MapRenderer;
-use crate::sim::ai::{MacroAiState, MatchOutcome, check_eliminations, update_macro_ai};
+use crate::sim::ai::{MacroAiState, update_macro_ai};
+use crate::sim::rules::{MatchOutcome, check_eliminations};
 use crate::sim::army::{
     NationState, auto_split_on_deploy, init_nations, move_banner_to_world, order_intercept,
     recount_rosters, retreat_army, set_force_split, shift_force_split,

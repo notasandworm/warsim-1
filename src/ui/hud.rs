@@ -1,7 +1,7 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{MapGrid, RegionId};
-use crate::sim::ai::MatchOutcome;
+use crate::sim::rules::MatchOutcome;
 use crate::sim::army::NationState;
 use crate::sim::ecs::UnitPools;
 use crate::ui::army_dock::draw_army_dock;

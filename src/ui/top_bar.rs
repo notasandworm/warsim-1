@@ -88,12 +88,12 @@ pub fn draw_top_bar(
     );
     x += mine_w;
 
-    let size_name = match map.regions.len() {
-        ..=64 => "Small",
-        65..=140 => "Medium",
-        _ => "Large",
-    };
-    let meta_text = format!("{} / {} #{}", map.archetype.name(), size_name, seed);
+    let meta_text = format!(
+        "{} / {} #{}",
+        map.archetype.name(),
+        map.map_size.name(),
+        seed
+    );
 
     // Center-right: player badge, top 3 rivals by owned region count, and optional "+N" chip.
     let mut region_counts = vec![0usize; nations.len()];

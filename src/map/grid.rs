@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
 
 use crate::balance::MINE_RATIO;
-use crate::config::{FACTION_STYLES, MatchSettings};
+use crate::config::{FACTION_STYLES, MapSize, MatchSettings};
 pub use crate::map::types_terrain::{
     PORT_BUILD_COST, ROAD_BUILD_COST, Terrain, TerrainProps, TileOverlay, effective_props,
     format_tile_label,
@@ -233,6 +233,7 @@ pub struct MapGrid {
     pub width: usize,
     pub height: usize,
     pub archetype: MapArchetype,
+    pub map_size: MapSize,
     pub nation_count: usize,
     pub cells: Vec<Cell>,
     pub water_body_ids: Vec<Option<WaterBodyId>>,
@@ -252,6 +253,7 @@ impl MapGrid {
             width,
             height,
             archetype: MapArchetype::Classic,
+            map_size: MapSize::Medium,
             nation_count: 0,
             cells: vec![
                 Cell {

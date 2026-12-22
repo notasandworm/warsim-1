@@ -1771,6 +1771,7 @@ pub fn generate_map_from(settings: &MatchSettings) -> MapGrid {
     let mut rng = SimpleRng::new(settings.seed);
     let mut map = MapGrid::new(config.width, config.height);
     map.archetype = settings.archetype;
+    map.map_size = settings.map_size;
 
     let mut landmask = generate_landmask(&config, settings.seed);
     let landmass_map = label_components_and_depth(&mut map, &mut landmask, &config);

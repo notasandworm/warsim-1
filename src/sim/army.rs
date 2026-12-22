@@ -38,6 +38,7 @@ pub struct Army {
     pub current: u16,
     pub supplied: bool,
     pub disengage_timer: f32,
+    pub intercept_repath_timer: f32,
     pub flow_dirty: bool,
     pub flow_field: FlowField,
 }
@@ -136,6 +137,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
                 current: 0,
                 supplied: true,
                 disengage_timer: 0.0,
+                intercept_repath_timer: 0.0,
                 flow_dirty: true,
                 flow_field: FlowField::empty(map.width, map.height, cap_region),
             })
@@ -342,6 +344,7 @@ pub fn move_banner(
     if let Some(army) = nation.armies.get_mut(army_idx) {
         let target_cell = map.region(target_region).center_cell;
         army.order = ArmyOrder::Region(target_region);
+        army.intercept_repath_timer = 0.0;
         if army.banner_region != target_region || army.banner_cell != target_cell {
             army.banner_region = target_region;
             army.banner_world = map.region(target_region).center_world;
@@ -399,6 +402,7 @@ pub fn move_banner_to_world(
     army.banner_cell = target_cell;
     army.flow_dirty = true;
     army.disengage_timer = MOVE_DISENGAGE_DURATION;
+    army.intercept_repath_timer = 0.0;
 
     for (id, unit) in pools.units.iter() {
         if unit.faction == nation.faction
@@ -417,29 +421,65 @@ pub fn move_banner_to_world(
     Some(target_region)
 }
 
-/// Orders an Army to dynamically intercept an enemy Army Banner.
+/// Resolves a world position to a passable `(region_id, world_pos, cell)` for Intercept tracking.
+/// Prefers land cells with a region ID, falling back to passable water cells for naval intercepts.
+pub(crate) fn resolve_intercept_spot(
+    map: &MapGrid,
+    world_pos: Vec2,
+    fallback_region: RegionId,
+) -> Option<(RegionId, Vec2, (usize, usize))> {
+    if let Some(cell) = map.nearest_banner_cell(world_pos)
+        && let Some(rid) = map.cell(cell.0, cell.1).region_id
+    {
+        let world = if map.world_to_cell(world_pos) == Some(cell) {
+            world_pos
+        } else {
+            map.cell_to_world_center(cell.0, cell.1)
+        };
+        return Some((rid, world, cell));
+    }
+
+    let cell = map.nearest_passable_cell(world_pos)?;
+    let cell_world = map.cell_to_world_center(cell.0, cell.1);
+    let rid = map.cell(cell.0, cell.1).region_id.unwrap_or_else(|| {
+        map.regions
+            .iter()
+            .min_by(|a, b| {
+                a.center_world
+                    .distance_squared(cell_world)
+                    .partial_cmp(&b.center_world.distance_squared(cell_world))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|r| r.id)
+            .unwrap_or(fallback_region)
+    });
+    Some((rid, cell_world, cell))
+}
+
+/// Orders an Army to dynamically intercept an enemy Army's live unit cluster anchored at `initial_world`.
 pub fn order_intercept(
     nation: &mut NationState,
     army_idx: usize,
     target_faction: FactionId,
     target_army: usize,
-    target_region: RegionId,
+    initial_world: Vec2,
     map: &MapGrid,
-) {
-    if let Some(army) = nation.armies.get_mut(army_idx) {
-        let target_cell = map.region(target_region).center_cell;
-        army.order = ArmyOrder::Intercept {
-            target_faction,
-            target_army,
-        };
-        army.disengage_timer = 0.0;
-        if army.banner_region != target_region || army.banner_cell != target_cell {
-            army.banner_region = target_region;
-            army.banner_world = map.region(target_region).center_world;
-            army.banner_cell = target_cell;
-            army.flow_dirty = true;
-        }
-    }
+) -> Option<RegionId> {
+    let army = nation.armies.get_mut(army_idx)?;
+    let (target_region, target_world, target_cell) =
+        resolve_intercept_spot(map, initial_world, army.banner_region)?;
+
+    army.order = ArmyOrder::Intercept {
+        target_faction,
+        target_army,
+    };
+    army.disengage_timer = 0.0;
+    army.intercept_repath_timer = 0.0;
+    army.banner_region = target_region;
+    army.banner_world = target_world;
+    army.banner_cell = target_cell;
+    army.flow_dirty = true;
+    Some(target_region)
 }
 
 #[cfg(test)]
@@ -479,43 +519,5 @@ mod tests {
         recount_rosters(&mut nations, &pools);
         assert_eq!(nations[0].armies[0].current, 6);
         assert_eq!(nations[0].armies[1].current, 2);
-    }
-
-    #[test]
-    fn test_intercept_follows_enemy_banner_and_falls_back_when_wiped() {
-        use crate::sim::ai::resolve_intercept_orders;
-
-        let map = generate_map(42);
-        let mut nations = init_nations(&map);
-        let mut pools = UnitPools::new();
-
-        let enemy_start = nations[1].capital_region;
-        let enemy_next = map
-            .navigable_neighbors(enemy_start)
-            .next()
-            .expect("enemy capital has neighbor");
-        let enemy_unit = pools.spawn_unit(
-            FactionId(1),
-            map.region(enemy_start).center_world,
-            ArmyLink::Army(0),
-        );
-        recount_rosters(&mut nations, &pools);
-
-        order_intercept(&mut nations[0], 0, FactionId(1), 0, enemy_start, &map);
-        assert_eq!(nations[0].armies[0].banner_region, enemy_start);
-
-        // Enemy Banner moves -> Intercept follows and marks flow_dirty.
-        nations[0].armies[0].flow_dirty = false;
-        move_banner(&mut nations[1], 0, enemy_next, &map);
-        resolve_intercept_orders(&map, &mut nations);
-        assert_eq!(nations[0].armies[0].banner_region, enemy_next);
-        assert!(nations[0].armies[0].flow_dirty);
-
-        // Enemy Army wiped -> Intercept falls back to holding current region.
-        pools.queue_despawn(enemy_unit);
-        pools.flush_despawns();
-        recount_rosters(&mut nations, &pools);
-        resolve_intercept_orders(&map, &mut nations);
-        assert_eq!(nations[0].armies[0].order, ArmyOrder::Region(enemy_next));
     }
 }

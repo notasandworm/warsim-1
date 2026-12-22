@@ -687,14 +687,11 @@ mod tests {
             map.cell_to_world_center(10, 10),
             ArmyLink::Army(0),
         );
-        let enemy_in_field = pools.spawn_unit(
-            FactionId(1),
-            map.cell_to_world_center(10, 10) + vec2(55.0, 0.0),
-            ArmyLink::Army(0),
-        );
+        let enemy_pos = map.cell_to_world_center(10, 10) + vec2(55.0, 0.0);
+        let enemy_in_field = pools.spawn_unit(FactionId(1), enemy_pos, ArmyLink::Army(0));
         recount_rosters_local(&mut nations, &pools);
 
-        order_intercept(&mut nations[0], 0, FactionId(1), 0, 1, &map);
+        order_intercept(&mut nations[0], 0, FactionId(1), 0, enemy_pos, &map);
         assert_eq!(nations[0].armies[0].stance, ArmyStance::Hold);
 
         for _ in 0..12 {

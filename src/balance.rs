@@ -12,6 +12,10 @@ pub const STARTING_GOLD: f32 = 120.0;
 pub const STARTING_ARMIES: usize = 2;
 pub const MOVE_DISENGAGE_DURATION: f32 = 2.0;
 pub const STRONGHOLD_SNAP_RADIUS: f32 = 36.0;
+pub const INTERCEPT_CLUSTER_RADIUS: f32 = 140.0;
+pub const INTERCEPT_CLUSTER_BREAK_RADIUS: f32 = 280.0;
+pub const INTERCEPT_REPATH_DIST: f32 = 40.0;
+pub const INTERCEPT_REPATH_COOLDOWN: f32 = 0.5;
 
 // Soldier
 pub const SQUAD_SIZE: u16 = 4;

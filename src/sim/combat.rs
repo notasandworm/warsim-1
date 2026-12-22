@@ -81,7 +81,7 @@ pub fn step_combat(
     combat.tick = combat.tick.wrapping_add(1);
 
     // 1. Update dynamic Intercept targets, Army supply status, and dirty flow fields.
-    resolve_intercept_orders(map, nations);
+    resolve_intercept_orders(dt, map, nations, pools);
     recompute_army_supply(map, nations);
 
     for nation in nations.iter_mut() {

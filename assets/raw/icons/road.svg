@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Road Base -->
+  <polygon points="22,8 42,8 57,56 7,56" fill="#5e5750" stroke="#1d1a18" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Stone Curbs -->
+  <polygon points="19,8 24,8 12,56 6,56" fill="#8f867b" stroke="#1d1a18" stroke-width="2.5" stroke-linejoin="round"/>
+  <polygon points="40,8 45,8 58,56 52,56" fill="#8f867b" stroke="#1d1a18" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Bold Paving Stones (3 clear rows for small-size legibility) -->
+  <polygon points="25,11 32,11 31,21 23,21" fill="#b8afa2" stroke="#1d1a18" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="33,11 39,11 41,21 32,21" fill="#9c9387" stroke="#1d1a18" stroke-width="2" stroke-linejoin="round"/>
+
+  <polygon points="21,23 31,23 29,36 18,36" fill="#9c9387" stroke="#1d1a18" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="33,23 43,23 46,36 31,36" fill="#b8afa2" stroke="#1d1a18" stroke-width="2" stroke-linejoin="round"/>
+
+  <polygon points="16,39 30,39 28,53 13,53" fill="#b8afa2" stroke="#1d1a18" stroke-width="2.2" stroke-linejoin="round"/>
+  <polygon points="32,39 48,39 51,53 30,53" fill="#9c9387" stroke="#1d1a18" stroke-width="2.2" stroke-linejoin="round"/>
+</svg>

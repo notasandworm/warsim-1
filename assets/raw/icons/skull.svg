@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Skull Silhouette -->
+  <path d="M14 29 C14 16 22 10 32 10 C42 10 50 16 50 29 C50 36 46 41 42 43 V53 H22 V43 C18 41 14 36 14 29 Z" fill="#d5dae2" stroke="#1d1a18" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Eye Sockets -->
+  <circle cx="24" cy="29" r="5" fill="#1d1a18"/>
+  <circle cx="40" cy="29" r="5" fill="#1d1a18"/>
+  <!-- Nose -->
+  <polygon points="32,35 35.5,41 28.5,41" fill="#1d1a18"/>
+  <!-- Jaw Teeth Lines -->
+  <line x1="27" y1="46" x2="27" y2="53" stroke="#1d1a18" stroke-width="2.5"/>
+  <line x1="32" y1="46" x2="32" y2="53" stroke="#1d1a18" stroke-width="2.5"/>
+  <line x1="37" y1="46" x2="37" y2="53" stroke="#1d1a18" stroke-width="2.5"/>
+</svg>

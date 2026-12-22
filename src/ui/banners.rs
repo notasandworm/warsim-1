@@ -3,7 +3,9 @@ use coffeebean::toolkit::prelude::*;
 use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, UnitPools};
-use crate::ui::selection::Selection;
+use crate::ui::debug_overlay::army_centroid;
+use crate::ui::icons::IconAtlas;
+use crate::ui::selection::{HudSelection, OrderPulse};
 
 /// World-space position of an Army's floating Banner pushpin.
 pub fn banner_pin_pos(army: &Army) -> Vec2 {
@@ -11,13 +13,87 @@ pub fn banner_pin_pos(army: &Army) -> Vec2 {
     army.banner_world + vec2(offset_x, -26.0)
 }
 
-/// Generous world-space hit rectangle covering both the flag head and nameplate badge.
+/// Generous world-space hit rectangle covering the Banner pole, cloth, and badge.
 pub fn banner_hit_rect(army: &Army) -> Rect {
     let pin = banner_pin_pos(army);
-    Rect::new(pin.x - 28.0, pin.y - 36.0, 56.0, 50.0)
+    Rect::new(pin.x - 24.0, pin.y - 34.0, 48.0, 52.0)
+}
+
+/// Zoom-clamped screen-space Banner sprite size so slim Banners remain legible when zoomed out.
+#[inline]
+pub fn banner_screen_size(zoom: f32, ui: &UiScale) -> f32 {
+    (40.0 * zoom).clamp(ui.px(28.0), ui.px(38.0))
+}
+
+/// Screen-space center for an Army's Banner icon, offset left/right of its anchor so two Armies
+/// on a Capital stay separated from the centered Capital Crown at every zoom level.
+pub fn banner_screen_center(
+    camera: &PanZoomCamera,
+    screen_size: Vec2,
+    ui: &UiScale,
+    army: &Army,
+) -> Vec2 {
+    let base = camera.world_to_screen(army.banner_world, screen_size);
+    let offset_x = if army.id == 0 {
+        -ui.px(24.0)
+    } else {
+        ui.px(24.0)
+    };
+    base + vec2(offset_x, -ui.px(14.0))
+}
+
+/// Tight screen-space hit rectangle covering the slim Banner pennant and the count pill above it.
+pub fn banner_screen_hit_rect(
+    camera: &PanZoomCamera,
+    screen_size: Vec2,
+    ui: &UiScale,
+    army: &Army,
+) -> Rect {
+    let sz = banner_screen_size(camera.zoom, ui);
+    let center = banner_screen_center(camera, screen_size, ui, army);
+    let half_w = (sz * 0.38).max(ui.px(13.0));
+    let half_h = (sz * 0.52).max(ui.px(16.0));
+    Rect::new(
+        center.x - half_w,
+        center.y - half_h - ui.px(18.0),
+        half_w * 2.0,
+        half_h * 2.0 + ui.px(18.0),
+    )
+}
+
+/// Returns `(faction, army_idx)` if `mouse_screen` hits a visible Army Banner in screen space.
+/// Enemy banners are only hit-tested when `show_enemy_banners` (`[F3]` debug mode) is enabled.
+pub fn hit_test_banner_screen(
+    camera: &PanZoomCamera,
+    screen_size: Vec2,
+    ui: &UiScale,
+    nations: &[NationState],
+    player_faction: usize,
+    show_enemy_banners: bool,
+    mouse_screen: Vec2,
+) -> Option<(FactionId, usize)> {
+    for nation in nations {
+        if !nation.alive {
+            continue;
+        }
+        let is_player = nation.faction.index() == player_faction;
+        if !is_player && !show_enemy_banners {
+            continue;
+        }
+        for army in &nation.armies {
+            if !is_player && army.current == 0 {
+                continue;
+            }
+            if banner_screen_hit_rect(camera, screen_size, ui, army).contains(mouse_screen) {
+                return Some((nation.faction, army.id));
+            }
+        }
+    }
+    None
 }
 
 /// Returns `(faction, army_idx)` if `world_pos` hits a visible Army Banner pin.
+#[allow(dead_code)]
 pub fn hit_test_banner(
     nations: &[NationState],
     player_faction: usize,
@@ -199,17 +275,75 @@ pub fn draw_stronghold_bars(map: &MapGrid, theme: &UiTheme) {
     }
 }
 
-/// Draws floating Army Banner pushpins (18x24) and live-cluster intercept target reticles in world space.
-/// Nameplate badges are rendered in native screen space by `world_labels::draw_world_labels`.
-pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: Selection) {
-    let intercept_color = Color::from_rgba(255, 110, 70, 255);
+fn draw_dashed_order_line(from: Vec2, to: Vec2, color: Color) {
+    let delta = to - from;
+    let dist = delta.length();
+    if dist <= 24.0 {
+        return;
+    }
+    let dir = delta / dist;
+    let dash = 10.0;
+    let gap = 8.0;
+    let mut d = 8.0;
+    while d < dist - 8.0 {
+        let end = (d + dash).min(dist - 6.0);
+        let a = from + dir * d;
+        let b = from + dir * end;
+        draw_line(a.x, a.y, b.x, b.y, 2.0, color);
+        d += dash + gap;
+    }
+}
 
+/// Draws layered faction Banner sprites, selected-army dashed order feedback line,
+/// right-click confirmation pulse, and intercept target reticles in world space.
+/// Nameplate badges and army numbers are rendered in native screen space by `world_labels::draw_world_labels`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_banners(
+    nations: &[NationState],
+    pools: &UnitPools,
+    player_faction: usize,
+    selection: HudSelection,
+    order_pulse: Option<&OrderPulse>,
+    show_enemy_banners: bool,
+    icons: Option<&IconAtlas>,
+) {
+    let intercept_color = Color::from_rgba(255, 110, 70, 255);
+    let selected_halo_ring = Color::from_rgba(255, 248, 200, 235);
+
+    // 1. Subtle order line from the active friendly Army's live centroid to its Banner.
+    if let Some(player) = nations.get(player_faction)
+        && player.alive
+        && let Some(active) = player.armies.get(selection.active_army)
+        && let Some(centroid) = army_centroid(pools, player.faction, active.id)
+    {
+        let base_col = if matches!(active.order, ArmyOrder::Intercept { .. }) {
+            intercept_color
+        } else {
+            accent_color(Some(player.faction))
+        };
+        let line_col = Color::new(base_col.r, base_col.g, base_col.b, 0.55);
+        draw_dashed_order_line(centroid, active.banner_world, line_col);
+    }
+
+    // 2. Expanding right-click order pulse.
+    if let Some(pulse) = order_pulse {
+        let t = (pulse.elapsed / pulse.duration.max(0.01)).clamp(0.0, 1.0);
+        let radius = 8.0 + 22.0 * t;
+        let alpha = 0.85 * (1.0 - t);
+        let col = Color::new(pulse.color.r, pulse.color.g, pulse.color.b, alpha);
+        draw_circle_lines(pulse.world_pos.x, pulse.world_pos.y, radius, 2.5, col);
+    }
+
+    // 3. Procedural Banner pin fallback (screen-space sprites are drawn by world_labels when icons are present) & intercept reticles.
     for nation in nations {
         if !nation.alive {
             continue;
         }
         let color = accent_color(Some(nation.faction));
         let is_player = nation.faction.index() == player_faction;
+        if !is_player && !show_enemy_banners {
+            continue;
+        }
 
         for army in &nation.armies {
             // Hide empty enemy armies for cleaner map sightlines.
@@ -217,35 +351,34 @@ pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: S
                 continue;
             }
 
-            let is_selected = match selection {
-                Selection::FriendlyArmy(idx) => is_player && idx == army.id,
-                Selection::EnemyArmy { faction, army_idx } => {
-                    faction == nation.faction && army_idx == army.id
-                }
-                _ => false,
-            };
-            let pin_pos = banner_pin_pos(army);
-
-            // Pushpin stem + flag head.
-            draw_line(
-                pin_pos.x,
-                pin_pos.y + 12.0,
-                pin_pos.x,
-                pin_pos.y - 12.0,
-                2.0,
-                Color::from_rgba(24, 22, 20, 235),
-            );
-            draw_rectangle(pin_pos.x - 9.0, pin_pos.y - 12.0, 18.0, 12.0, color);
-            if is_selected {
-                draw_rectangle_lines(
-                    pin_pos.x - 10.5,
-                    pin_pos.y - 13.5,
-                    21.0,
-                    15.0,
+            if icons.is_none() {
+                let is_selected = if is_player {
+                    selection.is_friendly_selected(army.id)
+                } else {
+                    selection.enemy_army() == Some((nation.faction, army.id))
+                };
+                let pin_pos = banner_pin_pos(army);
+                draw_line(
+                    pin_pos.x,
+                    pin_pos.y + 12.0,
+                    pin_pos.x,
+                    pin_pos.y - 12.0,
                     2.0,
-                    Color::from_rgba(255, 250, 210, 255),
+                    Color::from_rgba(24, 22, 20, 235),
                 );
+                draw_rectangle(pin_pos.x - 9.0, pin_pos.y - 12.0, 18.0, 12.0, color);
+                if is_selected {
+                    draw_rectangle_lines(
+                        pin_pos.x - 10.5,
+                        pin_pos.y - 13.5,
+                        21.0,
+                        15.0,
+                        2.0,
+                        selected_halo_ring,
+                    );
+                }
             }
+
             if is_player && matches!(army.order, ArmyOrder::Intercept { .. }) {
                 let target = army.banner_world;
                 draw_circle_lines(target.x, target.y, 16.0, 2.0, intercept_color);
@@ -358,5 +491,48 @@ mod tests {
         );
         let empty_box = Rect::new(10.0, 10.0, 30.0, 30.0);
         assert_eq!(select_army_in_rect(&pools, &nations, 0, empty_box), None);
+    }
+
+    #[test]
+    fn test_banner_screen_hit_test_stays_clickable_and_separated_when_zoomed_out() {
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        nations[1].armies[0].current = 18;
+        let screen_size = vec2(1600.0, 900.0);
+        let ui = UiScale::from_dimensions(
+            screen_size.x,
+            screen_size.y,
+            UiScale::DEFAULT_REF_HEIGHT,
+            1.0,
+        );
+        let bounds = Rect::new(0.0, 0.0, map.world_width(), map.world_height());
+        let cap_world = nations[0].armies[0].banner_world;
+        let camera = PanZoomCamera::new(cap_world, 0.35, bounds).with_zoom_limits(0.2, 2.5);
+
+        let c0 = banner_screen_center(&camera, screen_size, &ui, &nations[0].armies[0]);
+        let c1 = banner_screen_center(&camera, screen_size, &ui, &nations[0].armies[1]);
+        assert!(
+            (c1.x - c0.x).abs() >= 36.0,
+            "co-located banners should remain separated horizontally at zoom 0.35"
+        );
+        assert_eq!(
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, false, c0),
+            Some((FactionId(0), 0))
+        );
+        assert_eq!(
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, false, c1),
+            Some((FactionId(0), 1))
+        );
+
+        // Enemy banner hit-testing is disabled outside [F3] debug mode and enabled inside [F3].
+        let enemy_c0 = banner_screen_center(&camera, screen_size, &ui, &nations[1].armies[0]);
+        assert_eq!(
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, false, enemy_c0),
+            None
+        );
+        assert_eq!(
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, true, enemy_c0),
+            Some((FactionId(1), 0))
+        );
     }
 }

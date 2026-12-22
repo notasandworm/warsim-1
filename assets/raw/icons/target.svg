@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Outer Target Ring -->
+  <circle cx="32" cy="32" r="18" fill="none" stroke="#1d1a18" stroke-width="9"/>
+  <circle cx="32" cy="32" r="18" fill="none" stroke="#ff6e46" stroke-width="4.5"/>
+  <!-- Cardinal Reticle Ticks -->
+  <line x1="32" y1="6" x2="32" y2="18" stroke="#1d1a18" stroke-width="8" stroke-linecap="round"/>
+  <line x1="32" y1="6" x2="32" y2="18" stroke="#ff6e46" stroke-width="4" stroke-linecap="round"/>
+  <line x1="32" y1="46" x2="32" y2="58" stroke="#1d1a18" stroke-width="8" stroke-linecap="round"/>
+  <line x1="32" y1="46" x2="32" y2="58" stroke="#ff6e46" stroke-width="4" stroke-linecap="round"/>
+  <line x1="6" y1="32" x2="18" y2="32" stroke="#1d1a18" stroke-width="8" stroke-linecap="round"/>
+  <line x1="6" y1="32" x2="18" y2="32" stroke="#ff6e46" stroke-width="4" stroke-linecap="round"/>
+  <line x1="46" y1="32" x2="58" y2="32" stroke="#1d1a18" stroke-width="8" stroke-linecap="round"/>
+  <line x1="46" y1="32" x2="58" y2="32" stroke="#ff6e46" stroke-width="4" stroke-linecap="round"/>
+  <!-- Center Pip -->
+  <circle cx="32" cy="32" r="4.5" fill="#ff6e46" stroke="#1d1a18" stroke-width="2.5"/>
+</svg>

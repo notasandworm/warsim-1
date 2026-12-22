@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Diagonal War Sword -->
+  <polygon points="54,10 47,26 27,46 18,37 38,17" fill="#dce4ec" stroke="#1d1a18" stroke-width="3.5" stroke-linejoin="round"/>
+  <line x1="25" y1="39" x2="49" y2="15" stroke="#9cb0c2" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Crossguard -->
+  <path d="M14 31 L33 50 L29 54 L10 35 Z" fill="#e6c35c" stroke="#1d1a18" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Grip & Pommel -->
+  <line x1="19" y1="45" x2="11" y2="53" stroke="#1d1a18" stroke-width="9" stroke-linecap="round"/>
+  <line x1="19" y1="45" x2="11" y2="53" stroke="#7a4d2a" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="10" cy="54" r="4.5" fill="#e6c35c" stroke="#1d1a18" stroke-width="2.8"/>
+</svg>

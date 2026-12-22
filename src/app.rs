@@ -1,6 +1,7 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::sim::events::GameEvent;
+use crate::ui::icons::IconAtlas;
 
 pub const SCREEN_WIDTH: f32 = 1920.0;
 pub const SCREEN_HEIGHT: f32 = 1080.0;
@@ -27,9 +28,10 @@ pub enum GameAction {
     CycleMapSize,
     CycleNationCount,
     TogglePause,
+    ToggleHelp,
     ToggleDebugOverlay,
     ToggleFullscreen,
-    Quit,
+    CancelOrMenu,
 }
 
 pub fn build_default_input_mapper() -> InputMapper<GameAction> {
@@ -53,9 +55,10 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     input.bind(GameAction::CycleMapSize, KeyCode::F7);
     input.bind(GameAction::CycleNationCount, KeyCode::F8);
     input.bind(GameAction::TogglePause, KeyCode::Space);
+    input.bind(GameAction::ToggleHelp, KeyCode::F1);
     input.bind(GameAction::ToggleDebugOverlay, KeyCode::F3);
     input.bind(GameAction::ToggleFullscreen, KeyCode::F11);
-    input.bind(GameAction::Quit, KeyCode::Escape);
+    input.bind(GameAction::CancelOrMenu, KeyCode::Escape);
     input
 }
 
@@ -64,6 +67,7 @@ pub struct GameCtx {
     pub events: EventQueue<GameEvent>,
     pub fonts: FontRegistry,
     pub theme: UiTheme,
+    pub icons: Option<IconAtlas>,
     pub camera: PanZoomCamera,
     pub fullscreen: bool,
 }
@@ -96,6 +100,7 @@ impl GameCtx {
             events: EventQueue::new(),
             fonts,
             theme: UiTheme::obsidian(),
+            icons: Some(IconAtlas::load_embedded()),
             camera,
             fullscreen: false,
         }
@@ -112,6 +117,7 @@ impl GameCtx {
             events: EventQueue::new(),
             fonts: FontRegistry::new(),
             theme: UiTheme::obsidian(),
+            icons: None,
             camera,
             fullscreen: false,
         }

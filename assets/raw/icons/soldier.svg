@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Shoulders -->
+  <path d="M12 56 C12 45 20 41 32 41 C44 41 52 45 52 56 Z" fill="#8f9ba8" stroke="#1d1a18" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- War Helm Dome -->
+  <path d="M18 35 V24 C18 14 24 9 32 9 C40 9 46 14 46 24 V35 L40 44 H24 Z" fill="#d0d8e2" stroke="#1d1a18" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Helm Crest -->
+  <rect x="30" y="7" width="4" height="15" rx="2" fill="#e6c35c" stroke="#1d1a18" stroke-width="2.2"/>
+  <!-- Visor T-Slit -->
+  <path d="M22 25 H42 V30 H34.5 V40 H29.5 V30 H22 Z" fill="#1d1a18"/>
+</svg>

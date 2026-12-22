@@ -113,7 +113,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Cut-off Armies suffer **-25% combat damage** (`0.75x` multiplier) and receive **no reinforcements** (neither from Capital auto-training nor from Force Split transfers).
   * Under mixed splits (`75/25`, `50/50`, `25/75`), new recruits overflow to the other supplied Army. Under `100/0` or `0/100` when the sole active Army is cut off (or when both Armies are cut off), recruits hold in the Capital **Reserve** and drain back automatically when supply is restored.
 * **Retreat (`R`):**
-  * Moves the selected Army's Banner **one hop along the Region Graph toward the Capital** (preferring an owned region without enemies if tied; no-op if already at the Capital).
+  * Moves the selected Army's Banner **up to two hops along the Region Graph toward the Capital** (preferring an owned region without enemies if tied; stops at the Capital).
   * Cancels any active Intercept order and switches that Army's units into the `Retreating` state so they disengage and sprint back to the new Banner position at **1.25x** move speed.
 * **Deferred (Depleted Army Alert):**
   * Add a UI-directed blinking Army HUD card when a deployed Army is wiped out or severely depleted, rather than auto-recalling its Banner, so players keep full control over forward rally points.

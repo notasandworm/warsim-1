@@ -648,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn test_retreat_moves_banner_one_hop_toward_capital() {
+    fn test_retreat_moves_banner_toward_capital() {
         let map = generate_map(42);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
@@ -658,8 +658,8 @@ mod tests {
         let far_region = map
             .regions
             .iter()
-            .find(|r| dists[r.id as usize] >= 2)
-            .expect("map has a region at least 2 hops from capital")
+            .find(|r| dists[r.id as usize] >= RETREAT_HOPS as u32)
+            .expect("map has a region at least RETREAT_HOPS from capital")
             .id;
 
         order_intercept(&mut nations[0], 0, FactionId(1), 0, far_region, &map);
@@ -670,13 +670,29 @@ mod tests {
         );
 
         let hop =
-            retreat_army(&mut nations[0], 0, &map, &mut pools).expect("should retreat one hop");
-        assert_eq!(dists[hop as usize], dists[far_region as usize] - 1);
+            retreat_army(&mut nations[0], 0, &map, &mut pools).expect("should retreat toward cap");
+        assert_eq!(
+            dists[hop as usize],
+            dists[far_region as usize].saturating_sub(RETREAT_HOPS as u32)
+        );
         assert_eq!(nations[0].armies[0].banner_region, hop);
         assert_eq!(nations[0].armies[0].order, ArmyOrder::Region(hop));
         assert_eq!(
             pools.combat_states.get(unit_id),
             Some(&CombatState::Retreating)
+        );
+
+        // One hop away stops cleanly at the Capital.
+        let one_hop_region = map
+            .regions
+            .iter()
+            .find(|r| dists[r.id as usize] == 1)
+            .expect("map has a region 1 hop from capital")
+            .id;
+        move_banner(&mut nations[0], 0, one_hop_region, &map);
+        assert_eq!(
+            retreat_army(&mut nations[0], 0, &map, &mut pools),
+            Some(cap)
         );
 
         // Already at Capital returns None.

@@ -199,26 +199,10 @@ pub fn draw_stronghold_bars(map: &MapGrid, theme: &UiTheme) {
     }
 }
 
-/// Draws floating Army Banner pushpins (18x24) and intercept target reticles in world space.
+/// Draws floating Army Banner pushpins (18x24) and live-cluster intercept target reticles in world space.
 /// Nameplate badges are rendered in native screen space by `world_labels::draw_world_labels`.
 pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: Selection) {
     let intercept_color = Color::from_rgba(255, 110, 70, 255);
-
-    let player_intercepts: Vec<(FactionId, usize)> = nations
-        .get(player_faction)
-        .map(|p| {
-            p.armies
-                .iter()
-                .filter_map(|a| match a.order {
-                    ArmyOrder::Intercept {
-                        target_faction,
-                        target_army,
-                    } => Some((target_faction, target_army)),
-                    ArmyOrder::Region(_) => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
 
     for nation in nations {
         if !nation.alive {
@@ -240,7 +224,6 @@ pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: S
                 }
                 _ => false,
             };
-            let is_targeted = !is_player && player_intercepts.contains(&(nation.faction, army.id));
             let pin_pos = banner_pin_pos(army);
 
             // Pushpin stem + flag head.
@@ -263,21 +246,38 @@ pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: S
                     Color::from_rgba(255, 250, 210, 255),
                 );
             }
-            if is_targeted {
-                draw_circle_lines(pin_pos.x, pin_pos.y - 6.0, 14.0, 2.0, intercept_color);
+            if is_player && matches!(army.order, ArmyOrder::Intercept { .. }) {
+                let target = army.banner_world;
+                draw_circle_lines(target.x, target.y, 16.0, 2.0, intercept_color);
                 draw_line(
-                    pin_pos.x - 17.0,
-                    pin_pos.y - 6.0,
-                    pin_pos.x - 11.0,
-                    pin_pos.y - 6.0,
+                    target.x - 20.0,
+                    target.y,
+                    target.x - 12.0,
+                    target.y,
                     2.0,
                     intercept_color,
                 );
                 draw_line(
-                    pin_pos.x + 11.0,
-                    pin_pos.y - 6.0,
-                    pin_pos.x + 17.0,
-                    pin_pos.y - 6.0,
+                    target.x + 12.0,
+                    target.y,
+                    target.x + 20.0,
+                    target.y,
+                    2.0,
+                    intercept_color,
+                );
+                draw_line(
+                    target.x,
+                    target.y - 20.0,
+                    target.x,
+                    target.y - 12.0,
+                    2.0,
+                    intercept_color,
+                );
+                draw_line(
+                    target.x,
+                    target.y + 12.0,
+                    target.x,
+                    target.y + 20.0,
                     2.0,
                     intercept_color,
                 );

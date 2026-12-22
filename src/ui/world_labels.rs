@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::map::grid::{FactionId, MapGrid, RegionId, RegionKind, accent_color};
+use crate::map::grid::{MapGrid, RegionId, RegionKind, accent_color};
 use crate::sim::army::{ArmyOrder, NationState};
 use crate::sim::ecs::UnitPools;
 use crate::ui::banners::banner_pin_pos;
@@ -127,22 +127,6 @@ pub fn draw_world_labels(
     let cutoff_border = Color::from_rgba(255, 130, 60, 255);
     let debug_text_color = Color::from_rgba(245, 240, 210, 255);
 
-    let player_intercepts: Vec<(FactionId, usize)> = nations
-        .get(player_faction)
-        .map(|p| {
-            p.armies
-                .iter()
-                .filter_map(|a| match a.order {
-                    ArmyOrder::Intercept {
-                        target_faction,
-                        target_army,
-                    } => Some((target_faction, target_army)),
-                    ArmyOrder::Region(_) => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
     for nation in nations {
         if !nation.alive {
             continue;
@@ -155,7 +139,7 @@ pub fn draw_world_labels(
                 continue;
             }
 
-            let is_targeted = !is_player && player_intercepts.contains(&(nation.faction, army.id));
+            let is_intercepting = is_player && matches!(army.order, ArmyOrder::Intercept { .. });
             let pin_world = banner_pin_pos(army);
             let badge_screen = camera.world_to_screen(pin_world + vec2(0.0, -16.0), screen_size)
                 - vec2(0.0, ui.px(4.0));
@@ -168,7 +152,7 @@ pub fn draw_world_labels(
             } else {
                 format!("A{}: {} CUT", army.id + 1, army.current)
             };
-            let badge_border = if is_targeted {
+            let badge_border = if is_intercepting {
                 intercept_color
             } else if !army.supplied {
                 cutoff_border

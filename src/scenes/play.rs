@@ -5,10 +5,12 @@ use crate::config::MatchSettings;
 use crate::map::r#gen::generate_map_from;
 use crate::map::grid::{FactionId, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId};
 use crate::map::render::MapRenderer;
-use crate::sim::ai::{MacroAiState, MatchOutcome, check_eliminations, update_macro_ai};
+use crate::sim::ai::{MacroAiState, RmbOrderTarget, resolve_rmb_target, update_macro_ai};
+use crate::sim::rules::{MatchOutcome, check_eliminations};
 use crate::sim::army::{
-    NationState, auto_split_on_deploy, init_nations, move_banner_to_world, order_intercept,
-    recount_rosters, retreat_army, set_force_split, shift_force_split,
+    ArmyOrder, ArmyStance, NationState, auto_split_on_deploy, init_nations, move_banner_to_world,
+    order_intercept, recount_rosters, resolve_intercept_spot, set_faction_stance, set_force_split,
+    shift_force_split, toggle_army_stance,
 };
 use crate::sim::combat::{CombatWorld, step_combat};
 use crate::sim::economy::update_economy;
@@ -65,7 +67,8 @@ impl PlayScene {
         let map = generate_map_from(&settings);
         let renderer = MapRenderer::new(&map);
         let pools = UnitPools::new();
-        let nations = init_nations(&map);
+        let mut nations = init_nations(&map);
+        set_faction_stance(&mut nations[PLAYER_FACTION], ArmyStance::Hold);
         let combat = CombatWorld::new(map.world_width(), map.world_height());
         let nation_count = map.nation_count;
 
@@ -168,17 +171,20 @@ impl PlayScene {
                 HudCommand::SetForceSplit(a1_pct) => {
                     set_force_split(&mut self.nations[PLAYER_FACTION], a1_pct, &mut self.pools);
                 }
-                HudCommand::RetreatArmy { army_idx } => {
-                    retreat_army(
-                        &mut self.nations[PLAYER_FACTION],
-                        army_idx,
-                        &self.map,
-                        &mut self.pools,
-                    );
+                HudCommand::ToggleStance { army_idx } => {
+                    toggle_army_stance(&mut self.nations[PLAYER_FACTION], army_idx);
                 }
                 HudCommand::CancelIntercept { army_idx } => {
                     if let Some(army) = self.nations[PLAYER_FACTION].armies.get_mut(army_idx) {
-                        army.order = crate::sim::army::ArmyOrder::Region(army.banner_region);
+                        if let Some((rid, world, cell)) =
+                            resolve_intercept_spot(&self.map, army.banner_world, army.banner_region)
+                        {
+                            army.banner_region = rid;
+                            army.banner_world = world;
+                            army.banner_cell = cell;
+                        }
+                        army.order = ArmyOrder::Region(army.banner_region);
+                        army.intercept_repath_timer = 0.0;
                         army.flow_dirty = true;
                     }
                 }
@@ -326,15 +332,10 @@ impl Scene<GameCtx> for PlayScene {
                 shift_force_split(&mut self.nations[PLAYER_FACTION], false, &mut self.pools);
             }
 
-            if ctx.input.consume_pressed(GameAction::RetreatArmy)
+            if ctx.input.consume_pressed(GameAction::ToggleStance)
                 && let Some(army_idx) = self.selection.friendly_army()
             {
-                retreat_army(
-                    &mut self.nations[PLAYER_FACTION],
-                    army_idx,
-                    &self.map,
-                    &mut self.pools,
-                );
+                toggle_army_stance(&mut self.nations[PLAYER_FACTION], army_idx);
             }
 
             if ctx.input.consume_pressed(GameAction::BuildRoad)
@@ -354,45 +355,51 @@ impl Scene<GameCtx> for PlayScene {
                     let was_at_capital = self.nations[PLAYER_FACTION].armies[army_idx]
                         .banner_region
                         == self.nations[PLAYER_FACTION].capital_region;
-                    let enemy_target = self
-                        .hovered_banner
-                        .filter(|(f, _)| f.index() != PLAYER_FACTION)
-                        .or_else(|| {
-                            self.hovered_unit_army
-                                .filter(|(f, _)| f.index() != PLAYER_FACTION)
-                        });
-                    if let Some((target_faction, target_army)) = enemy_target {
-                        let target_region =
-                            self.nations[target_faction.index()].armies[target_army].banner_region;
-                        order_intercept(
-                            &mut self.nations[PLAYER_FACTION],
-                            army_idx,
+                    match resolve_rmb_target(
+                        &self.map,
+                        self.world_mouse,
+                        PLAYER_FACTION,
+                        self.hovered_unit_army,
+                    ) {
+                        RmbOrderTarget::InterceptEnemy {
                             target_faction,
                             target_army,
-                            target_region,
-                            &self.map,
-                        );
-                        auto_split_on_deploy(
-                            &mut self.nations[PLAYER_FACTION],
-                            army_idx,
-                            was_at_capital,
-                            target_region,
-                            &mut self.pools,
-                        );
-                    } else if let Some(target_region) = move_banner_to_world(
-                        &mut self.nations[PLAYER_FACTION],
-                        army_idx,
-                        self.world_mouse,
-                        &self.map,
-                        &mut self.pools,
-                    ) {
-                        auto_split_on_deploy(
-                            &mut self.nations[PLAYER_FACTION],
-                            army_idx,
-                            was_at_capital,
-                            target_region,
-                            &mut self.pools,
-                        );
+                            click_world,
+                        } => {
+                            if let Some(target_region) = order_intercept(
+                                &mut self.nations[PLAYER_FACTION],
+                                army_idx,
+                                target_faction,
+                                target_army,
+                                click_world,
+                                &self.map,
+                            ) {
+                                auto_split_on_deploy(
+                                    &mut self.nations[PLAYER_FACTION],
+                                    army_idx,
+                                    was_at_capital,
+                                    target_region,
+                                    &mut self.pools,
+                                );
+                            }
+                        }
+                        RmbOrderTarget::Stronghold(_) | RmbOrderTarget::WorldPoint(_) => {
+                            if let Some(target_region) = move_banner_to_world(
+                                &mut self.nations[PLAYER_FACTION],
+                                army_idx,
+                                self.world_mouse,
+                                &self.map,
+                                &mut self.pools,
+                            ) {
+                                auto_split_on_deploy(
+                                    &mut self.nations[PLAYER_FACTION],
+                                    army_idx,
+                                    was_at_capital,
+                                    target_region,
+                                    &mut self.pools,
+                                );
+                            }
+                        }
                     }
                 } else if self.selection != Selection::None {
                     self.selection = Selection::None;

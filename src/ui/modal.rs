@@ -1,7 +1,7 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::accent_color;
-use crate::sim::ai::MatchOutcome;
+use crate::sim::rules::MatchOutcome;
 use crate::ui::selection::HudCommand;
 
 /// Draws the Victory / Defeat modal overlay scaled with `UiScale`.

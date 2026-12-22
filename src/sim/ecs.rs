@@ -14,7 +14,6 @@ pub enum CombatState {
     Marching,
     Engaging(EntityId),
     Fighting(EntityId),
-    Retreating,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +48,10 @@ pub struct UnitPools {
     /// Remaining seconds of post-landing disembark debuff.
     /// Only inserted for units crossing water or recently landed on non-friendly-Port land.
     pub disembark_debuff: SparseSet<f32>,
+    /// World position where an active `Engaging` chase began, used to bound detour distance.
+    pub engage_origins: SparseSet<Vec2>,
+    /// Elapsed seconds spent `Engaging` without reaching melee range.
+    pub engage_timers: SparseSet<f32>,
 }
 
 impl UnitPools {
@@ -65,6 +68,8 @@ impl UnitPools {
             attack_timers: SparseSet::new(),
             hit_flashes: SparseSet::new(),
             disembark_debuff: SparseSet::new(),
+            engage_origins: SparseSet::new(),
+            engage_timers: SparseSet::new(),
         }
     }
 
@@ -101,6 +106,8 @@ impl UnitPools {
         let attack_timers = &mut self.attack_timers;
         let hit_flashes = &mut self.hit_flashes;
         let disembark_debuff = &mut self.disembark_debuff;
+        let engage_origins = &mut self.engage_origins;
+        let engage_timers = &mut self.engage_timers;
 
         self.despawns.flush(&mut self.allocator, |id| {
             positions.remove(id);
@@ -112,6 +119,8 @@ impl UnitPools {
             attack_timers.remove(id);
             hit_flashes.remove(id);
             disembark_debuff.remove(id);
+            engage_origins.remove(id);
+            engage_timers.remove(id);
         });
     }
 
@@ -126,6 +135,8 @@ impl UnitPools {
         assert_no_leaks(&self.allocator, &self.attack_timers, "attack_timers");
         assert_no_leaks(&self.allocator, &self.hit_flashes, "hit_flashes");
         assert_no_leaks(&self.allocator, &self.disembark_debuff, "disembark_debuff");
+        assert_no_leaks(&self.allocator, &self.engage_origins, "engage_origins");
+        assert_no_leaks(&self.allocator, &self.engage_timers, "engage_timers");
     }
 }
 

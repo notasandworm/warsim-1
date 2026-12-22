@@ -4,3 +4,4 @@ pub mod combat;
 pub mod economy;
 pub mod ecs;
 pub mod events;
+pub mod rules;

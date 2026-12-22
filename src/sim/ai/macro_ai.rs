@@ -1,26 +1,18 @@
 use std::collections::VecDeque;
 
-use coffeebean::toolkit::prelude::{EventQueue, Timer};
+use coffeebean::toolkit::prelude::Timer;
 
 use crate::balance::{
-    AI_AMPHIBIOUS_PENALTY, AI_HOP_DISTANCE_WEIGHT, AI_SIEGE_COMMIT_BONUS, AI_TARGET_COMMIT_BONUS,
-    AI_UNREACHABLE_HOPS, CAPITULATION_REGION_RATIO, NEUTRAL_STRONGHOLD_HP,
+    AI_AMPHIBIOUS_PENALTY, AI_HOP_DISTANCE_WEIGHT, AI_SIEGE_COMMIT_BONUS,
+    AI_SUPPLY_CUTOFF_MAX_BONUS, AI_SUPPLY_CUTOFF_MINE_BONUS, AI_SUPPLY_CUTOFF_REGION_BONUS,
+    AI_TARGET_COMMIT_BONUS, AI_UNREACHABLE_HOPS, MOVE_DISENGAGE_DURATION,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{FactionId, MapGrid, RegionId, RegionKind};
 use crate::sim::army::{
-    BuildOrder, NationState, move_banner, recompute_army_supply, recount_rosters, retreat_army,
-    set_force_split,
+    BuildOrder, NationState, move_banner, recompute_army_supply, recount_rosters, set_force_split,
 };
-use crate::sim::ecs::{ArmyLink, UnitPools};
-use crate::sim::events::GameEvent;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MatchOutcome {
-    Ongoing,
-    Victory(FactionId),
-    Defeat,
-}
+use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
 #[derive(Clone, Copy, Debug)]
 pub struct AiPersonality {
@@ -129,6 +121,88 @@ fn graph_distances_from(map: &MapGrid, start: RegionId) -> Vec<u32> {
     dist
 }
 
+/// Estimates the supply-cutoff reward for capturing `blocked_rid` from `enemy_faction`.
+/// Runs a lightweight Region Graph BFS from `enemy_cap` skipping `blocked_rid` and sums
+/// values of supplied enemy regions (and Mines) that would lose supply.
+fn supply_cutoff_bonus(
+    map: &MapGrid,
+    enemy_faction: FactionId,
+    enemy_cap: RegionId,
+    blocked_rid: RegionId,
+    greed: f32,
+) -> f32 {
+    let blocked = map.region(blocked_rid);
+    if blocked_rid == enemy_cap || !blocked.supplied {
+        return 0.0;
+    }
+
+    // Leaf pre-check: a region with no built Port and fewer than 2 supplied enemy neighbors
+    // cannot disconnect any other supplied region from the enemy Capital.
+    let has_built_port = blocked.port.is_some_and(|p| p.built);
+    let supplied_enemy_neighbors = map
+        .supply_neighbors(blocked_rid)
+        .filter(|&n| {
+            let nr = map.region(n);
+            nr.owner == Some(enemy_faction) && nr.supplied
+        })
+        .count();
+    if !has_built_port && supplied_enemy_neighbors < 2 {
+        return 0.0;
+    }
+
+    let region_count = map.regions.len();
+    let mut visited = vec![false; region_count];
+    let mut queue = VecDeque::new();
+    visited[enemy_cap as usize] = true;
+    queue.push_back(enemy_cap);
+
+    while let Some(curr) = queue.pop_front() {
+        for n in map.supply_neighbors(curr) {
+            if n == blocked_rid || visited[n as usize] {
+                continue;
+            }
+            let nr = map.region(n);
+            if nr.owner == Some(enemy_faction) && nr.supplied {
+                visited[n as usize] = true;
+                queue.push_back(n);
+            }
+        }
+
+        if let Some(port) = map.region(curr).port
+            && port.built
+        {
+            let wb_id = port.water_body_id;
+            for r in &map.regions {
+                if r.id != blocked_rid
+                    && !visited[r.id as usize]
+                    && r.owner == Some(enemy_faction)
+                    && r.supplied
+                    && r.port.is_some_and(|p| p.built && p.water_body_id == wb_id)
+                {
+                    visited[r.id as usize] = true;
+                    queue.push_back(r.id);
+                }
+            }
+        }
+    }
+
+    let mut bonus = 0.0;
+    for r in &map.regions {
+        if r.id != blocked_rid
+            && r.owner == Some(enemy_faction)
+            && r.supplied
+            && !visited[r.id as usize]
+        {
+            bonus += if r.kind == RegionKind::Mine {
+                AI_SUPPLY_CUTOFF_MINE_BONUS * greed
+            } else {
+                AI_SUPPLY_CUTOFF_REGION_BONUS
+            };
+        }
+    }
+    bonus.min(AI_SUPPLY_CUTOFF_MAX_BONUS)
+}
+
 /// Runs staggered utility-scoring Macro AI for each enabled, alive nation.
 pub fn update_macro_ai(
     dt: f32,
@@ -154,6 +228,7 @@ pub fn update_macro_ai(
         let active_factions = nations.len().min(MAX_FACTIONS);
         let region_count = map.regions.len();
         let mut units_in_region = vec![[0u16; MAX_FACTIONS]; region_count];
+        let mut army_region_counts = vec![vec![0u16; region_count]; nations[fi].armies.len()];
 
         for (id, unit) in pools.units.iter() {
             let Some(&pos) = pools.positions.get(id) else {
@@ -163,9 +238,18 @@ pub fn update_macro_ai(
             if ufi >= active_factions {
                 continue;
             }
+            let land_rid = map.region_at_world(pos);
+            if unit.faction == brain.faction
+                && let Some(rid) = land_rid
+                && let Some(ArmyLink::Army(a_idx)) = pools.army_links.get(id).copied()
+                && let Some(counts) = army_region_counts.get_mut(a_idx)
+            {
+                counts[rid as usize] = counts[rid as usize].saturating_add(1);
+            }
+
             // If a unit is crossing a Sea Lane (`region_at_world == None`), attribute it to its
             // Army's `banner_region` so defending Macro AI detects incoming naval threats.
-            let rid_opt = map.region_at_world(pos).or_else(|| {
+            let rid_opt = land_rid.or_else(|| {
                 if !nations[ufi].alive {
                     return None;
                 }
@@ -298,7 +382,10 @@ pub fn update_macro_ai(
                         } else {
                             0.0
                         };
-                        base + opp_bonus
+                        let enemy_cap = nations[enemy_faction.index()].capital_region;
+                        let cutoff =
+                            supply_cutoff_bonus(map, enemy_faction, enemy_cap, rid, p.greed);
+                        base + opp_bonus + cutoff
                     }
                 };
 
@@ -359,19 +446,66 @@ pub fn update_macro_ai(
         let army1_target = targets[0];
         let army2_target = targets[1];
 
-        for a_idx in 0..nation.armies.len().min(2) {
-            let cur_region = nation.armies[a_idx].banner_region;
-            let ri = cur_region as usize;
-            let my_here = units_in_region[ri][fi];
-            let enemy_here: u16 = (0..active_factions)
-                .filter(|&f| f != fi)
-                .map(|f| units_in_region[ri][f])
-                .sum();
+        for (a_idx, &target) in targets.iter().enumerate().take(nation.armies.len().min(2)) {
+            let dominant_region = army_region_counts.get(a_idx).and_then(|counts| {
+                counts
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &c)| c > 0)
+                    .max_by_key(|&(_, &c)| c)
+                    .map(|(rid, _)| rid as RegionId)
+            });
 
-            if enemy_here > my_here.saturating_mul(2) && my_here < 6 && cur_region != my_cap {
-                retreat_army(nation, a_idx, map, pools);
-            } else {
-                move_banner(nation, a_idx, targets[a_idx], map);
+            let mut ordered_target = target;
+            let mut triggered_fallback = false;
+            if let Some(real_rid) = dominant_region {
+                let my_here = units_in_region[real_rid as usize][fi];
+                let enemy_here: u16 = (0..active_factions)
+                    .filter(|&f| f != fi)
+                    .map(|f| units_in_region[real_rid as usize][f])
+                    .sum();
+
+                if real_rid != my_cap
+                    && my_here > 0
+                    && my_here < 6
+                    && enemy_here > my_here.saturating_mul(2)
+                {
+                    let fallback_rid = map
+                        .navigable_neighbors(real_rid)
+                        .filter(|&n| map.region(n).owner == Some(brain.faction))
+                        .max_by_key(|&n| {
+                            let enemy_in_n: u16 = (0..active_factions)
+                                .filter(|&f| f != fi)
+                                .map(|f| units_in_region[n as usize][f])
+                                .sum();
+                            (
+                                enemy_in_n == 0,
+                                std::cmp::Reverse(enemy_in_n),
+                                std::cmp::Reverse(dist_from_cap[n as usize]),
+                            )
+                        })
+                        .unwrap_or(my_cap);
+                    ordered_target = fallback_rid;
+                    triggered_fallback = true;
+                }
+            }
+
+            move_banner(nation, a_idx, ordered_target, map);
+            if triggered_fallback {
+                nation.armies[a_idx].disengage_timer = MOVE_DISENGAGE_DURATION;
+                for (id, unit) in pools.units.iter() {
+                    if unit.faction == brain.faction
+                        && pools.army_links.get(id) == Some(&ArmyLink::Army(a_idx))
+                        && matches!(
+                            pools.combat_states.get(id),
+                            Some(CombatState::Engaging(_) | CombatState::Fighting(_))
+                        )
+                    {
+                        pools.combat_states.insert(id, CombatState::Marching);
+                        pools.engage_origins.remove(id);
+                        pools.engage_timers.remove(id);
+                    }
+                }
             }
         }
 
@@ -456,102 +590,6 @@ pub fn update_macro_ai(
     }
 }
 
-fn eliminate_nation(
-    faction: FactionId,
-    map: &mut MapGrid,
-    nations: &mut [NationState],
-    pools: &mut UnitPools,
-    events: &mut EventQueue<GameEvent>,
-) {
-    let fi = faction.index();
-    nations[fi].alive = false;
-    nations[fi].gold = 0.0;
-    nations[fi].last_income_per_sec = 0.0;
-
-    for region in &mut map.regions {
-        if region.owner == Some(faction) {
-            region.owner = None;
-            region.supplied = false;
-            region.mine_ramp = 0.0;
-            region.stronghold_max_hp = NEUTRAL_STRONGHOLD_HP;
-            region.stronghold_hp = NEUTRAL_STRONGHOLD_HP;
-        }
-    }
-
-    let doomed: Vec<_> = pools
-        .units
-        .iter()
-        .filter_map(|(id, u)| if u.faction == faction { Some(id) } else { None })
-        .collect();
-    for id in doomed {
-        pools.queue_despawn(id);
-    }
-    pools.flush_despawns();
-
-    events.send(GameEvent::NationEliminated { faction });
-}
-
-/// Checks Capital-capture defeat and AI-only anti-mop-up capitulation rules.
-/// Returns `Some(winner)` when only 1 nation remains alive.
-pub fn check_eliminations(
-    map: &mut MapGrid,
-    nations: &mut [NationState],
-    pools: &mut UnitPools,
-    events: &mut EventQueue<GameEvent>,
-    human_faction: Option<FactionId>,
-) -> Option<FactionId> {
-    let total_regions = map.regions.len().max(1);
-    let neutral_count = map.regions.iter().filter(|r| r.owner.is_none()).count();
-    let expansion_over = neutral_count <= total_regions / 3;
-
-    let mut any_eliminated = false;
-
-    for fi in 0..nations.len() {
-        if !nations[fi].alive {
-            continue;
-        }
-        let faction = nations[fi].faction;
-        let cap_lost = map.region(nations[fi].capital_region).owner != Some(faction);
-
-        let owned_regions = map
-            .regions
-            .iter()
-            .filter(|r| r.owner == Some(faction))
-            .count();
-        let owned_mines = map
-            .regions
-            .iter()
-            .filter(|r| r.owner == Some(faction) && r.kind == RegionKind::Mine)
-            .count();
-        let capitulated = human_faction != Some(faction)
-            && expansion_over
-            && owned_mines == 0
-            && (owned_regions as f32 / total_regions as f32) < CAPITULATION_REGION_RATIO;
-
-        if cap_lost || capitulated {
-            eliminate_nation(faction, map, nations, pools, events);
-            any_eliminated = true;
-        }
-    }
-
-    if any_eliminated {
-        map.recompute_supply();
-        recompute_army_supply(map, nations);
-        events.send(GameEvent::SupplyUpdated);
-    }
-
-    let alive: Vec<FactionId> = nations
-        .iter()
-        .filter(|n| n.alive)
-        .map(|n| n.faction)
-        .collect();
-    if alive.len() == 1 {
-        Some(alive[0])
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,105 +597,9 @@ mod tests {
     use crate::sim::army::init_nations;
     use crate::sim::combat::{CombatWorld, step_combat};
     use crate::sim::economy::update_economy;
-    use crate::sim::ecs::ArmyLink;
-    use coffeebean::toolkit::prelude::{SimpleRng, vec2};
-
-    #[test]
-    fn test_capital_capture_eliminates_nation_and_clears_units() {
-        let mut map = generate_map(42);
-        let mut nations = init_nations(&map);
-        let mut pools = UnitPools::new();
-        let mut events = EventQueue::new();
-
-        let f1_cap = nations[1].capital_region;
-        let extra = map.regions.iter().find(|r| r.owner.is_none()).unwrap().id;
-        map.region_mut(extra).owner = Some(FactionId(1));
-
-        pools.spawn_unit(FactionId(1), vec2(40.0, 40.0), ArmyLink::Army(0));
-        pools.spawn_unit(FactionId(1), vec2(46.0, 40.0), ArmyLink::Reserve);
-
-        // Capture Faction 1's Capital.
-        map.region_mut(f1_cap).owner = Some(FactionId(0));
-        check_eliminations(&mut map, &mut nations, &mut pools, &mut events, None);
-
-        assert!(!nations[1].alive);
-        assert_eq!(
-            map.region(extra).owner,
-            None,
-            "remaining regions must turn neutral"
-        );
-        assert_eq!(
-            pools.units.len(),
-            0,
-            "eliminated nation units must be cleared"
-        );
-        pools.audit_no_leaks();
-
-        events.flip();
-        assert!(events.iter().any(|e| matches!(
-            e,
-            GameEvent::NationEliminated {
-                faction: FactionId(1)
-            }
-        )));
-    }
-
-    #[test]
-    fn test_anti_mop_up_capitulation_triggers_after_expansion() {
-        let mut map = generate_map(55);
-        let mut nations = init_nations(&map);
-        let mut pools = UnitPools::new();
-        let mut events = EventQueue::new();
-
-        // Assign nearly all regions so expansion_over is true, leaving Faction 2 with only 1 Capital (0 Mines, <15%).
-        let f2_cap = nations[2].capital_region;
-        for r in &mut map.regions {
-            if r.id != f2_cap && r.owner.is_none() {
-                r.owner = Some(FactionId(0));
-            }
-        }
-        assert!(map.region(f2_cap).owner == Some(FactionId(2)));
-
-        check_eliminations(&mut map, &mut nations, &mut pools, &mut events, None);
-        assert!(
-            !nations[2].alive,
-            "nation with 0 mines and <15% map should capitulate"
-        );
-    }
-
-    #[test]
-    fn test_human_player_never_auto_capitulates_while_holding_capital() {
-        let mut map = generate_map(55);
-        let mut nations = init_nations(&map);
-        let mut pools = UnitPools::new();
-        let mut events = EventQueue::new();
-
-        // Give nearly all neutral regions to Faction 1 so expansion_over is true,
-        // leaving Faction 0 (human) and Faction 2 (AI) with only their Capitals (0 Mines, <15% map).
-        let f0_cap = nations[0].capital_region;
-        let f2_cap = nations[2].capital_region;
-        for r in &mut map.regions {
-            if r.id != f0_cap && r.id != f2_cap && r.owner.is_none() {
-                r.owner = Some(FactionId(1));
-            }
-        }
-
-        check_eliminations(
-            &mut map,
-            &mut nations,
-            &mut pools,
-            &mut events,
-            Some(FactionId(0)),
-        );
-        assert!(
-            nations[0].alive,
-            "human player must not auto-capitulate while holding their capital"
-        );
-        assert!(
-            !nations[2].alive,
-            "AI nation with 0 mines and <15% map should still capitulate"
-        );
-    }
+    use crate::sim::events::GameEvent;
+    use crate::sim::rules::check_eliminations;
+    use coffeebean::toolkit::prelude::{EventQueue, SimpleRng};
 
     #[test]
     fn test_four_ai_skirmish_expands_clashes_and_keeps_ecs_clean() {
@@ -967,6 +909,149 @@ mod tests {
             "expected at least one region to change owner"
         );
         assert!(alive_count >= 1, "expected at least one nation alive");
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_macro_ai_prefers_supply_cutoff_chokepoint_over_equal_leaf() {
+        use crate::map::grid::{ConnectionKind, Region, RegionConnection};
+
+        let mut map = MapGrid::new(40, 20);
+        let mk_region = |id: RegionId,
+                         cell: (usize, usize),
+                         kind: RegionKind,
+                         owner: Option<FactionId>,
+                         neighbors: &[RegionId]| {
+            Region {
+                id,
+                center_cell: cell,
+                center_world: map.cell_to_world_center(cell.0, cell.1),
+                kind,
+                owner,
+                supplied: false,
+                stronghold_hp: 100.0,
+                stronghold_max_hp: 100.0,
+                mine_ramp: 0.0,
+                cell_count: 16,
+                landmass_id: 0,
+                is_coastal: false,
+                coastal_water_bodies: Vec::new(),
+                port: None,
+                connections: neighbors
+                    .iter()
+                    .map(|&neighbor| RegionConnection {
+                        neighbor,
+                        kind: ConnectionKind::Land,
+                    })
+                    .collect(),
+            }
+        };
+
+        // R0 (F0 Cap) connects equally to R1 and R2 (both F1 Standard).
+        // R3 (F1 Cap) connects to both R1 and R2, while R4 (F1 Mine) connects ONLY through R1.
+        let regions = vec![
+            mk_region(0, (5, 10), RegionKind::Capital, Some(FactionId(0)), &[1, 2]),
+            mk_region(1, (15, 5), RegionKind::Standard, Some(FactionId(1)), &[0, 3, 4]),
+            mk_region(2, (15, 15), RegionKind::Standard, Some(FactionId(1)), &[0, 3]),
+            mk_region(3, (25, 10), RegionKind::Capital, Some(FactionId(1)), &[1, 2]),
+            mk_region(4, (15, 0), RegionKind::Mine, Some(FactionId(1)), &[1]),
+        ];
+        map.regions = regions;
+        map.nation_count = 2;
+        map.recompute_supply();
+
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, 2, 1);
+        ai.brains[0].enabled = true;
+        ai.brains[1].enabled = false;
+
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(
+            nations[0].armies[0].banner_region, 1,
+            "AI should prefer chokepoint R1 (cuts off Mine R4) over equal leaf R2"
+        );
+    }
+
+    #[test]
+    fn test_macro_ai_outnumbered_fallback_uses_real_unit_position_and_disengages() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, nations.len(), 42);
+        for brain in &mut ai.brains {
+            brain.enabled = brain.faction == FactionId(0);
+        }
+
+        let cap = nations[0].capital_region;
+        let front_reg = map
+            .navigable_neighbors(cap)
+            .next()
+            .expect("capital has navigable neighbor");
+        map.region_mut(front_reg).owner = Some(FactionId(0));
+        map.region_mut(front_reg).supplied = true;
+
+        let quiet_reg = map
+            .regions
+            .iter()
+            .find(|r| r.id != cap && r.id != front_reg && !map.has_neighbor(r.id, front_reg))
+            .expect("map has quiet region away from front")
+            .id;
+
+        // Banner is parked on quiet_reg (0 enemies there), while Army 0's real units are
+        // outnumbered 10-to-3 in front_reg (adjacent to owned Capital).
+        move_banner(&mut nations[0], 0, quiet_reg, &map);
+        let front_pos = map.region(front_reg).center_world;
+        assert_eq!(map.region_at_world(front_pos), Some(front_reg));
+
+        let mut enemy0 = None;
+        for i in 0..10 {
+            let e = pools.spawn_unit(
+                FactionId(1),
+                front_pos + coffeebean::toolkit::prelude::vec2((i as f32) * 0.5, 2.0),
+                ArmyLink::Army(0),
+            );
+            if enemy0.is_none() {
+                enemy0 = Some(e);
+            }
+        }
+        let enemy0 = enemy0.unwrap();
+
+        let mut friendly_ids = Vec::new();
+        for i in 0..3 {
+            let f = pools.spawn_unit(
+                FactionId(0),
+                front_pos + coffeebean::toolkit::prelude::vec2((i as f32) * 0.5, -2.0),
+                ArmyLink::Army(0),
+            );
+            friendly_ids.push(f);
+        }
+        pools
+            .combat_states
+            .insert(friendly_ids[0], CombatState::Fighting(enemy0));
+        pools.engage_origins.insert(friendly_ids[0], front_pos);
+        pools.engage_timers.insert(friendly_ids[0], 0.4);
+
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+
+        assert_eq!(
+            nations[0].armies[0].banner_region, cap,
+            "outnumbered Army 0 should regroup to safe adjacent owned Capital based on real unit position"
+        );
+        assert!(
+            nations[0].armies[0].disengage_timer > 0.0,
+            "outnumbered fallback should set disengage_timer"
+        );
+        assert_eq!(
+            pools.combat_states.get(friendly_ids[0]),
+            Some(&CombatState::Marching),
+            "fallback should disengage fighting units back to Marching"
+        );
+        assert!(
+            pools.engage_origins.get(friendly_ids[0]).is_none()
+                && pools.engage_timers.get(friendly_ids[0]).is_none(),
+            "fallback disengage should clear chase tracking sparse sets"
+        );
         pools.audit_no_leaks();
     }
 }

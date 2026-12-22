@@ -36,7 +36,7 @@ pub enum HudCommand {
     #[allow(dead_code)]
     ClearSelection,
     SetForceSplit(u8),
-    RetreatArmy {
+    ToggleStance {
         army_idx: usize,
     },
     CancelIntercept {
@@ -56,7 +56,6 @@ pub enum HudCommand {
 pub struct ArmyUnitBreakdown {
     pub marching: usize,
     pub fighting: usize,
-    pub retreating: usize,
     pub embarked: usize,
 }
 
@@ -86,7 +85,6 @@ pub fn compute_army_breakdown(
             continue;
         }
         match pools.combat_states.get(id).copied() {
-            Some(CombatState::Retreating) => breakdown.retreating += 1,
             Some(CombatState::Engaging(_)) | Some(CombatState::Fighting(_)) => {
                 breakdown.fighting += 1;
             }
@@ -147,7 +145,6 @@ mod tests {
         let u_march = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(0));
         let u_engage = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(0));
         let u_fight = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(0));
-        let u_retreat = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(0));
         let u_water = pools.spawn_unit(FactionId(0), water_pos, ArmyLink::Army(0));
         let _u_other_army = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(1));
 
@@ -160,9 +157,6 @@ mod tests {
             .insert(u_fight, CombatState::Fighting(target));
         pools
             .combat_states
-            .insert(u_retreat, CombatState::Retreating);
-        pools
-            .combat_states
             .insert(u_water, CombatState::Fighting(target));
 
         let b = compute_army_breakdown(&map, &pools, FactionId(0), 0);
@@ -171,7 +165,6 @@ mod tests {
             ArmyUnitBreakdown {
                 marching: 1,
                 fighting: 2,
-                retreating: 1,
                 embarked: 1,
             }
         );

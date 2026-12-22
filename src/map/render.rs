@@ -4,6 +4,7 @@ use crate::map::grid::{
     CELL_SIZE, FactionId, MapGrid, RegionId, RegionKind, Terrain, TileOverlay, accent_color,
     territory_color,
 };
+use crate::ui::icons::{IconAtlas, IconId};
 
 const RIVER_COLOR: Color = Color {
     r: 0.24,
@@ -417,11 +418,12 @@ impl MapRenderer {
         }
     }
 
-    /// Draws Capitals (48x48), Strongholds (36x36), Mines (24x24), hover/selection frames, and Ports.
+    /// Draws Capitals (48x48), Strongholds (36x36), Mines, hover/selection frames, and Ports.
     pub fn draw_structures(
         map: &MapGrid,
         hovered_region: Option<RegionId>,
         selected_region: Option<RegionId>,
+        icons: Option<&IconAtlas>,
     ) {
         for region in &map.regions {
             let center = region.center_world;
@@ -472,14 +474,10 @@ impl MapRenderer {
                     draw_rectangle(center.x - 7.0, center.y - 7.0, 14.0, 14.0, accent);
                 }
                 RegionKind::Mine => {
-                    // Stronghold footprint (36x36) behind the gold mine marker (24x24).
+                    // Stronghold footprint (36x36) behind the Mine icon (or procedural gold marker).
                     let sh_size = 36.0;
                     let sh_half = sh_size * 0.5;
-                    let mine_color = if region.owner.is_some() && !region.supplied {
-                        Color::from_rgba(128, 108, 56, 255)
-                    } else {
-                        Color::from_rgba(242, 198, 66, 255)
-                    };
+                    let cutoff = region.owner.is_some() && !region.supplied;
                     draw_rectangle(
                         center.x - sh_half,
                         center.y - sh_half,
@@ -495,23 +493,37 @@ impl MapRenderer {
                         2.0,
                         accent,
                     );
-                    let m_size = 24.0;
-                    let m_half = m_size * 0.5;
-                    draw_rectangle(
-                        center.x - m_half,
-                        center.y - m_half,
-                        m_size,
-                        m_size,
-                        mine_color,
-                    );
-                    draw_rectangle_lines(
-                        center.x - m_half,
-                        center.y - m_half,
-                        m_size,
-                        m_size,
-                        1.5,
-                        Color::from_rgba(32, 26, 16, 255),
-                    );
+                    if let Some(atlas) = icons {
+                        let tint = if cutoff {
+                            Color::from_rgba(145, 130, 95, 255)
+                        } else {
+                            WHITE
+                        };
+                        atlas.draw_centered(IconId::Mine, center, 28.0, tint);
+                    } else {
+                        let mine_color = if cutoff {
+                            Color::from_rgba(128, 108, 56, 255)
+                        } else {
+                            Color::from_rgba(242, 198, 66, 255)
+                        };
+                        let m_size = 24.0;
+                        let m_half = m_size * 0.5;
+                        draw_rectangle(
+                            center.x - m_half,
+                            center.y - m_half,
+                            m_size,
+                            m_size,
+                            mine_color,
+                        );
+                        draw_rectangle_lines(
+                            center.x - m_half,
+                            center.y - m_half,
+                            m_size,
+                            m_size,
+                            1.5,
+                            Color::from_rgba(32, 26, 16, 255),
+                        );
+                    }
                 }
             }
 
@@ -538,7 +550,7 @@ impl MapRenderer {
             // Coastal Port marker (unbuilt wooden dock outline vs. built faction harbor icon).
             if let Some(port) = region.port {
                 let pw = port.world;
-                let s = 14.0;
+                let s = 18.0;
                 let half = s * 0.5;
                 if port.built {
                     draw_rectangle(
@@ -549,23 +561,26 @@ impl MapRenderer {
                         Color::from_rgba(24, 34, 42, 240),
                     );
                     draw_rectangle_lines(pw.x - half, pw.y - half, s, s, 2.0, accent);
-                    // Anchor / mast cross inside built harbor.
-                    draw_line(
-                        pw.x,
-                        pw.y - 4.0,
-                        pw.x,
-                        pw.y + 4.0,
-                        1.5,
-                        Color::from_rgba(235, 242, 246, 255),
-                    );
-                    draw_line(
-                        pw.x - 4.0,
-                        pw.y - 1.0,
-                        pw.x + 4.0,
-                        pw.y - 1.0,
-                        1.5,
-                        Color::from_rgba(235, 242, 246, 255),
-                    );
+                    if let Some(atlas) = icons {
+                        atlas.draw_centered(IconId::Port, pw, 14.0, WHITE);
+                    } else {
+                        draw_line(
+                            pw.x,
+                            pw.y - 4.0,
+                            pw.x,
+                            pw.y + 4.0,
+                            1.5,
+                            Color::from_rgba(235, 242, 246, 255),
+                        );
+                        draw_line(
+                            pw.x - 4.0,
+                            pw.y - 1.0,
+                            pw.x + 4.0,
+                            pw.y - 1.0,
+                            1.5,
+                            Color::from_rgba(235, 242, 246, 255),
+                        );
+                    }
                 } else if is_hovered {
                     draw_rectangle(
                         pw.x - half + 1.0,
@@ -582,6 +597,14 @@ impl MapRenderer {
                         1.5,
                         Color::from_rgba(218, 198, 152, 220),
                     );
+                    if let Some(atlas) = icons {
+                        atlas.draw_centered(
+                            IconId::Port,
+                            pw,
+                            13.0,
+                            Color::from_rgba(235, 224, 196, 175),
+                        );
+                    }
                 }
             }
         }

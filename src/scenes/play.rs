@@ -686,6 +686,7 @@ impl Scene<GameCtx> for PlayScene {
             &self.map,
             self.hovered_region,
             self.hud_state.selection.province(),
+            ctx.icons.as_ref(),
         );
         draw_units(
             &self.map,
@@ -694,7 +695,14 @@ impl Scene<GameCtx> for PlayScene {
             Some(self.hud_state.selection.active_army),
         );
         draw_stronghold_bars(&self.map, &ctx.theme);
-        draw_banners(&self.nations, PLAYER_FACTION, self.hud_state.selection);
+        draw_banners(
+            &self.nations,
+            &self.pools,
+            PLAYER_FACTION,
+            self.hud_state.selection,
+            self.hud_state.order_pulse.as_ref(),
+            ctx.icons.as_ref(),
+        );
         if self.debug_overlay {
             draw_debug_overlay(&self.map, &self.nations, &self.pools, PLAYER_FACTION);
         }
@@ -740,6 +748,7 @@ impl Scene<GameCtx> for PlayScene {
             self.hud_state.selection,
             self.hovered_region,
             self.debug_overlay,
+            ctx.icons.as_ref(),
             &ctx.fonts,
             &ctx.theme,
         );

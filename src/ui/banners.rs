@@ -3,7 +3,9 @@ use coffeebean::toolkit::prelude::*;
 use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, UnitPools};
-use crate::ui::selection::HudSelection;
+use crate::ui::debug_overlay::army_centroid;
+use crate::ui::icons::{IconAtlas, IconId};
+use crate::ui::selection::{HudSelection, OrderPulse};
 
 /// World-space position of an Army's floating Banner pushpin.
 pub fn banner_pin_pos(army: &Army) -> Vec2 {
@@ -11,10 +13,10 @@ pub fn banner_pin_pos(army: &Army) -> Vec2 {
     army.banner_world + vec2(offset_x, -26.0)
 }
 
-/// Generous world-space hit rectangle covering both the flag head and nameplate badge.
+/// Generous world-space hit rectangle covering the Banner pole, cloth, and badge.
 pub fn banner_hit_rect(army: &Army) -> Rect {
     let pin = banner_pin_pos(army);
-    Rect::new(pin.x - 28.0, pin.y - 36.0, 56.0, 50.0)
+    Rect::new(pin.x - 24.0, pin.y - 34.0, 48.0, 52.0)
 }
 
 /// Returns `(faction, army_idx)` if `world_pos` hits a visible Army Banner pin.
@@ -199,11 +201,66 @@ pub fn draw_stronghold_bars(map: &MapGrid, theme: &UiTheme) {
     }
 }
 
-/// Draws floating Army Banner pushpins (18x24) and live-cluster intercept target reticles in world space.
-/// Nameplate badges are rendered in native screen space by `world_labels::draw_world_labels`.
-pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: HudSelection) {
-    let intercept_color = Color::from_rgba(255, 110, 70, 255);
+fn draw_dashed_order_line(from: Vec2, to: Vec2, color: Color) {
+    let delta = to - from;
+    let dist = delta.length();
+    if dist <= 24.0 {
+        return;
+    }
+    let dir = delta / dist;
+    let dash = 10.0;
+    let gap = 8.0;
+    let mut d = 8.0;
+    while d < dist - 8.0 {
+        let end = (d + dash).min(dist - 6.0);
+        let a = from + dir * d;
+        let b = from + dir * end;
+        draw_line(a.x, a.y, b.x, b.y, 2.0, color);
+        d += dash + gap;
+    }
+}
 
+/// Draws layered faction Banner sprites, selected-army dashed order feedback line,
+/// right-click confirmation pulse, and intercept target reticles in world space.
+/// Nameplate badges and army numbers are rendered in native screen space by `world_labels::draw_world_labels`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_banners(
+    nations: &[NationState],
+    pools: &UnitPools,
+    player_faction: usize,
+    selection: HudSelection,
+    order_pulse: Option<&OrderPulse>,
+    icons: Option<&IconAtlas>,
+) {
+    let intercept_color = Color::from_rgba(255, 110, 70, 255);
+    let selected_halo_fill = Color::from_rgba(255, 248, 200, 48);
+    let selected_halo_ring = Color::from_rgba(255, 248, 200, 235);
+
+    // 1. Subtle order line from the active friendly Army's live centroid to its Banner.
+    if let Some(player) = nations.get(player_faction)
+        && player.alive
+        && let Some(active) = player.armies.get(selection.active_army)
+        && let Some(centroid) = army_centroid(pools, player.faction, active.id)
+    {
+        let base_col = if matches!(active.order, ArmyOrder::Intercept { .. }) {
+            intercept_color
+        } else {
+            accent_color(Some(player.faction))
+        };
+        let line_col = Color::new(base_col.r, base_col.g, base_col.b, 0.55);
+        draw_dashed_order_line(centroid, active.banner_world, line_col);
+    }
+
+    // 2. Expanding right-click order pulse.
+    if let Some(pulse) = order_pulse {
+        let t = (pulse.elapsed / pulse.duration.max(0.01)).clamp(0.0, 1.0);
+        let radius = 8.0 + 22.0 * t;
+        let alpha = 0.85 * (1.0 - t);
+        let col = Color::new(pulse.color.r, pulse.color.g, pulse.color.b, alpha);
+        draw_circle_lines(pulse.world_pos.x, pulse.world_pos.y, radius, 2.5, col);
+    }
+
+    // 3. Banner sprites & intercept reticles.
     for nation in nations {
         if !nation.alive {
             continue;
@@ -223,27 +280,43 @@ pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: H
                 selection.enemy_army() == Some((nation.faction, army.id))
             };
             let pin_pos = banner_pin_pos(army);
+            let sprite_center = pin_pos + vec2(0.0, -4.0);
 
-            // Pushpin stem + flag head.
-            draw_line(
-                pin_pos.x,
-                pin_pos.y + 12.0,
-                pin_pos.x,
-                pin_pos.y - 12.0,
-                2.0,
-                Color::from_rgba(24, 22, 20, 235),
-            );
-            draw_rectangle(pin_pos.x - 9.0, pin_pos.y - 12.0, 18.0, 12.0, color);
-            if is_selected {
-                draw_rectangle_lines(
-                    pin_pos.x - 10.5,
-                    pin_pos.y - 13.5,
-                    21.0,
-                    15.0,
+            if let Some(atlas) = icons {
+                if is_selected {
+                    draw_circle(sprite_center.x, sprite_center.y, 20.0, selected_halo_fill);
+                    draw_circle_lines(
+                        sprite_center.x,
+                        sprite_center.y,
+                        20.0,
+                        2.0,
+                        selected_halo_ring,
+                    );
+                }
+                atlas.draw_centered(IconId::BannerPole, sprite_center, 38.0, WHITE);
+                atlas.draw_centered(IconId::BannerCloth, sprite_center, 38.0, color);
+            } else {
+                draw_line(
+                    pin_pos.x,
+                    pin_pos.y + 12.0,
+                    pin_pos.x,
+                    pin_pos.y - 12.0,
                     2.0,
-                    Color::from_rgba(255, 250, 210, 255),
+                    Color::from_rgba(24, 22, 20, 235),
                 );
+                draw_rectangle(pin_pos.x - 9.0, pin_pos.y - 12.0, 18.0, 12.0, color);
+                if is_selected {
+                    draw_rectangle_lines(
+                        pin_pos.x - 10.5,
+                        pin_pos.y - 13.5,
+                        21.0,
+                        15.0,
+                        2.0,
+                        selected_halo_ring,
+                    );
+                }
             }
+
             if is_player && matches!(army.order, ArmyOrder::Intercept { .. }) {
                 let target = army.banner_world;
                 draw_circle_lines(target.x, target.y, 16.0, 2.0, intercept_color);

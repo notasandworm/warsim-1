@@ -1,3 +1,10 @@
+pub mod army_dock;
+pub mod army_panel;
 pub mod banners;
 pub mod debug_overlay;
 pub mod hud;
+pub mod modal;
+pub mod province_panel;
+pub mod selection;
+pub mod top_bar;
+pub mod world_labels;

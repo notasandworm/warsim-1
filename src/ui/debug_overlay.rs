@@ -10,7 +10,6 @@ use coffeebean::toolkit::prelude::*;
 use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
-use crate::ui::banners::banner_pin_pos;
 
 const BLUEPRINT_LINE_COLOR: Color = Color {
     r: 0.92,
@@ -62,7 +61,6 @@ impl ArmyDebugStats {
 
 /// Returns a short label for the most common `CombatState` among live soldiers
 /// belonging to `(faction, army_idx)`, or `"Idle"` if the Army has no live units.
-#[allow(dead_code)]
 pub fn dominant_combat_state_label(
     pools: &UnitPools,
     faction: FactionId,
@@ -150,14 +148,13 @@ fn draw_arrow(from: Vec2, to: Vec2, color: Color) {
     draw_line(to.x, to.y, to.x + wing2.x, to.y + wing2.y, 2.5, color);
 }
 
-/// Draws unbuilt road blueprints and enemy Army target arrows + Order/State tags in world space.
+/// Draws unbuilt road blueprints and enemy Army target arrows in world space.
+/// Enemy Order/State tags are rendered in screen space by `world_labels::draw_world_labels`.
 pub fn draw_debug_overlay(
     map: &MapGrid,
     nations: &[NationState],
     pools: &UnitPools,
     player_faction: usize,
-    fonts: &FontRegistry,
-    _theme: &UiTheme,
 ) {
     // 1. Unbuilt road blueprint cells as dashed world-space paths.
     for seg in &map.road_segments {
@@ -178,7 +175,7 @@ pub fn draw_debug_overlay(
         }
     }
 
-    // 2. Aggregate enemy Army centroids and combat-state tallies in a single pass.
+    // 2. Aggregate enemy Army centroids in a single pass.
     let mut stats_by_nation: Vec<Vec<ArmyDebugStats>> = nations
         .iter()
         .map(|n| vec![ArmyDebugStats::default(); n.armies.len()])
@@ -199,16 +196,9 @@ pub fn draw_debug_overlay(
             entry.pos_sum += pos;
             entry.pos_count += 1;
         }
-        match pools.combat_states.get(id).copied() {
-            Some(CombatState::Marching) | None => entry.marching += 1,
-            Some(CombatState::Engaging(_)) => entry.engaging += 1,
-            Some(CombatState::Fighting(_)) => entry.fighting += 1,
-            Some(CombatState::Retreating) => entry.retreating += 1,
-        }
     }
 
-    // 3. Enemy Army target arrows and Order | State tags.
-    let tag_text_color = Color::from_rgba(245, 240, 210, 255);
+    // 3. Enemy Army target arrows.
     for (fi, nation) in nations.iter().enumerate() {
         if !nation.alive || fi == player_faction {
             continue;
@@ -228,18 +218,6 @@ pub fn draw_debug_overlay(
             if let Some(from) = stats.centroid() {
                 draw_arrow(from, army.banner_world, arrow_color);
             }
-
-            let tag = format_army_debug_tag(army, stats.dominant_label());
-            let pin_pos = banner_pin_pos(army);
-            draw_hover_nameplate(
-                &tag,
-                vec2(pin_pos.x, pin_pos.y - 36.0),
-                0.0,
-                fonts,
-                11.0,
-                tag_text_color,
-                base_accent,
-            );
         }
     }
 }

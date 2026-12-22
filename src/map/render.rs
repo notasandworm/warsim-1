@@ -413,16 +413,17 @@ impl MapRenderer {
         }
     }
 
-    /// Draws Capitals (48x48), Strongholds (36x36), Mines (24x24), and hover highlights.
+    /// Draws Capitals (48x48), Strongholds (36x36), Mines (24x24), hover/selection frames, and Ports.
     pub fn draw_structures(
         map: &MapGrid,
         hovered_region: Option<RegionId>,
-        fonts: &FontRegistry,
+        selected_region: Option<RegionId>,
     ) {
         for region in &map.regions {
             let center = region.center_world;
             let accent = accent_color(region.owner);
             let is_hovered = hovered_region == Some(region.id);
+            let is_selected = selected_region == Some(region.id);
 
             match region.kind {
                 RegionKind::Capital => {
@@ -485,7 +486,16 @@ impl MapRenderer {
                 }
             }
 
-            if is_hovered {
+            if is_selected {
+                draw_rectangle_lines(
+                    center.x - 30.0,
+                    center.y - 30.0,
+                    60.0,
+                    60.0,
+                    3.0,
+                    Color::from_rgba(255, 224, 110, 255),
+                );
+            } else if is_hovered {
                 draw_rectangle_lines(
                     center.x - 28.0,
                     center.y - 28.0,
@@ -495,28 +505,6 @@ impl MapRenderer {
                     Color::from_rgba(255, 250, 220, 235),
                 );
             }
-
-            // Compact region label underneath structure.
-            let label = match region.kind {
-                RegionKind::Capital => format!("CAP {}", region.id),
-                RegionKind::Mine => {
-                    if region.owner.is_some() && !region.supplied {
-                        format!("MINE {} (CUT)", region.id)
-                    } else {
-                        format!("MINE {}", region.id)
-                    }
-                }
-                RegionKind::Standard => format!("R{}", region.id),
-            };
-            let label_rect = Rect::new(center.x - 48.0, center.y + 26.0, 96.0, 18.0);
-            draw_ui_text_in_rect(
-                &label,
-                label_rect,
-                14.0,
-                Color::from_rgba(242, 238, 226, 235),
-                TextAlign::Center,
-                Some(fonts),
-            );
 
             // Coastal Port marker (unbuilt wooden dock outline vs. built faction harbor icon).
             if let Some(port) = region.port {

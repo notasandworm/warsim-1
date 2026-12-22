@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::app::{GameAction, GameCtx, SCREEN_HEIGHT, SCREEN_WIDTH};
+use crate::app::{GameAction, GameCtx};
 use crate::map::r#gen::generate_map_with;
 use crate::map::grid::{
     FactionId, MapArchetype, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId,
@@ -21,6 +21,8 @@ use crate::ui::banners::{
 };
 use crate::ui::debug_overlay::draw_debug_overlay;
 use crate::ui::hud::{HudCommand, draw_war_room_hud};
+use crate::ui::selection::{Selection, resolve_build_target_region};
+use crate::ui::world_labels::draw_world_labels;
 
 const CAMERA_PAN_SPEED: f32 = 540.0;
 const DRAG_SELECT_THRESHOLD: f32 = 12.0;
@@ -37,7 +39,8 @@ pub struct PlayScene {
     ai: MacroAiState,
     rng: SimpleRng,
     outcome: MatchOutcome,
-    selected_army: Option<usize>,
+    selection: Selection,
+    last_screen_size: Vec2,
     world_mouse: Vec2,
     hovered_region: Option<RegionId>,
     hovered_cell: Option<(usize, usize)>,
@@ -75,7 +78,8 @@ impl PlayScene {
             ai: MacroAiState::new(Some(FactionId(PLAYER_FACTION as u8))),
             rng: SimpleRng::new(seed.wrapping_mul(31).wrapping_add(7)),
             outcome: MatchOutcome::Ongoing,
-            selected_army: Some(0),
+            selection: Selection::FriendlyArmy(0),
+            last_screen_size: Vec2::ZERO,
             world_mouse: Vec2::ZERO,
             hovered_region: None,
             hovered_cell: None,
@@ -91,13 +95,26 @@ impl PlayScene {
         }
     }
 
-    fn sync_camera(&self, ctx: &mut GameCtx) {
+    fn sync_camera(&mut self, ctx: &mut GameCtx) {
         let w = self.map.world_width();
         let h = self.map.world_height();
-        let min_zoom = (SCREEN_WIDTH / w).min(SCREEN_HEIGHT / h);
+        let screen_w = screen_width().max(1.0);
+        let screen_h = screen_height().max(1.0);
+        let min_zoom = (screen_w / w).min(screen_h / h);
         let bounds = Rect::new(0.0, 0.0, w, h);
         ctx.camera = PanZoomCamera::new(vec2(w * 0.5, h * 0.5), min_zoom, bounds)
             .with_zoom_limits(min_zoom, 2.5);
+        self.last_screen_size = vec2(screen_w, screen_h);
+    }
+
+    fn sync_camera_for_screen(&mut self, ctx: &mut GameCtx, screen_size: Vec2) {
+        let w = self.map.world_width().max(1.0);
+        let h = self.map.world_height().max(1.0);
+        let min_zoom = (screen_size.x.max(1.0) / w).min(screen_size.y.max(1.0) / h);
+        ctx.camera.min_zoom = min_zoom;
+        ctx.camera.zoom = ctx.camera.zoom.clamp(min_zoom, ctx.camera.max_zoom);
+        ctx.camera.clamp_to_bounds();
+        self.last_screen_size = screen_size;
     }
 
     fn regenerate(&mut self, ctx: &mut GameCtx) {
@@ -125,8 +142,11 @@ impl PlayScene {
             match cmd {
                 HudCommand::SelectArmy(idx) => {
                     if idx < self.nations[PLAYER_FACTION].armies.len() {
-                        self.selected_army = Some(idx);
+                        self.selection = Selection::FriendlyArmy(idx);
                     }
+                }
+                HudCommand::ClearSelection => {
+                    self.selection = Selection::None;
                 }
                 HudCommand::SetForceSplit(a1_pct) => {
                     set_force_split(
@@ -142,6 +162,12 @@ impl PlayScene {
                         &self.map,
                         &mut self.pools,
                     );
+                }
+                HudCommand::CancelIntercept { army_idx } => {
+                    if let Some(army) = self.nations[PLAYER_FACTION].armies.get_mut(army_idx) {
+                        army.order = crate::sim::army::ArmyOrder::Region(army.banner_region);
+                        army.flow_dirty = true;
+                    }
                 }
                 HudCommand::BuildRoad { region_id } => {
                     self.toggle_or_build_road(region_id);
@@ -159,26 +185,16 @@ impl PlayScene {
 
     fn road_target_region(&self) -> Option<RegionId> {
         let player = &self.nations[PLAYER_FACTION];
-        [
-            self.hovered_region,
-            self.selected_army
-                .map(|idx| player.armies[idx].banner_region),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|&rid| self.map.is_road_buildable(rid, player.faction))
+        resolve_build_target_region(self.selection, self.hovered_region, player, |rid| {
+            self.map.is_road_buildable(rid, player.faction)
+        })
     }
 
     fn port_target_region(&self) -> Option<RegionId> {
         let player = &self.nations[PLAYER_FACTION];
-        [
-            self.hovered_region,
-            self.selected_army
-                .map(|idx| player.armies[idx].banner_region),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|&rid| self.map.is_port_buildable(rid, player.faction))
+        resolve_build_target_region(self.selection, self.hovered_region, player, |rid| {
+            self.map.is_port_buildable(rid, player.faction)
+        })
     }
 
     fn toggle_or_build_road(&mut self, region_id: RegionId) -> bool {
@@ -256,13 +272,30 @@ impl Scene<GameCtx> for PlayScene {
         if ctx.input.consume_pressed(GameAction::ToggleDebugOverlay) {
             self.debug_overlay = !self.debug_overlay;
         }
+        if ctx.input.consume_pressed(GameAction::ToggleFullscreen) {
+            ctx.fullscreen = !ctx.fullscreen;
+            set_fullscreen(ctx.fullscreen);
+        }
+
+        // Auto-clear an inspected enemy Army if eliminated or wiped out.
+        if let Selection::EnemyArmy { faction, army_idx } = self.selection {
+            let valid = self
+                .nations
+                .get(faction.index())
+                .is_some_and(|n| {
+                    n.alive && n.armies.get(army_idx).is_some_and(|a| a.current > 0)
+                });
+            if !valid {
+                self.selection = Selection::None;
+            }
+        }
 
         if self.outcome == MatchOutcome::Ongoing && self.nations[PLAYER_FACTION].alive {
             if ctx.input.consume_pressed(GameAction::SelectArmy1) {
-                self.selected_army = Some(0);
+                self.selection = Selection::FriendlyArmy(0);
             }
             if ctx.input.consume_pressed(GameAction::SelectArmy2) {
-                self.selected_army = Some(1);
+                self.selection = Selection::FriendlyArmy(1);
             }
 
             if ctx.input.consume_pressed(GameAction::ShiftSplitA1) {
@@ -273,7 +306,7 @@ impl Scene<GameCtx> for PlayScene {
             }
 
             if ctx.input.consume_pressed(GameAction::RetreatArmy)
-                && let Some(army_idx) = self.selected_army
+                && let Some(army_idx) = self.selection.friendly_army()
             {
                 retreat_army(
                     &mut self.nations[PLAYER_FACTION],
@@ -295,51 +328,53 @@ impl Scene<GameCtx> for PlayScene {
                 self.toggle_or_build_port(region_id);
             }
 
-            if ctx.input.consume_pressed(GameAction::OrderBanner)
-                && !self.pointer_over_hud
-                && let Some(army_idx) = self.selected_army
-            {
-                let was_at_capital = self.nations[PLAYER_FACTION].armies[army_idx].banner_region
-                    == self.nations[PLAYER_FACTION].capital_region;
-                let enemy_target = self
-                    .hovered_banner
-                    .filter(|(f, _)| f.index() != PLAYER_FACTION)
-                    .or_else(|| {
-                        self.hovered_unit_army
-                            .filter(|(f, _)| f.index() != PLAYER_FACTION)
-                    });
-                if let Some((target_faction, target_army)) = enemy_target {
-                    let target_region =
-                        self.nations[target_faction.index()].armies[target_army].banner_region;
-                    order_intercept(
+            if ctx.input.consume_pressed(GameAction::OrderBanner) && !self.pointer_over_hud {
+                if let Some(army_idx) = self.selection.friendly_army() {
+                    let was_at_capital = self.nations[PLAYER_FACTION].armies[army_idx]
+                        .banner_region
+                        == self.nations[PLAYER_FACTION].capital_region;
+                    let enemy_target = self
+                        .hovered_banner
+                        .filter(|(f, _)| f.index() != PLAYER_FACTION)
+                        .or_else(|| {
+                            self.hovered_unit_army
+                                .filter(|(f, _)| f.index() != PLAYER_FACTION)
+                        });
+                    if let Some((target_faction, target_army)) = enemy_target {
+                        let target_region =
+                            self.nations[target_faction.index()].armies[target_army].banner_region;
+                        order_intercept(
+                            &mut self.nations[PLAYER_FACTION],
+                            army_idx,
+                            target_faction,
+                            target_army,
+                            target_region,
+                            &self.map,
+                        );
+                        auto_split_on_deploy(
+                            &mut self.nations[PLAYER_FACTION],
+                            army_idx,
+                            was_at_capital,
+                            target_region,
+                            &mut self.pools,
+                        );
+                    } else if let Some(target_region) = move_banner_to_world(
                         &mut self.nations[PLAYER_FACTION],
                         army_idx,
-                        target_faction,
-                        target_army,
-                        target_region,
+                        self.world_mouse,
                         &self.map,
-                    );
-                    auto_split_on_deploy(
-                        &mut self.nations[PLAYER_FACTION],
-                        army_idx,
-                        was_at_capital,
-                        target_region,
                         &mut self.pools,
-                    );
-                } else if let Some(target_region) = move_banner_to_world(
-                    &mut self.nations[PLAYER_FACTION],
-                    army_idx,
-                    self.world_mouse,
-                    &self.map,
-                    &mut self.pools,
-                ) {
-                    auto_split_on_deploy(
-                        &mut self.nations[PLAYER_FACTION],
-                        army_idx,
-                        was_at_capital,
-                        target_region,
-                        &mut self.pools,
-                    );
+                    ) {
+                        auto_split_on_deploy(
+                            &mut self.nations[PLAYER_FACTION],
+                            army_idx,
+                            was_at_capital,
+                            target_region,
+                            &mut self.pools,
+                        );
+                    }
+                } else if self.selection != Selection::None {
+                    self.selection = Selection::None;
                 }
             }
         }
@@ -454,30 +489,37 @@ impl Scene<GameCtx> for PlayScene {
         }
     }
 
-    fn draw_virtual(&mut self, vscreen: &VirtualScreen, ctx: &mut GameCtx) {
-        let canvas_size = vec2(vscreen.width, vscreen.height);
-        let mouse_vscreen = vscreen.mouse_position();
+    fn draw_screen(&mut self, _vscreen: &VirtualScreen, ctx: &mut GameCtx) {
+        let screen_size = vec2(screen_width().max(1.0), screen_height().max(1.0));
+        if (screen_size - self.last_screen_size).length_squared() > 0.5 {
+            self.sync_camera_for_screen(ctx, screen_size);
+        }
+
+        let (mx, my) = mouse_position();
+        let mouse_screen = vec2(mx, my);
+        let mouse_inside =
+            mx >= 0.0 && mx <= screen_size.x && my >= 0.0 && my <= screen_size.y;
 
         // Camera zoom at cursor via mouse wheel.
         let wheel_y = mouse_wheel().1;
-        if wheel_y.abs() > f32::EPSILON && vscreen.is_mouse_inside() {
+        if wheel_y.abs() > f32::EPSILON && mouse_inside {
             let factor = if wheel_y > 0.0 { 1.15 } else { 1.0 / 1.15 };
-            ctx.camera.zoom_at_cursor(mouse_vscreen, factor, canvas_size);
+            ctx.camera.zoom_at_cursor(mouse_screen, factor, screen_size);
         }
 
         // Middle-mouse drag camera pan.
         if is_mouse_button_down(MouseButton::Middle) {
             if let Some(last) = self.middle_drag_last {
-                ctx.camera.pan(mouse_vscreen - last);
+                ctx.camera.pan(mouse_screen - last);
             }
-            self.middle_drag_last = Some(mouse_vscreen);
+            self.middle_drag_last = Some(mouse_screen);
         } else {
             self.middle_drag_last = None;
         }
 
-        let world_mouse = ctx.camera.screen_to_world(mouse_vscreen, canvas_size);
+        let world_mouse = ctx.camera.screen_to_world(mouse_screen, screen_size);
         self.world_mouse = world_mouse;
-        if vscreen.is_mouse_inside() && !self.pointer_over_hud {
+        if mouse_inside && !self.pointer_over_hud {
             self.hovered_cell = self.map.world_to_cell(world_mouse);
             self.hovered_region = self
                 .hovered_cell
@@ -492,10 +534,10 @@ impl Scene<GameCtx> for PlayScene {
             self.hovered_unit_army = None;
         }
 
-        // LMB click or drag-box selection for friendly Armies.
+        // LMB click or drag-box selection.
         if self.outcome == MatchOutcome::Ongoing && self.nations[PLAYER_FACTION].alive {
             if ctx.input.consume_pressed(GameAction::SelectOnMap)
-                && vscreen.is_mouse_inside()
+                && mouse_inside
                 && !self.pointer_over_hud
             {
                 self.lmb_drag_start = Some(world_mouse);
@@ -515,20 +557,26 @@ impl Scene<GameCtx> for PlayScene {
                         (end.x - start.x).abs(),
                         (end.y - start.y).abs(),
                     );
-                    self.selected_army =
-                        select_army_in_rect(&self.pools, &self.nations, PLAYER_FACTION, rect);
+                    self.selection =
+                        match select_army_in_rect(&self.pools, &self.nations, PLAYER_FACTION, rect)
+                        {
+                            Some(idx) => Selection::FriendlyArmy(idx),
+                            None => Selection::None,
+                        };
                 } else if !self.pointer_over_hud {
                     let clicked = self.hovered_banner.or(self.hovered_unit_army);
                     if let Some((faction, army_idx)) = clicked {
                         if faction.index() == PLAYER_FACTION
                             && army_idx < self.nations[PLAYER_FACTION].armies.len()
                         {
-                            self.selected_army = Some(army_idx);
+                            self.selection = Selection::FriendlyArmy(army_idx);
                         } else {
-                            self.selected_army = None;
+                            self.selection = Selection::EnemyArmy { faction, army_idx };
                         }
+                    } else if let Some(rid) = self.hovered_region {
+                        self.selection = Selection::Province(rid);
                     } else {
-                        self.selected_army = None;
+                        self.selection = Selection::None;
                     }
                 }
             }
@@ -537,32 +585,27 @@ impl Scene<GameCtx> for PlayScene {
             self.lmb_drag_current = None;
         }
 
-        // Draw world using PanZoomCamera while preserving VirtualScreen's render target.
-        let mut world_cam = ctx.camera.to_camera2d(canvas_size);
-        world_cam.render_target = vscreen.camera.render_target.clone();
+        // 1. World pass directly to the native swapchain (Y-down camera).
+        let world_cam = ctx.camera.to_screen_camera2d(screen_size);
         set_camera(&world_cam);
 
         clear_background(Color::from_rgba(22, 24, 28, 255));
         self.renderer.draw(&self.map);
-        MapRenderer::draw_structures(&self.map, self.hovered_region, &ctx.fonts);
-        draw_units(&self.map, &self.pools, PLAYER_FACTION, self.selected_army);
-        draw_stronghold_bars(&self.map, &ctx.theme);
-        draw_banners(
-            &self.nations,
-            PLAYER_FACTION,
-            self.selected_army,
-            &ctx.fonts,
-            &ctx.theme,
+        MapRenderer::draw_structures(
+            &self.map,
+            self.hovered_region,
+            self.selection.province(),
         );
+        draw_units(
+            &self.map,
+            &self.pools,
+            PLAYER_FACTION,
+            self.selection.friendly_army(),
+        );
+        draw_stronghold_bars(&self.map, &ctx.theme);
+        draw_banners(&self.nations, PLAYER_FACTION, self.selection);
         if self.debug_overlay {
-            draw_debug_overlay(
-                &self.map,
-                &self.nations,
-                &self.pools,
-                PLAYER_FACTION,
-                &ctx.fonts,
-                &ctx.theme,
-            );
+            draw_debug_overlay(&self.map, &self.nations, &self.pools, PLAYER_FACTION);
         }
 
         if let (Some(start), Some(curr)) = (self.lmb_drag_start, self.lmb_drag_current)
@@ -592,19 +635,34 @@ impl Scene<GameCtx> for PlayScene {
             );
         }
 
-        // Restore unzoomed virtual-screen space (1920x1080) for crisp HUD chrome.
-        vscreen.begin();
+        // 2. Native screen-space pass for crisp projected labels and UiScale-driven HUD.
+        set_default_camera();
+        let ui = UiScale::from_screen(1.0);
+        draw_world_labels(
+            &ctx.camera,
+            screen_size,
+            &ui,
+            &self.map,
+            &self.nations,
+            &self.pools,
+            PLAYER_FACTION,
+            self.selection,
+            self.hovered_region,
+            self.debug_overlay,
+            &ctx.fonts,
+            &ctx.theme,
+        );
+
         let hud = draw_war_room_hud(
-            vscreen,
+            &ui,
             self.seed,
             &self.map,
             &self.nations,
+            &self.pools,
             PLAYER_FACTION,
-            self.selected_army,
+            self.selection,
             self.hovered_region,
             self.hovered_cell,
-            self.road_target_region(),
-            self.port_target_region(),
             self.outcome,
             self.paused,
             self.debug_overlay,

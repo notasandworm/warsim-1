@@ -3,6 +3,7 @@ use coffeebean::toolkit::prelude::*;
 use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, UnitPools};
+use crate::ui::selection::Selection;
 
 /// World-space position of an Army's floating Banner pushpin.
 pub fn banner_pin_pos(army: &Army) -> Vec2 {
@@ -199,17 +200,10 @@ pub fn draw_stronghold_bars(map: &MapGrid, theme: &UiTheme) {
     }
 }
 
-/// Draws floating Army Banner pushpins (18x24) with live `A1: count` / `CUT` nameplate badges
-/// and a target reticle on any enemy Banner being intercepted by the player.
-pub fn draw_banners(
-    nations: &[NationState],
-    player_faction: usize,
-    selected_army: Option<usize>,
-    fonts: &FontRegistry,
-    theme: &UiTheme,
-) {
+/// Draws floating Army Banner pushpins (18x24) and intercept target reticles in world space.
+/// Nameplate badges are rendered in native screen space by `world_labels::draw_world_labels`.
+pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: Selection) {
     let intercept_color = Color::from_rgba(255, 110, 70, 255);
-    let cutoff_border = Color::from_rgba(255, 130, 60, 255);
 
     let player_intercepts: Vec<(FactionId, usize)> = nations
         .get(player_faction)
@@ -240,7 +234,13 @@ pub fn draw_banners(
                 continue;
             }
 
-            let is_selected = is_player && selected_army == Some(army.id);
+            let is_selected = match selection {
+                Selection::FriendlyArmy(idx) => is_player && idx == army.id,
+                Selection::EnemyArmy { faction, army_idx } => {
+                    faction == nation.faction && army_idx == army.id
+                }
+                _ => false,
+            };
             let is_targeted = !is_player && player_intercepts.contains(&(nation.faction, army.id));
             let pin_pos = banner_pin_pos(army);
 
@@ -283,28 +283,6 @@ pub fn draw_banners(
                     intercept_color,
                 );
             }
-
-            let badge = if army.supplied {
-                format!("A{}: {}", army.id + 1, army.current)
-            } else {
-                format!("A{}: {} CUT", army.id + 1, army.current)
-            };
-            let badge_border = if is_targeted {
-                intercept_color
-            } else if !army.supplied {
-                cutoff_border
-            } else {
-                color
-            };
-            draw_hover_nameplate(
-                &badge,
-                vec2(pin_pos.x, pin_pos.y - 16.0),
-                0.0,
-                fonts,
-                12.0,
-                theme.text,
-                badge_border,
-            );
         }
     }
 }

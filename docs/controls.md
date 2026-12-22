@@ -10,17 +10,19 @@
 
 | Input | Action | Behavior |
 | :--- | :--- | :--- |
-| **`1`, `2`** *(or `Left-Click` / `Left-Drag` own Banner or Soldiers)* | Select / Deselect Army | Selects which Army receives Banner move/intercept orders and Retreat, and outlines its Soldiers with a subtle 1px cream border. Drag-box prefers a friendly Banner inside the box, otherwise selects the Army with the most Soldiers inside it. `Left-Click` on clear ground deselects the active Army. |
-| **`Right-Click` on Map** | Move Selected Banner | Moves the selected Army Banner to any walkable point on the map (snapping to a Stronghold/Mine/Capital center within 36px, or the nearest passable cell if clicking impassable terrain). Cancels Intercept and briefly disengages units from combat so they obey the move order. |
+| **`1`, `2`** *(or `Left-Click` / `Left-Drag` own Banner or Soldiers)* | Select Friendly Army | Selects which Army receives Banner move/intercept orders and Retreat, opens the Army context panel, and outlines its Soldiers with a subtle 1px cream border. Drag-box prefers a friendly Banner inside the box, otherwise selects the Army with the most Soldiers inside it. |
+| **`Left-Click` Enemy Banner/Soldier or Province** | Inspect Enemy Army / Province | Clicking an enemy Banner or Soldier opens the read-only Enemy Army inspector. Clicking any land Province opens the Province inspector (HP, economy, infrastructure, and Road/Port buttons). Clicking water or empty space clears selection. |
+| **`Right-Click` on Map** | Move Selected Banner / Clear Selection | When a friendly Army is selected, moves its Banner to any walkable point on the map (snapping to a Stronghold/Mine/Capital center within 36px, or the nearest passable cell if clicking impassable terrain), cancels Intercept, and briefly disengages units from combat. When inspecting a Province or enemy Army, clears selection. |
 | **`Right-Click` on Enemy Banner or Soldier** | Intercept Enemy Army | Dynamically follows that enemy Banner's region across the map until canceled, retreated, or the enemy Army is wiped out. |
-| **`Q`, `E`** *(or HUD Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
+| **`Q`, `E`** *(or Army panel Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
 | **`R`** | Retreat Army | Moves the selected Army's Banner one hop toward your Capital along the Region Graph, cancels Intercept, and sets its units to `Retreating`. |
-| **`B`** *(or HUD `Road` button)* | Pave / Queue Road | Paves all unbuilt road blueprints touching the hovered (or selected Army's) owned, supplied region for `40 Gold`. Queues it (pausing Soldier auto-training until `40g`) if funds are short or another order is queued; pressing again on a queued region cancels it. |
-| **`P`** *(or HUD `Port` button)* | Build / Queue Port | Builds a Port on the hovered (or selected Army's) owned coastal region (even when unsupplied) for `60 Gold`, linking Port-to-Port overseas Supply across a shared water body and clearing the disembark debuff for friendly landings. Shares the FIFO build queue with Roads; pressing again cancels. |
-| **`Left-Click` HUD** | Army Tabs & Force Split | Select Army tabs, click any of the 5 Force Split presets (`100/0`..`0/100`), or click `Retreat Army`. |
+| **`B`** *(or Province panel `Pave Road` button)* | Pave / Queue Road | Targets the selected Province first, then the hovered Province, then the selected Army's region. Paves all unbuilt road blueprints touching that owned, supplied region for `40 Gold`. Queues it (pausing Soldier auto-training until `40g`) if funds are short or another order is queued; pressing again on a queued region cancels it. |
+| **`P`** *(or Province panel `Build Port` button)* | Build / Queue Port | Targets the selected Province first, then the hovered Province, then the selected Army's region. Builds a Port on that owned coastal region (even when unsupplied) for `60 Gold`, linking Port-to-Port overseas Supply across a shared water body and clearing the disembark debuff for friendly landings. Shares the FIFO build queue with Roads; pressing again cancels. |
+| **`Left-Click` HUD** | Army Dock & Context Deck | Switch friendly Armies via the persistent Army dock; use the context panel for Force Split, `Cancel Int`, `Retreat Army`, `Pave Road`, or `Build Port`. |
 | **Mouse Wheel / Middle-Drag / Arrow Keys** | Camera Pan & Zoom | Controls `PanZoomCamera` zoom and panning across the war-room map. |
 | **`F5`** | Regenerate Map | Starts a new match with the next deterministic map seed. |
 | **`F6`** | Cycle Archetype (Dev) | Cycles between `Inland Sea` (`400x225`), `Twin Continents` (`400x225`), and `Classic` (`320x180`) map archetypes while keeping the current seed. |
+| **`F11`** | Toggle Fullscreen | Switches between windowed (`1600x900` resizable, high-DPI) and fullscreen mode. |
 | **`Space`** | Pause / Resume (Dev) | Freezes/resumes fixed simulation ticks while keeping camera pan/zoom and `[F3]` active. |
 | **`F3`** | Debug Overlay (Dev) | Toggles world-space overlay showing unbuilt road blueprints, enemy Army target arrows, and enemy Order/State labels. |
 | **`Esc`** | Quit | Closes the game. |
@@ -53,6 +55,7 @@ pub enum GameAction {
     CycleArchetype,
     TogglePause,
     ToggleDebugOverlay,
+    ToggleFullscreen,
     Quit,
 }
 ```
@@ -74,8 +77,9 @@ pub enum GameAction {
 | `CycleArchetype` | `Bind::Key(KeyCode::F6)` | Cycles map archetype (`Inland Sea` / `Twin Continents` / `Classic`) keeping the current seed. |
 | `TogglePause` | `Bind::Key(KeyCode::Space)` | Pauses/resumes simulation updates. |
 | `ToggleDebugOverlay` | `Bind::Key(KeyCode::F3)` | Toggles the debug overlay (`src/ui/debug_overlay.rs`). |
+| `ToggleFullscreen` | `Bind::Key(KeyCode::F11)` | Toggles fullscreen mode. |
 | `Quit` | `Bind::Key(KeyCode::Escape)` | Exits the game. |
 
 ### UI Input Masking
 
-Use `UiInput::from_vscreen(&vscreen)` for all `coffeebean::toolkit::ui` widgets (Army tabs, Force Split preset buttons, `Retreat Army`). Track whether the pointer hovers any HUD panel each frame, and ignore map `SelectOnMap` and `OrderBanner` clicks when the cursor is over the HUD so clicks never bleed through onto regions or Banners behind panels.
+Use `UiInput::from_screen()` and `UiScale::from_screen(1.0)` for all native screen-space `coffeebean::toolkit::ui` widgets (`top_bar`, `army_dock`, `army_panel`, `province_panel`, `modal`). Track whether the pointer hovers any HUD panel each frame, and ignore map `SelectOnMap` and `OrderBanner` clicks when the cursor is over the HUD so clicks never bleed through onto regions or Banners behind panels.

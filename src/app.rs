@@ -26,6 +26,7 @@ pub enum GameAction {
     CycleArchetype,
     TogglePause,
     ToggleDebugOverlay,
+    ToggleFullscreen,
     Quit,
 }
 
@@ -49,6 +50,7 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     input.bind(GameAction::CycleArchetype, KeyCode::F6);
     input.bind(GameAction::TogglePause, KeyCode::Space);
     input.bind(GameAction::ToggleDebugOverlay, KeyCode::F3);
+    input.bind(GameAction::ToggleFullscreen, KeyCode::F11);
     input.bind(GameAction::Quit, KeyCode::Escape);
     input
 }
@@ -59,6 +61,7 @@ pub struct GameCtx {
     pub fonts: FontRegistry,
     pub theme: UiTheme,
     pub camera: PanZoomCamera,
+    pub fullscreen: bool,
 }
 
 impl GameCtx {
@@ -90,6 +93,7 @@ impl GameCtx {
             fonts,
             theme: UiTheme::obsidian(),
             camera,
+            fullscreen: false,
         }
     }
 
@@ -105,6 +109,7 @@ impl GameCtx {
             fonts: FontRegistry::new(),
             theme: UiTheme::obsidian(),
             camera,
+            fullscreen: false,
         }
     }
 }

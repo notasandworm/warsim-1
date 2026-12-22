@@ -10,12 +10,20 @@
 ## 1. Economy & Territory
 
 * **Single Resource (Gold):** Matches start with **120 Gold**. Gold is used by your Capital to continuously auto-train Soldiers up to your Population Cap.
-* **Regions & Strongholds:** The war-room map (`400x225` cells, `4800x2700` world, driven by `MapConfig`) is divided into **48 discrete Regions**, including **4 Capitals** and **20 Mines**. Every region contains a **Stronghold**. Press `[F6]` to cycle map archetypes (`Classic`, `InlandSea`, `TwinContinents`).
+* **Regions & Strongholds:** Maps support 3 size presets (`Small`, `Medium`, `Large`) driven by `MatchSettings` in `src/config.rs`, with `1` to `11` AI opponents (`MAX_FACTIONS = 12`, player included). Every region contains a **Stronghold**. Press `[F6]` to cycle map archetypes (`Classic`, `InlandSea`, `TwinContinents`), `[F7]` to cycle map size (resetting nation count to that size's ideal), and `[F8]` to cycle nation count.
+
+| Size Preset | Grid | Regions | Ideal Nations (player included) |
+| :--- | :---: | :---: | :---: |
+| `Small` | `320x180` | `48` | `4` |
+| `Medium` (default) | `400x225` | `96` | `7` |
+| `Large` | `566x318` | `192` | `12` |
+
+* **Capitals & Mines:** Each active nation starts with 1 **Capital** spread across eligible landmasses (balanced for `TwinContinents`). Mines scale at **`MINE_RATIO = 0.42`** of total regions (20 on Small, 40 on Medium, 81 on Large).
 * **Gold Income:**
   * Your **Capital** provides a base trickle of **3.5 Gold/s** so a nation can always recover from early raids.
   * Supplied **Mine regions** provide up to **8.0 Gold/s** each. After a Mine region is captured, its output ramps up linearly from `0%` to `100%` over **10 seconds** (rewards holding territory, discourages drive-by flips).
 * **Population Cap:**
-  * Every owned region increases a nation's combat unit cap: `60 + 20 * owned_regions`, soft-capped at **280 per nation** (~1,120 total units across 4 nations).
+  * Every owned region increases a nation's combat unit cap: `60 + 20 * owned_regions`, soft-capped at **280 per nation**.
 * **Territory Supply Line Cutoffs (*Company of Heroes* rule):**
   * Whenever any region changes ownership or a Port is built, run a BFS on the Region Graph starting from each surviving nation's Capital.
   * Supply traverses land/bridge neighbors (`Land | Bridge`) and **Port-to-Port overseas links** (any two owned, built Ports sharing the same `WaterBodyId`). Raw amphibious beachheads without a built Port remain **Cut Off** (`!supplied`) until a Port is built on both shores.

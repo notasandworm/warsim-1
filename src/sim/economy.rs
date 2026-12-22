@@ -4,13 +4,10 @@ use crate::map::grid::{CELL_SIZE, MapGrid, RegionKind};
 use crate::sim::army::{BuildOrder, NationState, recompute_army_supply, recount_rosters};
 use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SQUAD_SIZE, UnitPools};
 
-pub const BASE_CAPITAL_GOLD_PER_SEC: f32 = 3.5;
-pub const MINE_MAX_GOLD_PER_SEC: f32 = 8.0;
-pub const MINE_RAMP_DURATION_SEC: f32 = 10.0;
-pub const POP_CAP_BASE: usize = 60;
-pub const POP_CAP_PER_REGION: usize = 20;
-pub const POP_CAP_SOFT_MAX: usize = 280;
-pub const TRAIN_INTERVAL_SEC: f32 = 0.45;
+pub use crate::balance::{
+    BASE_CAPITAL_GOLD_PER_SEC, MINE_MAX_GOLD_PER_SEC, MINE_RAMP_DURATION_SEC, POP_CAP_BASE,
+    POP_CAP_PER_REGION, POP_CAP_SOFT_MAX, TRAIN_INTERVAL_SEC,
+};
 
 fn pick_passable_spawn_pos(map: &MapGrid, center: Vec2, rng: &mut SimpleRng) -> Vec2 {
     for _ in 0..10 {
@@ -344,7 +341,14 @@ mod tests {
         let dt = 1.0 / 60.0;
         for _ in 0..240 {
             update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
-            step_combat(dt, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+            step_combat(
+                dt,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
         }
 
         recount_rosters(&mut nations, &pools);
@@ -397,14 +401,22 @@ mod tests {
         assert!(nations[0].toggle_road_queue(target_rid));
 
         let f0_count = |pools: &UnitPools| {
-            pools.units.iter().filter(|(_, u)| u.faction == FactionId(0)).count()
+            pools
+                .units
+                .iter()
+                .filter(|(_, u)| u.faction == FactionId(0))
+                .count()
         };
 
         // While waiting to reach 40g, no new Soldiers should train for faction 0.
         let units_before = f0_count(&pools);
         let built_early = update_economy(1.0, &mut map, &mut nations, &mut pools, &mut rng);
         assert!(!built_early);
-        assert_eq!(f0_count(&pools), units_before, "auto-training should pause for queued road");
+        assert_eq!(
+            f0_count(&pools),
+            units_before,
+            "auto-training should pause for queued road"
+        );
         assert!(nations[0].is_road_queued(target_rid));
 
         // Once Gold crosses 40g, the road paves, queue clears, and flow fields mark dirty.
@@ -419,7 +431,10 @@ mod tests {
         nations[0].gold = 20.0;
         nations[0].train_cooldown = 0.0;
         update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
-        assert!(f0_count(&pools) > units_before, "auto-training should resume after road is paved");
+        assert!(
+            f0_count(&pools) > units_before,
+            "auto-training should resume after road is paved"
+        );
     }
 
     #[test]
@@ -492,16 +507,31 @@ mod tests {
         // With 45g, only the front Road (40g) builds; Port (60g) stays queued.
         nations[0].gold = ROAD_BUILD_COST + 5.0;
         nations[0].armies[0].flow_dirty = false;
-        assert!(update_economy(0.01, &mut map, &mut nations, &mut pools, &mut rng));
+        assert!(update_economy(
+            0.01,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng
+        ));
         assert!(!map.has_unbuilt_road(road_rid));
         assert!(map.is_port_buildable(port_rid, FactionId(0)));
-        assert_eq!(nations[0].build_queue.front(), Some(&BuildOrder::Port(port_rid)));
+        assert_eq!(
+            nations[0].build_queue.front(),
+            Some(&BuildOrder::Port(port_rid))
+        );
         assert!(nations[0].armies[0].flow_dirty);
 
         // Once Gold reaches 60g, the Port builds even while unsupplied.
         nations[0].gold = PORT_BUILD_COST;
         nations[0].armies[0].flow_dirty = false;
-        assert!(update_economy(0.01, &mut map, &mut nations, &mut pools, &mut rng));
+        assert!(update_economy(
+            0.01,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng
+        ));
         assert!(!map.is_port_buildable(port_rid, FactionId(0)));
         assert!(map.region(port_rid).port.is_some_and(|p| p.built));
         assert!(nations[0].build_queue.is_empty());

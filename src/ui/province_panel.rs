@@ -26,7 +26,14 @@ fn draw_pill(
             decor: FrameDecor::Plain,
         },
     );
-    draw_ui_text_in_rect(text, rect, font_size, text_color, TextAlign::Center, Some(fonts));
+    draw_ui_text_in_rect(
+        text,
+        rect,
+        font_size,
+        text_color,
+        TextAlign::Center,
+        Some(fonts),
+    );
 }
 
 /// Draws the context panel for a selected Province, including Stronghold HP bar,
@@ -242,9 +249,15 @@ pub fn draw_province_panel(
     } else if !reg.supplied {
         ("Needs Supply".to_string(), false)
     } else if player.build_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
-        (format!("Pave Road ({:.0}g)", ROAD_BUILD_COST), road_buildable)
+        (
+            format!("Pave Road ({:.0}g)", ROAD_BUILD_COST),
+            road_buildable,
+        )
     } else {
-        (format!("Queue Road ({:.0}g)", ROAD_BUILD_COST), road_buildable)
+        (
+            format!("Queue Road ({:.0}g)", ROAD_BUILD_COST),
+            road_buildable,
+        )
     };
     let road_style = if road_queued {
         &theme.button_primary
@@ -282,9 +295,15 @@ pub fn draw_province_panel(
         } else if port.built {
             ("Port Built".to_string(), false)
         } else if player.build_queue.is_empty() && player.gold >= PORT_BUILD_COST {
-            (format!("Build Port ({:.0}g)", PORT_BUILD_COST), port_buildable)
+            (
+                format!("Build Port ({:.0}g)", PORT_BUILD_COST),
+                port_buildable,
+            )
         } else {
-            (format!("Queue Port ({:.0}g)", PORT_BUILD_COST), port_buildable)
+            (
+                format!("Queue Port ({:.0}g)", PORT_BUILD_COST),
+                port_buildable,
+            )
         };
         let port_style = if port_queued {
             &theme.button_primary

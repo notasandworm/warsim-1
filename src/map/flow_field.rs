@@ -205,8 +205,18 @@ mod tests {
     #[test]
     fn test_flow_field_routes_across_bridge_with_wall_penalty() {
         let map = generate_map(1337);
-        let start_region = map.regions.iter().find(|r| r.owner == Some(crate::map::grid::FactionId(0))).unwrap().id;
-        let goal_region = map.regions.iter().find(|r| r.owner == Some(crate::map::grid::FactionId(1))).unwrap().id;
+        let start_region = map
+            .regions
+            .iter()
+            .find(|r| r.owner == Some(crate::map::grid::FactionId(0)))
+            .unwrap()
+            .id;
+        let goal_region = map
+            .regions
+            .iter()
+            .find(|r| r.owner == Some(crate::map::grid::FactionId(1)))
+            .unwrap()
+            .id;
 
         let ff = FlowField::compute(&map, goal_region);
         let mut pos = map.region(start_region).center_world;
@@ -225,14 +235,19 @@ mod tests {
                 pos
             );
             pos += dir * (CELL_SIZE * 0.45);
-            let (cx, cy) = map.world_to_cell(pos).expect("unit stayed inside map bounds");
+            let (cx, cy) = map
+                .world_to_cell(pos)
+                .expect("unit stayed inside map bounds");
             assert!(
                 map.cell(cx, cy).is_passable(),
                 "flow field steered unit into impassable terrain at ({cx}, {cy})"
             );
         }
 
-        assert!(reached, "expected unit following flow field to reach goal region");
+        assert!(
+            reached,
+            "expected unit following flow field to reach goal region"
+        );
     }
 
     #[test]

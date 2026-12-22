@@ -24,6 +24,8 @@ pub enum GameAction {
     CamDown,
     RegenerateMap,
     CycleArchetype,
+    CycleMapSize,
+    CycleNationCount,
     TogglePause,
     ToggleDebugOverlay,
     ToggleFullscreen,
@@ -48,6 +50,8 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     input.bind(GameAction::CamDown, KeyCode::Down);
     input.bind(GameAction::RegenerateMap, KeyCode::F5);
     input.bind(GameAction::CycleArchetype, KeyCode::F6);
+    input.bind(GameAction::CycleMapSize, KeyCode::F7);
+    input.bind(GameAction::CycleNationCount, KeyCode::F8);
     input.bind(GameAction::TogglePause, KeyCode::Space);
     input.bind(GameAction::ToggleDebugOverlay, KeyCode::F3);
     input.bind(GameAction::ToggleFullscreen, KeyCode::F11);

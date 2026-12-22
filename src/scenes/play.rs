@@ -1,10 +1,9 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::app::{GameAction, GameCtx};
-use crate::map::r#gen::generate_map_with;
-use crate::map::grid::{
-    FactionId, MapArchetype, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId,
-};
+use crate::config::MatchSettings;
+use crate::map::r#gen::generate_map_from;
+use crate::map::grid::{FactionId, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, MatchOutcome, check_eliminations, update_macro_ai};
 use crate::sim::army::{
@@ -29,8 +28,7 @@ const DRAG_SELECT_THRESHOLD: f32 = 12.0;
 const PLAYER_FACTION: usize = 0;
 
 pub struct PlayScene {
-    seed: u64,
-    archetype: MapArchetype,
+    settings: MatchSettings,
     map: MapGrid,
     renderer: MapRenderer,
     pools: UnitPools,
@@ -57,26 +55,33 @@ pub struct PlayScene {
 
 impl PlayScene {
     pub fn new(seed: u64) -> Self {
-        Self::new_with_archetype(seed, MapArchetype::InlandSea)
+        Self::new_with_settings(MatchSettings {
+            seed,
+            ..Default::default()
+        })
     }
 
-    pub fn new_with_archetype(seed: u64, archetype: MapArchetype) -> Self {
-        let map = generate_map_with(seed, archetype);
+    pub fn new_with_settings(settings: MatchSettings) -> Self {
+        let map = generate_map_from(&settings);
         let renderer = MapRenderer::new(&map);
         let pools = UnitPools::new();
         let nations = init_nations(&map);
         let combat = CombatWorld::new(map.world_width(), map.world_height());
+        let nation_count = map.nation_count;
 
         Self {
-            seed,
-            archetype,
+            settings,
             map,
             renderer,
             pools,
             nations,
             combat,
-            ai: MacroAiState::new(Some(FactionId(PLAYER_FACTION as u8))),
-            rng: SimpleRng::new(seed.wrapping_mul(31).wrapping_add(7)),
+            ai: MacroAiState::new(
+                Some(FactionId(PLAYER_FACTION as u8)),
+                nation_count,
+                settings.seed,
+            ),
+            rng: SimpleRng::new(settings.seed.wrapping_mul(31).wrapping_add(7)),
             outcome: MatchOutcome::Ongoing,
             selection: Selection::FriendlyArmy(0),
             last_screen_size: Vec2::ZERO,
@@ -117,24 +122,36 @@ impl PlayScene {
         self.last_screen_size = screen_size;
     }
 
-    fn regenerate(&mut self, ctx: &mut GameCtx) {
+    fn rebuild_with_settings(&mut self, settings: MatchSettings, ctx: &mut GameCtx) {
         let keep_debug = self.debug_overlay;
-        let arch = self.archetype;
-        self.seed = self.seed.wrapping_add(1);
-        *self = Self::new_with_archetype(self.seed, arch);
+        *self = Self::new_with_settings(settings);
         self.debug_overlay = keep_debug;
         self.sync_camera(ctx);
         ctx.events.clear();
     }
 
+    fn regenerate(&mut self, ctx: &mut GameCtx) {
+        let next = MatchSettings {
+            seed: self.settings.seed.wrapping_add(1),
+            ..self.settings
+        };
+        self.rebuild_with_settings(next, ctx);
+    }
+
     fn cycle_archetype(&mut self, ctx: &mut GameCtx) {
-        let keep_debug = self.debug_overlay;
-        let next_arch = self.archetype.next();
-        let seed = self.seed;
-        *self = Self::new_with_archetype(seed, next_arch);
-        self.debug_overlay = keep_debug;
-        self.sync_camera(ctx);
-        ctx.events.clear();
+        let next = MatchSettings {
+            archetype: self.settings.archetype.next(),
+            ..self.settings
+        };
+        self.rebuild_with_settings(next, ctx);
+    }
+
+    fn cycle_map_size(&mut self, ctx: &mut GameCtx) {
+        self.rebuild_with_settings(self.settings.with_size_cycled(), ctx);
+    }
+
+    fn cycle_nation_count(&mut self, ctx: &mut GameCtx) {
+        self.rebuild_with_settings(self.settings.with_nations_cycled(), ctx);
     }
 
     fn apply_hud_commands(&mut self, commands: Vec<HudCommand>, ctx: &mut GameCtx) {
@@ -149,11 +166,7 @@ impl PlayScene {
                     self.selection = Selection::None;
                 }
                 HudCommand::SetForceSplit(a1_pct) => {
-                    set_force_split(
-                        &mut self.nations[PLAYER_FACTION],
-                        a1_pct,
-                        &mut self.pools,
-                    );
+                    set_force_split(&mut self.nations[PLAYER_FACTION], a1_pct, &mut self.pools);
                 }
                 HudCommand::RetreatArmy { army_idx } => {
                     retreat_army(
@@ -266,6 +279,16 @@ impl Scene<GameCtx> for PlayScene {
             return SceneAction::None;
         }
 
+        if ctx.input.consume_pressed(GameAction::CycleMapSize) {
+            self.cycle_map_size(ctx);
+            return SceneAction::None;
+        }
+
+        if ctx.input.consume_pressed(GameAction::CycleNationCount) {
+            self.cycle_nation_count(ctx);
+            return SceneAction::None;
+        }
+
         if ctx.input.consume_pressed(GameAction::TogglePause) {
             self.paused = !self.paused;
         }
@@ -282,9 +305,7 @@ impl Scene<GameCtx> for PlayScene {
             let valid = self
                 .nations
                 .get(faction.index())
-                .is_some_and(|n| {
-                    n.alive && n.armies.get(army_idx).is_some_and(|a| a.current > 0)
-                });
+                .is_some_and(|n| n.alive && n.armies.get(army_idx).is_some_and(|a| a.current > 0));
             if !valid {
                 self.selection = Selection::None;
             }
@@ -497,8 +518,7 @@ impl Scene<GameCtx> for PlayScene {
 
         let (mx, my) = mouse_position();
         let mouse_screen = vec2(mx, my);
-        let mouse_inside =
-            mx >= 0.0 && mx <= screen_size.x && my >= 0.0 && my <= screen_size.y;
+        let mouse_inside = mx >= 0.0 && mx <= screen_size.x && my >= 0.0 && my <= screen_size.y;
 
         // Camera zoom at cursor via mouse wheel.
         let wheel_y = mouse_wheel().1;
@@ -591,11 +611,7 @@ impl Scene<GameCtx> for PlayScene {
 
         clear_background(Color::from_rgba(22, 24, 28, 255));
         self.renderer.draw(&self.map);
-        MapRenderer::draw_structures(
-            &self.map,
-            self.hovered_region,
-            self.selection.province(),
-        );
+        MapRenderer::draw_structures(&self.map, self.hovered_region, self.selection.province());
         draw_units(
             &self.map,
             &self.pools,
@@ -655,7 +671,7 @@ impl Scene<GameCtx> for PlayScene {
 
         let hud = draw_war_room_hud(
             &ui,
-            self.seed,
+            self.settings.seed,
             &self.map,
             &self.nations,
             &self.pools,

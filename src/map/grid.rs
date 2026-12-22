@@ -2,17 +2,14 @@ use std::collections::VecDeque;
 
 use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
 
+use crate::balance::MINE_RATIO;
+use crate::config::{FACTION_STYLES, MatchSettings};
 pub use crate::map::types_terrain::{
     PORT_BUILD_COST, ROAD_BUILD_COST, Terrain, TerrainProps, TileOverlay, effective_props,
     format_tile_label,
 };
 
 pub const CELL_SIZE: f32 = 12.0;
-pub const GRID_WIDTH: usize = 400;
-pub const GRID_HEIGHT: usize = 225;
-pub const REGION_COUNT: usize = 48;
-pub const FACTION_COUNT: usize = 4;
-pub const MINE_COUNT: usize = 20;
 pub const BRIDGE_WIDTH_CELLS: usize = 5;
 
 pub type RegionId = u16;
@@ -50,37 +47,24 @@ pub struct MapConfig {
     pub height: usize,
     pub target_regions: usize,
     pub mine_count: usize,
+    pub nation_count: usize,
     pub archetype: MapArchetype,
     pub min_island_cells: usize,
 }
 
 impl MapConfig {
-    pub const fn for_archetype(archetype: MapArchetype) -> Self {
-        match archetype {
-            MapArchetype::Classic => Self {
-                width: 320,
-                height: 180,
-                target_regions: REGION_COUNT,
-                mine_count: MINE_COUNT,
-                archetype: MapArchetype::Classic,
-                min_island_cells: 500,
-            },
-            MapArchetype::InlandSea => Self {
-                width: GRID_WIDTH,
-                height: GRID_HEIGHT,
-                target_regions: REGION_COUNT,
-                mine_count: MINE_COUNT,
-                archetype: MapArchetype::InlandSea,
-                min_island_cells: 500,
-            },
-            MapArchetype::TwinContinents => Self {
-                width: GRID_WIDTH,
-                height: GRID_HEIGHT,
-                target_regions: REGION_COUNT,
-                mine_count: MINE_COUNT,
-                archetype: MapArchetype::TwinContinents,
-                min_island_cells: 500,
-            },
+    pub fn from_settings(settings: &MatchSettings) -> Self {
+        let (width, height) = settings.map_size.grid_dims();
+        let target_regions = settings.map_size.region_count();
+        let mine_count = (MINE_RATIO * target_regions as f32).round() as usize;
+        Self {
+            width,
+            height,
+            target_regions,
+            mine_count,
+            nation_count: settings.nation_count.min(settings.max_nations()),
+            archetype: settings.archetype,
+            min_island_cells: 500,
         }
     }
 }
@@ -131,13 +115,9 @@ impl FactionId {
     }
 
     pub fn name(self) -> &'static str {
-        match self.0 {
-            0 => "Azure",
-            1 => "Crimson",
-            2 => "Emerald",
-            3 => "Amber",
-            _ => "Unknown",
-        }
+        FACTION_STYLES
+            .get(self.0 as usize)
+            .map_or("Unknown", |s| s.name)
     }
 }
 
@@ -145,11 +125,13 @@ impl FactionId {
 pub fn territory_color(owner: Option<FactionId>, supplied: bool) -> Color {
     let base = match owner {
         None => Color::from_rgba(148, 142, 128, 255),
-        Some(FactionId(0)) => Color::from_rgba(86, 118, 148, 255),
-        Some(FactionId(1)) => Color::from_rgba(150, 88, 86, 255),
-        Some(FactionId(2)) => Color::from_rgba(88, 134, 96, 255),
-        Some(FactionId(3)) => Color::from_rgba(156, 130, 80, 255),
-        Some(_) => Color::from_rgba(120, 120, 120, 255),
+        Some(fid) => match FACTION_STYLES.get(fid.0 as usize) {
+            Some(style) => {
+                let (r, g, b) = style.territory;
+                Color::from_rgba(r, g, b, 255)
+            }
+            None => Color::from_rgba(120, 120, 120, 255),
+        },
     };
 
     if owner.is_some() && !supplied {
@@ -163,11 +145,13 @@ pub fn territory_color(owner: Option<FactionId>, supplied: bool) -> Color {
 pub fn accent_color(owner: Option<FactionId>) -> Color {
     match owner {
         None => Color::from_rgba(218, 212, 196, 255),
-        Some(FactionId(0)) => Color::from_rgba(78, 174, 255, 255),
-        Some(FactionId(1)) => Color::from_rgba(242, 76, 72, 255),
-        Some(FactionId(2)) => Color::from_rgba(76, 218, 112, 255),
-        Some(FactionId(3)) => Color::from_rgba(246, 192, 62, 255),
-        Some(_) => Color::from_rgba(210, 210, 210, 255),
+        Some(fid) => match FACTION_STYLES.get(fid.0 as usize) {
+            Some(style) => {
+                let (r, g, b) = style.accent;
+                Color::from_rgba(r, g, b, 255)
+            }
+            None => Color::from_rgba(210, 210, 210, 255),
+        },
     }
 }
 
@@ -249,6 +233,7 @@ pub struct MapGrid {
     pub width: usize,
     pub height: usize,
     pub archetype: MapArchetype,
+    pub nation_count: usize,
     pub cells: Vec<Cell>,
     pub water_body_ids: Vec<Option<WaterBodyId>>,
     pub water_depth: Vec<u8>,
@@ -267,6 +252,7 @@ impl MapGrid {
             width,
             height,
             archetype: MapArchetype::Classic,
+            nation_count: 0,
             cells: vec![
                 Cell {
                     terrain: Terrain::Plains,
@@ -405,8 +391,7 @@ impl MapGrid {
                     .any(|&(dx, dy)| {
                         let nx = x as i32 + dx;
                         let ny = y as i32 + dy;
-                        self.in_bounds(nx, ny)
-                            && !self.cell(nx as usize, ny as usize).is_passable()
+                        self.in_bounds(nx, ny) && !self.cell(nx as usize, ny as usize).is_passable()
                     });
                 self.wall_adj[idx] = near_wall;
             }
@@ -703,8 +688,7 @@ impl MapGrid {
                     for r in &mut self.regions {
                         if !r.supplied
                             && r.owner == Some(faction)
-                            && r.port
-                                .is_some_and(|p| p.built && p.water_body_id == wb_id)
+                            && r.port.is_some_and(|p| p.built && p.water_body_id == wb_id)
                         {
                             r.supplied = true;
                             queue.push_back(r.id);
@@ -780,12 +764,18 @@ mod tests {
         map.recompute_supply();
         assert!(map.region(0).supplied);
         assert!(!map.region(1).supplied);
-        assert!(!map.region(2).supplied, "outer mine should lose supply when link is cut");
+        assert!(
+            !map.region(2).supplied,
+            "outer mine should lose supply when link is cut"
+        );
 
         // Reconnect the middle region.
         map.region_mut(1).owner = Some(FactionId(0));
         map.recompute_supply();
-        assert!(map.region(2).supplied, "outer mine should regain supply when reconnected");
+        assert!(
+            map.region(2).supplied,
+            "outer mine should regain supply when reconnected"
+        );
     }
 
     #[test]
@@ -814,8 +804,15 @@ mod tests {
         assert!(map.has_unbuilt_road(1));
         assert_eq!(map.build_roads_for_region(1), 2);
         assert!(!map.has_unbuilt_road(1));
-        assert!(map.has_unbuilt_road(0), "region 0 blueprint should remain unbuilt");
-        assert_eq!(map.cell(0, 0).overlay, None, "paving region 1 must not spill into region 0");
+        assert!(
+            map.has_unbuilt_road(0),
+            "region 0 blueprint should remain unbuilt"
+        );
+        assert_eq!(
+            map.cell(0, 0).overlay,
+            None,
+            "paving region 1 must not spill into region 0"
+        );
         assert_eq!(map.cell(1, 0).overlay, Some(TileOverlay::Bridge));
         assert_eq!(map.cell(2, 0).overlay, Some(TileOverlay::Road));
         assert_eq!(map.cell(3, 0).overlay, Some(TileOverlay::Road));
@@ -847,7 +844,9 @@ mod tests {
 
         // Shallow near-shore water snaps back onto passable land region.
         let near_shore = map.cell_to_world_center(6, 2);
-        let snapped = map.nearest_banner_cell(near_shore).expect("near shore should snap to land");
+        let snapped = map
+            .nearest_banner_cell(near_shore)
+            .expect("near shore should snap to land");
         assert_eq!(snapped.0, 3);
         assert!(map.cell(snapped.0, snapped.1).region_id.is_some());
 
@@ -874,9 +873,7 @@ mod tests {
         let port_b = map
             .regions
             .iter()
-            .find(|r| {
-                r.landmass_id == lm_b && r.port.is_some_and(|p| p.water_body_id == wid)
-            })
+            .find(|r| r.landmass_id == lm_b && r.port.is_some_and(|p| p.water_body_id == wid))
             .expect("continent B has a coastal port site on same water body")
             .id;
 

@@ -53,7 +53,14 @@ fn draw_badge(
             decor: FrameDecor::Plain,
         },
     );
-    draw_ui_text_in_rect(text, rect, font_size, text_color, TextAlign::Center, Some(fonts));
+    draw_ui_text_in_rect(
+        text,
+        rect,
+        font_size,
+        text_color,
+        TextAlign::Center,
+        Some(fonts),
+    );
 }
 
 /// Draws the context panel for a selected friendly Army, including Force Split presets
@@ -195,8 +202,16 @@ pub fn draw_friendly_army_panel(
         } else {
             &theme.button
         };
-        if draw_button(btn_rect, &label, ui.font(13.0), style, Some(fonts), input, player.alive)
-            .clicked
+        if draw_button(
+            btn_rect,
+            &label,
+            ui.font(13.0),
+            style,
+            Some(fonts),
+            input,
+            player.alive,
+        )
+        .clicked
         {
             commands.push(HudCommand::SetForceSplit(pct));
         }
@@ -267,7 +282,12 @@ pub fn draw_enemy_army_panel(
     // Top row: Faction Army header + Supply pill + Read-only tag.
     let header_y = rect.y + ui.px(14.0);
     let header_h = ui.px(28.0);
-    let title = format!("{} Army {} ({})", enemy.faction.name(), army_idx + 1, army.current);
+    let title = format!(
+        "{} Army {} ({})",
+        enemy.faction.name(),
+        army_idx + 1,
+        army.current
+    );
     let title_w = fonts.measure_text(&title, ui.font(17.0)).width + ui.px(16.0);
     draw_ui_text_in_rect(
         &title,
@@ -300,7 +320,12 @@ pub fn draw_enemy_army_panel(
 
     draw_ui_text_in_rect(
         "ENEMY INTEL (READ-ONLY)",
-        Rect::new(inner_x + inner_w - ui.px(200.0), header_y, ui.px(200.0), header_h),
+        Rect::new(
+            inner_x + inner_w - ui.px(200.0),
+            header_y,
+            ui.px(200.0),
+            header_h,
+        ),
         ui.font(11.5),
         theme.text_muted,
         TextAlign::Right,

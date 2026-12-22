@@ -4,14 +4,10 @@ use coffeebean::toolkit::prelude::{
 
 use crate::map::grid::FactionId;
 
-pub const SQUAD_SIZE: u16 = 4;
-pub const SOLDIER_COST: f32 = 5.0;
-pub const SOLDIER_MAX_HP: f32 = 45.0;
-pub const SOLDIER_MOVE_SPEED: f32 = 50.0;
-pub const SOLDIER_ATTACK_DAMAGE: f32 = 9.0;
-pub const SOLDIER_ATTACK_RANGE: f32 = 12.0;
-pub const SOLDIER_ATTACK_COOLDOWN: f32 = 0.80;
-pub const SOLDIER_AGGRO_RADIUS: f32 = 76.0;
+pub use crate::balance::{
+    SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE, SOLDIER_ATTACK_RANGE,
+    SOLDIER_COST, SOLDIER_MAX_HP, SOLDIER_MOVE_SPEED, SQUAD_SIZE,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CombatState {

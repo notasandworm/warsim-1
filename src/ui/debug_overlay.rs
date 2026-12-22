@@ -231,10 +231,7 @@ mod tests {
     #[test]
     fn test_dominant_combat_state_label_and_centroid() {
         let mut pools = UnitPools::new();
-        assert_eq!(
-            dominant_combat_state_label(&pools, FactionId(1), 0),
-            "Idle"
-        );
+        assert_eq!(dominant_combat_state_label(&pools, FactionId(1), 0), "Idle");
         assert_eq!(army_centroid(&pools, FactionId(1), 0), None);
 
         let u1 = pools.spawn_unit(FactionId(1), vec2(10.0, 20.0), ArmyLink::Army(0));
@@ -267,9 +264,6 @@ mod tests {
             target_faction: FactionId(0),
             target_army: 1,
         };
-        assert_eq!(
-            format_army_debug_tag(army, "Fight"),
-            "INT Azure A2 | Fight"
-        );
+        assert_eq!(format_army_debug_tag(army, "Fight"), "INT Azure A2 | Fight");
     }
 }

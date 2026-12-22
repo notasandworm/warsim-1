@@ -93,8 +93,7 @@ pub fn select_army_in_rect(
         .armies
         .iter()
         .filter(|army| {
-            world_rect.overlaps(&banner_hit_rect(army))
-                || world_rect.contains(banner_pin_pos(army))
+            world_rect.overlaps(&banner_hit_rect(army)) || world_rect.contains(banner_pin_pos(army))
         })
         .max_by(|a, b| a.current.cmp(&b.current).then_with(|| b.id.cmp(&a.id)))
         .map(|a| a.id);
@@ -322,13 +321,25 @@ mod tests {
         // Place Soldiers far from any Banner: 2 from Army 0, 3 from Army 1, plus 5 enemies.
         let field = vec2(2500.0, 1500.0);
         for i in 0..2 {
-            pools.spawn_unit(FactionId(0), field + vec2(i as f32 * 4.0, 0.0), ArmyLink::Army(0));
+            pools.spawn_unit(
+                FactionId(0),
+                field + vec2(i as f32 * 4.0, 0.0),
+                ArmyLink::Army(0),
+            );
         }
         for i in 0..3 {
-            pools.spawn_unit(FactionId(0), field + vec2(i as f32 * 4.0, 8.0), ArmyLink::Army(1));
+            pools.spawn_unit(
+                FactionId(0),
+                field + vec2(i as f32 * 4.0, 8.0),
+                ArmyLink::Army(1),
+            );
         }
         for i in 0..5 {
-            pools.spawn_unit(FactionId(1), field + vec2(i as f32 * 4.0, 16.0), ArmyLink::Army(0));
+            pools.spawn_unit(
+                FactionId(1),
+                field + vec2(i as f32 * 4.0, 16.0),
+                ArmyLink::Army(0),
+            );
         }
         recount_rosters(&mut nations, &pools);
 
@@ -341,7 +352,10 @@ mod tests {
 
         // Drag box over enemy Soldiers only or empty space returns None.
         let enemy_only_box = Rect::new(field.x - 4.0, field.y + 14.0, 30.0, 8.0);
-        assert_eq!(select_army_in_rect(&pools, &nations, 0, enemy_only_box), None);
+        assert_eq!(
+            select_army_in_rect(&pools, &nations, 0, enemy_only_box),
+            None
+        );
         let empty_box = Rect::new(10.0, 10.0, 30.0, 30.0);
         assert_eq!(select_army_in_rect(&pools, &nations, 0, empty_box), None);
     }

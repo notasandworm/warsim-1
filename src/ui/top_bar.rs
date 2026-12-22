@@ -88,13 +88,50 @@ pub fn draw_top_bar(
     );
     x += mine_w;
 
-    // Muted seed + archetype tag if there is breathing room.
-    let meta_text = format!("{} #{}", map.archetype.name(), seed);
+    let size_name = match map.regions.len() {
+        ..=64 => "Small",
+        65..=140 => "Medium",
+        _ => "Large",
+    };
+    let meta_text = format!("{} / {} #{}", map.archetype.name(), size_name, seed);
+
+    // Center-right: player badge, top 3 rivals by owned region count, and optional "+N" chip.
+    let mut region_counts = vec![0usize; nations.len()];
+    for r in &map.regions {
+        if let Some(owner) = r.owner
+            && owner.index() < nations.len()
+        {
+            region_counts[owner.index()] += 1;
+        }
+    }
+    let mut visible_indices: Vec<usize> = Vec::with_capacity(4);
+    if player_faction < nations.len() {
+        visible_indices.push(player_faction);
+    }
+    let mut rival_indices: Vec<usize> = (0..nations.len())
+        .filter(|&i| i != player_faction)
+        .collect();
+    rival_indices.sort_by(|&a, &b| {
+        nations[b]
+            .alive
+            .cmp(&nations[a].alive)
+            .then_with(|| region_counts[b].cmp(&region_counts[a]))
+            .then_with(|| a.cmp(&b))
+    });
+    visible_indices.extend(rival_indices.into_iter().take(3));
+    let hidden_count = nations.len().saturating_sub(visible_indices.len());
+
     let badge_w = ui.px(110.0);
+    let extra_chip_w = ui.px(44.0);
     let badge_gap = ui.px(8.0);
-    let badges_total_w =
-        nations.len() as f32 * badge_w + (nations.len().saturating_sub(1)) as f32 * badge_gap;
-    let badges_start_x = (top_rect.x + top_rect.w * 0.52).max(x + ui.px(8.0));
+    let badges_total_w = visible_indices.len() as f32 * badge_w
+        + visible_indices.len().saturating_sub(1) as f32 * badge_gap
+        + if hidden_count > 0 {
+            badge_gap + extra_chip_w
+        } else {
+            0.0
+        };
+    let badges_start_x = (top_rect.x + top_rect.w * 0.50).max(x + ui.px(8.0));
     let meta_max_w = badges_start_x - x - ui.px(12.0);
     if meta_max_w > ui.px(90.0) {
         draw_ui_text_in_rect(
@@ -107,21 +144,22 @@ pub fn draw_top_bar(
         );
     }
 
-    // Center-right: 4-nation territory badges.
     let mut bx = badges_start_x;
-    for nation in nations {
-        let count = map
-            .regions
-            .iter()
-            .filter(|r| r.owner == Some(nation.faction))
-            .count();
+    for ni in visible_indices {
+        let nation = &nations[ni];
+        let count = region_counts[ni];
         let color = accent_color(Some(nation.faction));
         let label = if nation.alive {
             format!("{} {}", nation.faction.name(), count)
         } else {
             format!("{} OUT", nation.faction.name())
         };
-        let rect = Rect::new(bx, top_rect.y + ui.px(9.0), badge_w, top_rect.h - ui.px(18.0));
+        let rect = Rect::new(
+            bx,
+            top_rect.y + ui.px(9.0),
+            badge_w,
+            top_rect.h - ui.px(18.0),
+        );
         draw_panel(
             rect,
             &PanelStyle {
@@ -147,12 +185,7 @@ pub fn draw_top_bar(
         );
         draw_ui_text_in_rect(
             &label,
-            Rect::new(
-                rect.x + ui.px(22.0),
-                rect.y,
-                rect.w - ui.px(26.0),
-                rect.h,
-            ),
+            Rect::new(rect.x + ui.px(22.0), rect.y, rect.w - ui.px(26.0), rect.h),
             ui.font(12.5),
             if nation.alive {
                 theme.text
@@ -163,6 +196,34 @@ pub fn draw_top_bar(
             Some(fonts),
         );
         bx += badge_w + badge_gap;
+    }
+
+    if hidden_count > 0 {
+        let rect = Rect::new(
+            bx,
+            top_rect.y + ui.px(9.0),
+            extra_chip_w,
+            top_rect.h - ui.px(18.0),
+        );
+        draw_panel(
+            rect,
+            &PanelStyle {
+                bg_color: Color::from_rgba(16, 18, 24, 235),
+                border_color: Color::from_rgba(104, 102, 98, 220),
+                border_thickness: 1.5,
+                shadow_offset: Vec2::ZERO,
+                shadow_color: BLANK,
+                decor: FrameDecor::Plain,
+            },
+        );
+        draw_ui_text_in_rect(
+            &format!("+{}", hidden_count),
+            rect,
+            ui.font(12.5),
+            theme.text_muted,
+            TextAlign::Center,
+            Some(fonts),
+        );
     }
 
     // Far-right: simplified cursor readout.

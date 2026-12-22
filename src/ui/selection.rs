@@ -7,10 +7,7 @@ use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 pub enum Selection {
     None,
     FriendlyArmy(usize),
-    EnemyArmy {
-        faction: FactionId,
-        army_idx: usize,
-    },
+    EnemyArmy { faction: FactionId, army_idx: usize },
     Province(RegionId),
 }
 
@@ -230,12 +227,8 @@ mod tests {
 
         // Friendly army's banner region is used when nothing is hovered.
         assert_eq!(
-            resolve_build_target_region(
-                Selection::FriendlyArmy(0),
-                None,
-                &nations[0],
-                |rid| rid == third
-            ),
+            resolve_build_target_region(Selection::FriendlyArmy(0), None, &nations[0], |rid| rid
+                == third),
             Some(third)
         );
 

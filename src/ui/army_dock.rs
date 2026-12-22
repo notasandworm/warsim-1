@@ -18,7 +18,8 @@ pub fn draw_army_dock(
     let gap = ui.px(8.0);
     let btn_w = (rect.w - pad * 2.0).max(ui.px(80.0));
     let count = player.armies.len().min(2);
-    let btn_h = ((rect.h - pad * 2.0 - gap * (count.saturating_sub(1) as f32)) / count.max(1) as f32)
+    let btn_h = ((rect.h - pad * 2.0 - gap * (count.saturating_sub(1) as f32))
+        / count.max(1) as f32)
         .max(ui.px(28.0));
 
     for a_idx in 0..count {

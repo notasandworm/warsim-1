@@ -1,4 +1,6 @@
 mod app;
+mod balance;
+mod config;
 mod map;
 mod scenes;
 mod sim;

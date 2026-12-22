@@ -3,20 +3,18 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 use coffeebean::toolkit::prelude::SimpleRng;
 
+use crate::balance::{
+    BARRIER_RATIO, CAPITAL_HP, FOREST_BLOB_COUNT, HILLS_BLOB_COUNT, NEUTRAL_HP, RIVER_PROBABILITY,
+    ROAD_EXTRA_EDGE_SHARE,
+};
+use crate::config::{MapSize, MatchSettings};
 use crate::map::grid::{
-    BRIDGE_WIDTH_CELLS, BorderEdge, ConnectionKind, FACTION_COUNT, FactionId, Landmass,
-    LandmassId, MapArchetype, MapConfig, MapGrid, PortSite, Region, RegionConnection, RegionId,
-    RegionKind, RoadSegment, Terrain, TileOverlay, WaterBody,
-    WaterBodyId,
+    BRIDGE_WIDTH_CELLS, BorderEdge, ConnectionKind, FactionId, Landmass, LandmassId, MapArchetype,
+    MapConfig, MapGrid, PortSite, Region, RegionConnection, RegionId, RegionKind, RoadSegment,
+    Terrain, TileOverlay, WaterBody, WaterBodyId,
 };
 
 const LLOYD_PASSES: usize = 3;
-const BARRIER_RATIO: f32 = 0.35;
-const RIVER_PROBABILITY: f32 = 0.70;
-const CAPITAL_HP: f32 = 200.0;
-const NEUTRAL_HP: f32 = 60.0;
-const FOREST_BLOB_COUNT: usize = 20;
-const HILLS_BLOB_COUNT: usize = 14;
 const STRONGHOLD_CLEAR_PAD: i32 = 5;
 
 const DIRS_4: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
@@ -130,7 +128,9 @@ fn generate_landmask(config: &MapConfig, seed: u64) -> Vec<bool> {
                     let sea_metric = (sx * sx + sy * sy).sqrt();
                     let sea_threshold = 0.96 + noise * 0.22 + detail * 0.07;
 
-                    if is_border_ocean || outer_metric > outer_threshold || sea_metric < sea_threshold
+                    if is_border_ocean
+                        || outer_metric > outer_threshold
+                        || sea_metric < sea_threshold
                     {
                         mask[idx] = false;
                     }
@@ -500,7 +500,9 @@ fn allocate_sites_and_geodesic_voronoi(
                 let cand = cells[rng.gen_range(0, cells.len() as i32 - 1) as usize];
                 let min_d2 = chosen
                     .iter()
-                    .map(|&(ox, oy)| dist_sq_f32(cand.0 as f32, cand.1 as f32, ox as f32, oy as f32))
+                    .map(|&(ox, oy)| {
+                        dist_sq_f32(cand.0 as f32, cand.1 as f32, ox as f32, oy as f32)
+                    })
                     .fold(f32::INFINITY, f32::min);
                 if min_d2 > best_score {
                     best_score = min_d2;
@@ -732,8 +734,8 @@ fn collect_border_edges(map: &MapGrid) -> CollectedBorders {
     (edge_cells, edge_keys, geom_neighbors)
 }
 
-/// Stage 5: Assign 4 balanced corner Capitals (scoring corner proximity, landmass size,
-/// and 2-hop land reachability) and spread Mines across the map.
+/// Stage 5: Assign N balanced Capitals by spreading them across eligible landmasses
+/// and maximizing separation, then spread Mines across the map.
 fn assign_capitals_and_mines(
     map: &mut MapGrid,
     geom_neighbors: &[Vec<RegionId>],
@@ -741,14 +743,7 @@ fn assign_capitals_and_mines(
     rng: &mut SimpleRng,
 ) {
     let region_count = map.regions.len();
-    let mx = map.width as f32 * 0.14;
-    let my = map.height as f32 * 0.16;
-    let corner_targets = [
-        (mx, my),
-        (map.width as f32 - mx, my),
-        (mx, map.height as f32 - my),
-        (map.width as f32 - mx, map.height as f32 - my),
-    ];
+    let target_capitals = config.nation_count.min(region_count).max(1);
 
     let max_landmass_cells = map
         .landmasses
@@ -756,24 +751,67 @@ fn assign_capitals_and_mines(
         .map(|lm| lm.cell_count)
         .max()
         .unwrap_or(1) as f32;
+    let eligible_threshold = (max_landmass_cells * 0.25).floor() as usize;
 
-    let mut used = vec![false; region_count];
-    let mut capital_ids = Vec::with_capacity(FACTION_COUNT);
+    let mut eligible_lms: Vec<usize> = map
+        .landmasses
+        .iter()
+        .enumerate()
+        .filter(|(_, lm)| lm.cell_count >= eligible_threshold && !lm.region_ids.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    if eligible_lms.is_empty() {
+        eligible_lms = (0..map.landmasses.len())
+            .filter(|&i| !map.landmasses[i].region_ids.is_empty())
+            .collect();
+    }
 
-    for (faction_idx, &(tx, ty)) in corner_targets.iter().enumerate() {
-        let mut best = None;
-        let mut best_score = f32::INFINITY;
-        for (i, region) in map.regions.iter().enumerate() {
-            if used[i] {
-                continue;
+    // Split capitals proportionally across eligible landmasses (largest remainder,
+    // each capped by its region count).
+    let mut lm_quota = vec![0usize; map.landmasses.len()];
+    let eligible_total_cells: usize = eligible_lms
+        .iter()
+        .map(|&i| map.landmasses[i].cell_count)
+        .sum();
+    if eligible_total_cells > 0 {
+        let mut fracs: Vec<(usize, f64)> = Vec::with_capacity(eligible_lms.len());
+        let mut assigned = 0usize;
+        for &lm_idx in &eligible_lms {
+            let lm = &map.landmasses[lm_idx];
+            let exact =
+                (lm.cell_count as f64 / eligible_total_cells as f64) * target_capitals as f64;
+            let whole = (exact.floor() as usize).min(lm.region_ids.len());
+            lm_quota[lm_idx] = whole;
+            assigned += whole;
+            fracs.push((lm_idx, exact - whole as f64));
+        }
+        let mut remaining = target_capitals.saturating_sub(assigned);
+        fracs.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        while remaining > 0 {
+            let mut progressed = false;
+            for &(lm_idx, _) in &fracs {
+                if remaining == 0 {
+                    break;
+                }
+                if lm_quota[lm_idx] < map.landmasses[lm_idx].region_ids.len() {
+                    lm_quota[lm_idx] += 1;
+                    remaining -= 1;
+                    progressed = true;
+                }
             }
-            let d = dist_sq_f32(
-                region.center_cell.0 as f32,
-                region.center_cell.1 as f32,
-                tx,
-                ty,
-            );
-            // Count 2-hop land reachability for balanced opening expansion.
+            if !progressed {
+                break;
+            }
+        }
+    }
+
+    // Precompute 2-hop land neighbor counts for every region.
+    let two_hop_counts: Vec<usize> = (0..region_count)
+        .map(|i| {
             let mut two_hop = BTreeSet::new();
             for &n1 in &geom_neighbors[i] {
                 two_hop.insert(n1);
@@ -783,28 +821,117 @@ fn assign_capitals_and_mines(
                     }
                 }
             }
-            let lm_ratio = map.landmasses[region.landmass_id as usize].cell_count as f32
-                / max_landmass_cells;
-            // Lower score is better: prefer close to corner, large landmass, good 2-hop fan-out.
-            let score = d - (two_hop.len() as f32 * 65.0) - (lm_ratio * 200.0);
-            if score < best_score {
-                best_score = score;
-                best = Some(i);
+            two_hop.len()
+        })
+        .collect();
+
+    let mut used = vec![false; region_count];
+    let mut capital_ids: Vec<RegionId> = Vec::with_capacity(target_capitals);
+    let mut chosen_set = vec![false; region_count];
+    let mut adjacent_to_chosen = vec![false; region_count];
+
+    let mx = map.width as f32 * 0.14;
+    let my = map.height as f32 * 0.16;
+    let first_lm = eligible_lms.iter().copied().find(|&i| lm_quota[i] > 0);
+
+    // First capital: closest to top-left corner within the first eligible landmass with quota.
+    if let Some(lm_idx) = first_lm {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, region) in map.regions.iter().enumerate() {
+            if region.landmass_id as usize != lm_idx {
+                continue;
+            }
+            let d = dist_sq_f32(
+                region.center_cell.0 as f32,
+                region.center_cell.1 as f32,
+                mx,
+                my,
+            );
+            let lm_ratio = map.landmasses[lm_idx].cell_count as f32 / max_landmass_cells;
+            let score = d - (two_hop_counts[i] as f32 * 65.0) - (lm_ratio * 200.0);
+            let is_better = match best {
+                None => true,
+                Some((bi, bs)) => score < bs || (score == bs && i < bi),
+            };
+            if is_better {
+                best = Some((i, score));
             }
         }
-        if let Some(cap_id) = best {
+
+        if let Some((cap_id, _)) = best {
             used[cap_id] = true;
+            chosen_set[cap_id] = true;
+            for &n in &geom_neighbors[cap_id] {
+                adjacent_to_chosen[n as usize] = true;
+            }
+            lm_quota[lm_idx] -= 1;
             capital_ids.push(cap_id as RegionId);
-            let reg = &mut map.regions[cap_id];
-            reg.kind = RegionKind::Capital;
-            reg.owner = Some(FactionId(faction_idx as u8));
-            reg.supplied = true;
-            reg.stronghold_hp = CAPITAL_HP;
-            reg.stronghold_max_hp = CAPITAL_HP;
         }
     }
 
-    let mine_target = config.mine_count.min(region_count.saturating_sub(capital_ids.len()));
+    // Subsequent capitals: maximize distance to chosen capitals, preferring edge proximity
+    // and 2-hop fan-out, and avoiding geometric neighbors of existing capitals when possible.
+    while capital_ids.len() < target_capitals {
+        let pick_best = |skip_adjacent: bool| -> Option<usize> {
+            let mut best: Option<(usize, f32)> = None;
+            for (i, region) in map.regions.iter().enumerate() {
+                if used[i] || lm_quota[region.landmass_id as usize] == 0 {
+                    continue;
+                }
+                if skip_adjacent && adjacent_to_chosen[i] {
+                    continue;
+                }
+                let rx = region.center_cell.0 as f32;
+                let ry = region.center_cell.1 as f32;
+                let min_dist = capital_ids
+                    .iter()
+                    .map(|&cid| {
+                        let c = map.regions[cid as usize].center_cell;
+                        dist_sq_f32(rx, ry, c.0 as f32, c.1 as f32).sqrt()
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                let dist_border = rx
+                    .min(map.width as f32 - rx)
+                    .min(ry)
+                    .min(map.height as f32 - ry);
+                let score = min_dist - 0.35 * dist_border + 2.0 * two_hop_counts[i] as f32;
+                let is_better = match best {
+                    None => true,
+                    Some((bi, bs)) => score > bs || (score == bs && i < bi),
+                };
+                if is_better {
+                    best = Some((i, score));
+                }
+            }
+            best.map(|(i, _)| i)
+        };
+
+        let Some(cap_id) = pick_best(true).or_else(|| pick_best(false)) else {
+            break;
+        };
+        let lm_idx = map.regions[cap_id].landmass_id as usize;
+        used[cap_id] = true;
+        chosen_set[cap_id] = true;
+        for &n in &geom_neighbors[cap_id] {
+            adjacent_to_chosen[n as usize] = true;
+        }
+        lm_quota[lm_idx] -= 1;
+        capital_ids.push(cap_id as RegionId);
+    }
+
+    for (faction_idx, &cap_id) in capital_ids.iter().enumerate() {
+        let reg = &mut map.regions[cap_id as usize];
+        reg.kind = RegionKind::Capital;
+        reg.owner = Some(FactionId(faction_idx as u8));
+        reg.supplied = true;
+        reg.stronghold_hp = CAPITAL_HP;
+        reg.stronghold_max_hp = CAPITAL_HP;
+    }
+    map.nation_count = capital_ids.len();
+
+    let mine_target = config
+        .mine_count
+        .min(region_count.saturating_sub(capital_ids.len()));
     let mut mines_placed = 0usize;
     let mut mine_positions: Vec<(f32, f32)> = Vec::with_capacity(mine_target);
 
@@ -957,7 +1084,9 @@ fn carve_bridge_at(
 }
 
 fn carve_corridor_between(map: &mut MapGrid, start: (usize, usize), end: (usize, usize)) {
-    let steps = (start.0.abs_diff(end.0)).max(start.1.abs_diff(end.1)).max(1);
+    let steps = (start.0.abs_diff(end.0))
+        .max(start.1.abs_diff(end.1))
+        .max(1);
     for s in 0..=steps {
         let t = s as f32 / steps as f32;
         let x = (start.0 as f32 + (end.0 as f32 - start.0 as f32) * t).round() as i32;
@@ -992,7 +1121,9 @@ fn carve_land_barriers_and_bridges(
 ) {
     let mut shuffled_keys = edge_keys.to_vec();
     rng.shuffle(&mut shuffled_keys);
-    let target_barriers = ((shuffled_keys.len() as f32) * BARRIER_RATIO).round().max(1.0) as usize;
+    let target_barriers = ((shuffled_keys.len() as f32) * BARRIER_RATIO)
+        .round()
+        .max(1.0) as usize;
 
     let mut edges: Vec<BorderEdge> = Vec::with_capacity(edge_keys.len());
     let mut edge_index: BTreeMap<(RegionId, RegionId), usize> = BTreeMap::new();
@@ -1040,9 +1171,9 @@ fn carve_land_barriers_and_bridges(
         let ei = edge_index[&(a, b)];
         edges[ei].is_barrier = true;
 
-        let (sx, sy) = eligible
-            .iter()
-            .fold((0f32, 0f32), |(ax, ay), &(x, y)| (ax + x as f32, ay + y as f32));
+        let (sx, sy) = eligible.iter().fold((0f32, 0f32), |(ax, ay), &(x, y)| {
+            (ax + x as f32, ay + y as f32)
+        });
         let avg_x = sx / eligible.len() as f32;
         let avg_y = sy / eligible.len() as f32;
         let midpoint = *eligible
@@ -1063,8 +1194,11 @@ fn carve_land_barriers_and_bridges(
     }
 
     // Verify 100% reachability within each landmass.
-    let landmass_region_lists: Vec<Vec<RegionId>> =
-        map.landmasses.iter().map(|lm| lm.region_ids.clone()).collect();
+    let landmass_region_lists: Vec<Vec<RegionId>> = map
+        .landmasses
+        .iter()
+        .map(|lm| lm.region_ids.clone())
+        .collect();
     for lm_regions in landmass_region_lists {
         if lm_regions.len() <= 1 {
             continue;
@@ -1468,7 +1602,7 @@ fn build_road_network(map: &mut MapGrid, rng: &mut SimpleRng) {
         }
     }
     candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let extra_count = (candidates.len() as f32 * 0.25).round() as usize;
+    let extra_count = (candidates.len() as f32 * ROAD_EXTRA_EDGE_SHARE).round() as usize;
     for &(_, key) in candidates.iter().take(extra_count) {
         selected.insert(key);
     }
@@ -1535,7 +1669,8 @@ fn find_coastal_port_cell(
     for y in 0..map.height {
         for x in 0..map.width {
             let cell = map.cell(x, y);
-            if cell.region_id != Some(rid) || matches!(cell.terrain, Terrain::River | Terrain::Cliff)
+            if cell.region_id != Some(rid)
+                || matches!(cell.terrain, Terrain::River | Terrain::Cliff)
             {
                 continue;
             }
@@ -1630,14 +1765,14 @@ fn assign_coastal_port_sites(map: &mut MapGrid) {
     }
 }
 
-/// Generates a deterministic strategic map for the given `seed` and `archetype`.
-pub fn generate_map_with(seed: u64, archetype: MapArchetype) -> MapGrid {
-    let config = MapConfig::for_archetype(archetype);
-    let mut rng = SimpleRng::new(seed);
+/// Generates a deterministic strategic map for the given `MatchSettings`.
+pub fn generate_map_from(settings: &MatchSettings) -> MapGrid {
+    let config = MapConfig::from_settings(settings);
+    let mut rng = SimpleRng::new(settings.seed);
     let mut map = MapGrid::new(config.width, config.height);
-    map.archetype = archetype;
+    map.archetype = settings.archetype;
 
-    let mut landmask = generate_landmask(&config, seed);
+    let mut landmask = generate_landmask(&config, settings.seed);
     let landmass_map = label_components_and_depth(&mut map, &mut landmask, &config);
     allocate_sites_and_geodesic_voronoi(&mut map, &landmass_map, &config, &mut rng);
     compute_inland_centers(&mut map);
@@ -1650,14 +1785,37 @@ pub fn generate_map_with(seed: u64, archetype: MapArchetype) -> MapGrid {
     build_typed_connections(&mut map);
     assign_coastal_port_sites(&mut map);
 
-    stamp_terrain_blobs(&mut map, &mut rng, &center_cells, Terrain::Forest, FOREST_BLOB_COUNT);
-    stamp_terrain_blobs(&mut map, &mut rng, &center_cells, Terrain::Hills, HILLS_BLOB_COUNT);
+    stamp_terrain_blobs(
+        &mut map,
+        &mut rng,
+        &center_cells,
+        Terrain::Forest,
+        FOREST_BLOB_COUNT,
+    );
+    stamp_terrain_blobs(
+        &mut map,
+        &mut rng,
+        &center_cells,
+        Terrain::Hills,
+        HILLS_BLOB_COUNT,
+    );
     build_road_network(&mut map, &mut rng);
 
     map.recompute_supply();
     map.recompute_wall_adj();
 
     map
+}
+
+/// Generates a deterministic strategic map for the given `seed` and `archetype`
+/// using the Medium preset and 4 nations.
+pub fn generate_map_with(seed: u64, archetype: MapArchetype) -> MapGrid {
+    generate_map_from(&MatchSettings {
+        map_size: MapSize::Medium,
+        nation_count: 4,
+        archetype,
+        seed,
+    })
 }
 
 /// Generates a deterministic map using the default archetype (`InlandSea`).
@@ -1669,7 +1827,7 @@ pub fn generate_map(seed: u64) -> MapGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::grid::{MINE_COUNT, REGION_COUNT};
+    use crate::balance::MINE_RATIO;
 
     fn is_region_contiguous(map: &MapGrid, rid: RegionId) -> bool {
         let mut cells = Vec::new();
@@ -1710,94 +1868,151 @@ mod tests {
 
     #[test]
     fn test_generated_maps_invariants_across_many_seeds() {
-        for archetype in [
-            MapArchetype::Classic,
-            MapArchetype::InlandSea,
-            MapArchetype::TwinContinents,
-        ] {
-            for seed in 1..=6u64 {
-                let map = generate_map_with(seed * 97 + 13, archetype);
+        for map_size in [MapSize::Small, MapSize::Medium, MapSize::Large] {
+            let expected_regions = map_size.region_count();
+            let expected_nations = map_size.ideal_nations();
+            let expected_mines = (MINE_RATIO * expected_regions as f32).round() as usize;
 
-                assert_eq!(
-                    map.regions.len(),
-                    REGION_COUNT,
-                    "{archetype:?} seed {seed}: wrong region count"
-                );
+            for archetype in [
+                MapArchetype::Classic,
+                MapArchetype::InlandSea,
+                MapArchetype::TwinContinents,
+            ] {
+                for seed in 1..=3u64 {
+                    let settings = MatchSettings {
+                        map_size,
+                        nation_count: expected_nations,
+                        archetype,
+                        seed: seed * 97 + 13,
+                    };
+                    let map = generate_map_from(&settings);
 
-                let capitals: Vec<_> = map
-                    .regions
-                    .iter()
-                    .filter(|r| r.kind == RegionKind::Capital)
-                    .collect();
-                assert_eq!(
-                    capitals.len(),
-                    FACTION_COUNT,
-                    "{archetype:?} seed {seed}: wrong capital count"
-                );
-
-                let mut owners: Vec<u8> = capitals
-                    .iter()
-                    .map(|r| r.owner.expect("capital must have owner").0)
-                    .collect();
-                owners.sort_unstable();
-                assert_eq!(
-                    owners,
-                    vec![0, 1, 2, 3],
-                    "{archetype:?} seed {seed}: capitals must belong to distinct factions"
-                );
-
-                let mines = map
-                    .regions
-                    .iter()
-                    .filter(|r| r.kind == RegionKind::Mine)
-                    .count();
-                assert_eq!(mines, MINE_COUNT, "{archetype:?} seed {seed}: wrong mine count");
-
-                for r in &map.regions {
-                    let c = map.cell(r.center_cell.0, r.center_cell.1);
                     assert_eq!(
-                        c.region_id,
-                        Some(r.id),
-                        "{archetype:?} seed {seed}: center cell outside own region"
+                        map.regions.len(),
+                        expected_regions,
+                        "{map_size:?} {archetype:?} seed {seed}: wrong region count"
                     );
-                    assert!(c.is_passable(), "{archetype:?} seed {seed}: center cell impassable");
-                    assert!(
-                        !is_adjacent_to_water(&map, r.center_cell.0, r.center_cell.1),
-                        "{archetype:?} seed {seed}: stronghold center of R{} adjacent to water",
-                        r.id
-                    );
-                    assert!(r.cell_count > 0, "{archetype:?} seed {seed}: empty region {}", r.id);
-                    assert!(
-                        is_region_contiguous(&map, r.id),
-                        "{archetype:?} seed {seed}: region {} is not 4-connected",
-                        r.id
+                    assert_eq!(
+                        map.nation_count, expected_nations,
+                        "{map_size:?} {archetype:?} seed {seed}: wrong nation_count field"
                     );
 
-                    let neighbors: Vec<RegionId> = map.land_neighbors(r.id).collect();
-                    assert!(
-                        !neighbors.is_empty(),
-                        "{archetype:?} seed {seed}: isolated region {}",
-                        r.id
+                    let capitals: Vec<_> = map
+                        .regions
+                        .iter()
+                        .filter(|r| r.kind == RegionKind::Capital)
+                        .collect();
+                    assert_eq!(
+                        capitals.len(),
+                        expected_nations,
+                        "{map_size:?} {archetype:?} seed {seed}: wrong capital count"
                     );
-                    for n_id in neighbors {
+
+                    let mut owners: Vec<u8> = capitals
+                        .iter()
+                        .map(|r| r.owner.expect("capital must have owner").0)
+                        .collect();
+                    owners.sort_unstable();
+                    let expected_owners: Vec<u8> = (0..expected_nations as u8).collect();
+                    assert_eq!(
+                        owners, expected_owners,
+                        "{map_size:?} {archetype:?} seed {seed}: capitals must belong to distinct factions"
+                    );
+
+                    // No two capitals are land neighbors.
+                    for cap in &capitals {
+                        for n in map.land_neighbors(cap.id) {
+                            assert_ne!(
+                                map.region(n).kind,
+                                RegionKind::Capital,
+                                "{map_size:?} {archetype:?} seed {seed}: capitals {} and {} are adjacent",
+                                cap.id,
+                                n
+                            );
+                        }
+                    }
+
+                    // Minimum capital spacing bound.
+                    let land_cells: usize = map.landmasses.iter().map(|lm| lm.cell_count).sum();
+                    let min_spacing = 0.35 * (land_cells as f32 / expected_nations as f32).sqrt();
+                    for i in 0..capitals.len() {
+                        for j in (i + 1)..capitals.len() {
+                            let a = capitals[i].center_cell;
+                            let b = capitals[j].center_cell;
+                            let d =
+                                dist_sq_f32(a.0 as f32, a.1 as f32, b.0 as f32, b.1 as f32).sqrt();
+                            assert!(
+                                d >= min_spacing,
+                                "{map_size:?} {archetype:?} seed {seed}: capitals {} and {} too close ({d:.1} < {min_spacing:.1})",
+                                capitals[i].id,
+                                capitals[j].id
+                            );
+                        }
+                    }
+
+                    let mines = map
+                        .regions
+                        .iter()
+                        .filter(|r| r.kind == RegionKind::Mine)
+                        .count();
+                    assert_eq!(
+                        mines, expected_mines,
+                        "{map_size:?} {archetype:?} seed {seed}: wrong mine count"
+                    );
+
+                    for r in &map.regions {
+                        let c = map.cell(r.center_cell.0, r.center_cell.1);
+                        assert_eq!(
+                            c.region_id,
+                            Some(r.id),
+                            "{map_size:?} {archetype:?} seed {seed}: center cell outside own region"
+                        );
                         assert!(
-                            map.land_neighbors(n_id).any(|x| x == r.id),
-                            "{archetype:?} seed {seed}: asymmetric neighbor {} <-> {}",
-                            r.id,
-                            n_id
+                            c.is_passable(),
+                            "{map_size:?} {archetype:?} seed {seed}: center cell impassable"
+                        );
+                        assert!(
+                            !is_adjacent_to_water(&map, r.center_cell.0, r.center_cell.1),
+                            "{map_size:?} {archetype:?} seed {seed}: stronghold center of R{} adjacent to water",
+                            r.id
+                        );
+                        assert!(
+                            r.cell_count > 0,
+                            "{map_size:?} {archetype:?} seed {seed}: empty region {}",
+                            r.id
+                        );
+                        assert!(
+                            is_region_contiguous(&map, r.id),
+                            "{map_size:?} {archetype:?} seed {seed}: region {} is not 4-connected",
+                            r.id
+                        );
+
+                        let neighbors: Vec<RegionId> = map.land_neighbors(r.id).collect();
+                        assert!(
+                            !neighbors.is_empty(),
+                            "{map_size:?} {archetype:?} seed {seed}: isolated region {}",
+                            r.id
+                        );
+                        for n_id in neighbors {
+                            assert!(
+                                map.land_neighbors(n_id).any(|x| x == r.id),
+                                "{map_size:?} {archetype:?} seed {seed}: asymmetric neighbor {} <-> {}",
+                                r.id,
+                                n_id
+                            );
+                        }
+                    }
+
+                    assert!(
+                        map.is_each_landmass_internally_reachable(),
+                        "{map_size:?} {archetype:?} seed {seed}: landmass not internally reachable"
+                    );
+                    if archetype != MapArchetype::TwinContinents {
+                        assert!(
+                            map.is_all_regions_reachable(),
+                            "{map_size:?} {archetype:?} seed {seed}: not all regions reachable via passable cells"
                         );
                     }
-                }
-
-                assert!(
-                    map.is_each_landmass_internally_reachable(),
-                    "{archetype:?} seed {seed}: landmass not internally reachable"
-                );
-                if archetype != MapArchetype::TwinContinents {
-                    assert!(
-                        map.is_all_regions_reachable(),
-                        "{archetype:?} seed {seed}: not all regions reachable via passable cells"
-                    );
                 }
             }
         }
@@ -1807,7 +2022,11 @@ mod tests {
     fn test_twin_continents_ports_and_free_cross_water_reachability() {
         for seed in [1337u64, 42, 2025, 777] {
             let map = generate_map_with(seed, MapArchetype::TwinContinents);
-            assert_eq!(map.landmasses.len(), 2, "seed {seed}: expected 2 continents");
+            assert_eq!(
+                map.landmasses.len(),
+                2,
+                "seed {seed}: expected 2 continents"
+            );
             assert!(
                 map.is_all_regions_reachable(),
                 "seed {seed}: free amphibious water should allow reaching both continents without ports"
@@ -1824,8 +2043,36 @@ mod tests {
                 .iter()
                 .filter(|r| r.kind == RegionKind::Capital && r.landmass_id == 1)
                 .count();
-            assert_eq!(caps_lm0, 2, "seed {seed}: expected 2 capitals on continent 0");
-            assert_eq!(caps_lm1, 2, "seed {seed}: expected 2 capitals on continent 1");
+            assert_eq!(
+                caps_lm0, 2,
+                "seed {seed}: expected 2 capitals on continent 0"
+            );
+            assert_eq!(
+                caps_lm1, 2,
+                "seed {seed}: expected 2 capitals on continent 1"
+            );
+
+            let map7 = generate_map_from(&MatchSettings {
+                map_size: MapSize::Medium,
+                nation_count: 7,
+                archetype: MapArchetype::TwinContinents,
+                seed,
+            });
+            let c0 = map7
+                .regions
+                .iter()
+                .filter(|r| r.kind == RegionKind::Capital && r.landmass_id == 0)
+                .count();
+            let c1 = map7
+                .regions
+                .iter()
+                .filter(|r| r.kind == RegionKind::Capital && r.landmass_id == 1)
+                .count();
+            assert_eq!(c0 + c1, 7, "seed {seed}: expected 7 capitals total");
+            assert!(
+                c0.abs_diff(c1) <= 1,
+                "seed {seed}: uneven continent split {c0} vs {c1}"
+            );
 
             // Every coastal region should receive an unbuilt shoreline PortSite.
             for r in &map.regions {
@@ -1879,12 +2126,18 @@ mod tests {
                         assert!(d >= 3, "seed {seed}: deep water depth {d}");
                     }
                     _ => {
-                        assert!(c.region_id.is_some(), "seed {seed}: land cell missing region_id");
+                        assert!(
+                            c.region_id.is_some(),
+                            "seed {seed}: land cell missing region_id"
+                        );
                         assert_eq!(
                             map.water_body_ids[idx], None,
                             "seed {seed}: land cell has water_body_id"
                         );
-                        assert_eq!(map.water_depth[idx], 0, "seed {seed}: land cell water_depth");
+                        assert_eq!(
+                            map.water_depth[idx], 0,
+                            "seed {seed}: land cell water_depth"
+                        );
                     }
                 }
             }
@@ -1917,8 +2170,14 @@ mod tests {
             let b = generate_map_with(1337, archetype);
             let c = generate_map_with(2025, archetype);
 
-            assert_eq!(a.cells, b.cells, "{archetype:?}: same seed must match cells");
-            assert_eq!(a.edges, b.edges, "{archetype:?}: same seed must match edges");
+            assert_eq!(
+                a.cells, b.cells,
+                "{archetype:?}: same seed must match cells"
+            );
+            assert_eq!(
+                a.edges, b.edges,
+                "{archetype:?}: same seed must match edges"
+            );
             assert_eq!(
                 a.water_bodies, b.water_bodies,
                 "{archetype:?}: same seed must match water bodies"
@@ -1931,8 +2190,41 @@ mod tests {
                 a.road_segments, b.road_segments,
                 "{archetype:?}: same seed must match road segments"
             );
-            assert_ne!(a.cells, c.cells, "{archetype:?}: different seeds should differ");
+            assert_ne!(
+                a.cells, c.cells,
+                "{archetype:?}: different seeds should differ"
+            );
         }
+    }
+
+    #[test]
+    fn test_large_generation_is_deterministic() {
+        let settings = MatchSettings {
+            map_size: MapSize::Large,
+            nation_count: MapSize::Large.ideal_nations(),
+            archetype: MapArchetype::InlandSea,
+            seed: 1337,
+        };
+        let a = generate_map_from(&settings);
+        let b = generate_map_from(&settings);
+        assert_eq!(a.width, 566);
+        assert_eq!(a.height, 318);
+        assert_eq!(a.nation_count, 12);
+        assert_eq!(a.cells, b.cells, "Large: same settings must match cells");
+        assert_eq!(a.edges, b.edges, "Large: same settings must match edges");
+        let a_caps: Vec<_> = a
+            .regions
+            .iter()
+            .filter(|r| r.kind == RegionKind::Capital)
+            .map(|r| (r.id, r.owner))
+            .collect();
+        let b_caps: Vec<_> = b
+            .regions
+            .iter()
+            .filter(|r| r.kind == RegionKind::Capital)
+            .map(|r| (r.id, r.owner))
+            .collect();
+        assert_eq!(a_caps, b_caps, "Large: same settings must match capitals");
     }
 
     #[test]
@@ -2023,9 +2315,7 @@ mod tests {
                             false
                         }
                     });
-                    if on_barrier_edge
-                        && matches!(c.terrain, Terrain::River | Terrain::Cliff)
-                    {
+                    if on_barrier_edge && matches!(c.terrain, Terrain::River | Terrain::Cliff) {
                         saw_coastal_barrier_cell = true;
                     }
                 }

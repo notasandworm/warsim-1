@@ -21,7 +21,9 @@
 | **`Left-Click` HUD** | Army Dock & Context Deck | Switch friendly Armies via the persistent Army dock; use the context panel for Force Split, `Cancel Int`, `Retreat Army`, `Pave Road`, or `Build Port`. |
 | **Mouse Wheel / Middle-Drag / Arrow Keys** | Camera Pan & Zoom | Controls `PanZoomCamera` zoom and panning across the war-room map. |
 | **`F5`** | Regenerate Map | Starts a new match with the next deterministic map seed. |
-| **`F6`** | Cycle Archetype (Dev) | Cycles between `Inland Sea` (`400x225`), `Twin Continents` (`400x225`), and `Classic` (`320x180`) map archetypes while keeping the current seed. |
+| **`F6`** | Cycle Archetype (Dev) | Cycles between `Inland Sea`, `Twin Continents`, and `Classic` map archetypes while keeping the current seed, size, and nation count. |
+| **`F7`** | Cycle Map Size (Dev) | Cycles between `Small` (`320x180`, 48 regions), `Medium` (`400x225`, 96 regions), and `Large` (`566x318`, 192 regions), resetting nation count to that size's ideal. |
+| **`F8`** | Cycle Nation Count (Dev) | Cycles total nations (player included) from `2` up to `min(12, region_count / 4)`. |
 | **`F11`** | Toggle Fullscreen | Switches between windowed (`1600x900` resizable, high-DPI) and fullscreen mode. |
 | **`Space`** | Pause / Resume (Dev) | Freezes/resumes fixed simulation ticks while keeping camera pan/zoom and `[F3]` active. |
 | **`F3`** | Debug Overlay (Dev) | Toggles world-space overlay showing unbuilt road blueprints, enemy Army target arrows, and enemy Order/State labels. |
@@ -53,6 +55,8 @@ pub enum GameAction {
     CamDown,
     RegenerateMap,
     CycleArchetype,
+    CycleMapSize,
+    CycleNationCount,
     TogglePause,
     ToggleDebugOverlay,
     ToggleFullscreen,
@@ -75,6 +79,8 @@ pub enum GameAction {
 | `CamLeft / Right / Up / Down` | Arrow keys | Keeps camera pan separate from Army hotkeys. |
 | `RegenerateMap` | `Bind::Key(KeyCode::F5)` | Generates a fresh map seed. |
 | `CycleArchetype` | `Bind::Key(KeyCode::F6)` | Cycles map archetype (`Inland Sea` / `Twin Continents` / `Classic`) keeping the current seed. |
+| `CycleMapSize` | `Bind::Key(KeyCode::F7)` | Cycles map size (`Small` / `Medium` / `Large`) and resets nation count to the preset's ideal. |
+| `CycleNationCount` | `Bind::Key(KeyCode::F8)` | Cycles total nations between `2` and `min(12, region_count / 4)`. |
 | `TogglePause` | `Bind::Key(KeyCode::Space)` | Pauses/resumes simulation updates. |
 | `ToggleDebugOverlay` | `Bind::Key(KeyCode::F3)` | Toggles the debug overlay (`src/ui/debug_overlay.rs`). |
 | `ToggleFullscreen` | `Bind::Key(KeyCode::F11)` | Toggles fullscreen mode. |

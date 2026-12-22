@@ -128,9 +128,7 @@ pub fn draw_war_room_hud(
                 if let Some(enemy) = nations.get(faction.index())
                     && enemy.alive
                 {
-                    draw_enemy_army_panel(
-                        ctx_rect, ui, map, pools, enemy, army_idx, fonts, theme,
-                    );
+                    draw_enemy_army_panel(ctx_rect, ui, map, pools, enemy, army_idx, fonts, theme);
                 }
             }
             Selection::Province(region_id) => {

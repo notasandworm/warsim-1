@@ -157,9 +157,8 @@ pub fn draw_world_labels(
 
             let is_targeted = !is_player && player_intercepts.contains(&(nation.faction, army.id));
             let pin_world = banner_pin_pos(army);
-            let badge_screen =
-                camera.world_to_screen(pin_world + vec2(0.0, -16.0), screen_size)
-                    - vec2(0.0, ui.px(4.0));
+            let badge_screen = camera.world_to_screen(pin_world + vec2(0.0, -16.0), screen_size)
+                - vec2(0.0, ui.px(4.0));
             if !is_on_screen(badge_screen, screen_size) {
                 continue;
             }

@@ -353,7 +353,11 @@ impl MapRenderer {
                         color = lerp_color(color, FOREST_TINT, t);
                     }
                     Terrain::Hills => {
-                        let t = if (x + y * 2).is_multiple_of(4) { 0.34 } else { 0.22 };
+                        let t = if (x + y * 2).is_multiple_of(4) {
+                            0.34
+                        } else {
+                            0.22
+                        };
                         color = lerp_color(color, HILLS_TINT, t);
                         if y + 1 < map.height && map.cell(x, y + 1).terrain != Terrain::Hills {
                             color.r *= 0.84;
@@ -429,8 +433,21 @@ impl MapRenderer {
                 RegionKind::Capital => {
                     let size = 48.0;
                     let half = size * 0.5;
-                    draw_rectangle(center.x - half, center.y - half, size, size, Color::from_rgba(24, 22, 20, 235));
-                    draw_rectangle_lines(center.x - half, center.y - half, size, size, 3.0, Color::from_rgba(222, 192, 118, 255));
+                    draw_rectangle(
+                        center.x - half,
+                        center.y - half,
+                        size,
+                        size,
+                        Color::from_rgba(24, 22, 20, 235),
+                    );
+                    draw_rectangle_lines(
+                        center.x - half,
+                        center.y - half,
+                        size,
+                        size,
+                        3.0,
+                        Color::from_rgba(222, 192, 118, 255),
+                    );
                     draw_rectangle_lines(
                         center.x - half + 5.0,
                         center.y - half + 5.0,
@@ -444,7 +461,13 @@ impl MapRenderer {
                 RegionKind::Standard => {
                     let size = 36.0;
                     let half = size * 0.5;
-                    draw_rectangle(center.x - half, center.y - half, size, size, Color::from_rgba(28, 26, 24, 220));
+                    draw_rectangle(
+                        center.x - half,
+                        center.y - half,
+                        size,
+                        size,
+                        Color::from_rgba(28, 26, 24, 220),
+                    );
                     draw_rectangle_lines(center.x - half, center.y - half, size, size, 2.0, accent);
                     draw_rectangle(center.x - 7.0, center.y - 7.0, 14.0, 14.0, accent);
                 }
@@ -474,7 +497,13 @@ impl MapRenderer {
                     );
                     let m_size = 24.0;
                     let m_half = m_size * 0.5;
-                    draw_rectangle(center.x - m_half, center.y - m_half, m_size, m_size, mine_color);
+                    draw_rectangle(
+                        center.x - m_half,
+                        center.y - m_half,
+                        m_size,
+                        m_size,
+                        mine_color,
+                    );
                     draw_rectangle_lines(
                         center.x - m_half,
                         center.y - m_half,
@@ -578,7 +607,9 @@ mod tests {
         let center_cell = map.region(target_id).center_cell;
         let mut renderer = MapRenderer::new(&map);
 
-        let before = renderer.image.get_pixel(center_cell.0 as u32, center_cell.1 as u32);
+        let before = renderer
+            .image
+            .get_pixel(center_cell.0 as u32, center_cell.1 as u32);
         map.region_mut(target_id).owner = Some(FactionId(0));
         map.recompute_supply();
 
@@ -587,14 +618,23 @@ mod tests {
 
         // Advance past wave thickness so center pixel flips to new owner/wave color.
         renderer.update(0.1, &map);
-        let during = renderer.image.get_pixel(center_cell.0 as u32, center_cell.1 as u32);
-        assert_ne!(before, during, "capture flood should visibly update CPU image pixels");
+        let during = renderer
+            .image
+            .get_pixel(center_cell.0 as u32, center_cell.1 as u32);
+        assert_ne!(
+            before, during,
+            "capture flood should visibly update CPU image pixels"
+        );
 
         // Advance until flood completes across the entire region.
         for _ in 0..30 {
             renderer.update(0.1, &map);
         }
-        assert_eq!(renderer.active_flood_count(), 0, "capture flood should complete and prune itself");
+        assert_eq!(
+            renderer.active_flood_count(),
+            0,
+            "capture flood should complete and prune itself"
+        );
     }
 
     #[test]
@@ -625,7 +665,9 @@ mod tests {
         let outer_cell = map.region(outer).center_cell;
         let mid_origin = map.region(mid).center_world;
         let mut renderer = MapRenderer::new(&map);
-        let supplied_px = renderer.image.get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
+        let supplied_px = renderer
+            .image
+            .get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
 
         for _ in 0..2 {
             // Cut off mid while triggering a capture flood on mid.
@@ -633,17 +675,23 @@ mod tests {
             map.recompute_supply();
             renderer.trigger_capture_flood(&map, mid, mid_origin, Some(FactionId(0)), FactionId(1));
             renderer.rebuild_non_flooding(&map);
-            let cutoff_px = renderer.image.get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
+            let cutoff_px = renderer
+                .image
+                .get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
             assert!(renderer.active_flood_count() > 0);
-            assert_ne!(cutoff_px, supplied_px, "cut-off outer region should dim immediately");
+            assert_ne!(
+                cutoff_px, supplied_px,
+                "cut-off outer region should dim immediately"
+            );
 
             // Reconnect mid while triggering a capture flood on mid.
             map.region_mut(mid).owner = Some(FactionId(0));
             map.recompute_supply();
             renderer.trigger_capture_flood(&map, mid, mid_origin, Some(FactionId(1)), FactionId(0));
             renderer.rebuild_non_flooding(&map);
-            let reconnected_px =
-                renderer.image.get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
+            let reconnected_px = renderer
+                .image
+                .get_pixel(outer_cell.0 as u32, outer_cell.1 as u32);
             assert!(renderer.active_flood_count() > 0);
             assert_eq!(
                 reconnected_px, supplied_px,

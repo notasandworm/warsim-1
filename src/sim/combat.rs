@@ -1,7 +1,14 @@
 use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2, vec2};
 
+pub use crate::balance::UNSUPPLIED_DAMAGE_MULTIPLIER;
+use crate::balance::{
+    CAPITAL_MAX_HP, DEFAULT_STRONGHOLD_MAX_HP, MAX_CHASE_DISTANCE, RETREAT_ARRIVE_RADIUS,
+    SIEGE_DPS_CAP, SIEGE_DPS_PER_UNIT, SIEGE_RADIUS, STRONGHOLD_CAPTURE_HP_RATIO,
+    STRONGHOLD_REGEN_DURATION,
+};
+use crate::config::MAX_FACTIONS;
 use crate::map::flow_field::FlowField;
-use crate::map::grid::{FACTION_COUNT, FactionId, MapGrid, RegionKind, Terrain};
+use crate::map::grid::{FactionId, MapGrid, RegionKind, Terrain};
 use crate::map::types_terrain::{
     DISEMBARK_DAMAGE_DEALT_MULT, DISEMBARK_DAMAGE_TAKEN_MULT, DISEMBARK_DEBUFF_DURATION,
     DISEMBARK_MOVE_SPEED_MULT,
@@ -13,22 +20,11 @@ use crate::sim::ecs::{
 };
 use crate::sim::events::GameEvent;
 
-pub const UNSUPPLIED_DAMAGE_MULTIPLIER: f32 = 0.75;
-
 const SEP_GRID_CELL: f32 = 12.0;
 const TARGET_GRID_CELL: f32 = 96.0;
 const SEPARATION_DIAMETER: f32 = 7.0;
 const BANNER_HOLD_RADIUS: f32 = 42.0;
-const MAX_CHASE_DISTANCE: f32 = 96.0;
 const HIT_FLASH_DURATION: f32 = 0.09;
-const RETREAT_ARRIVE_RADIUS: f32 = 36.0;
-const SIEGE_RADIUS: f32 = 44.0;
-const SIEGE_DPS_PER_UNIT: f32 = 4.5;
-const SIEGE_DPS_CAP: f32 = 36.0;
-const STRONGHOLD_REGEN_DURATION: f32 = 20.0;
-const STRONGHOLD_CAPTURE_HP_RATIO: f32 = 0.30;
-const DEFAULT_STRONGHOLD_MAX_HP: f32 = 100.0;
-const CAPITAL_MAX_HP: f32 = 200.0;
 
 struct PendingDamage {
     target: EntityId,
@@ -37,7 +33,7 @@ struct PendingDamage {
 
 pub struct CombatWorld {
     sep_grid: SpatialGrid<EntityId>,
-    target_grids: [SpatialGrid<EntityId>; FACTION_COUNT],
+    target_grids: [SpatialGrid<EntityId>; MAX_FACTIONS],
     pub tick: u64,
     query_buf: Vec<EntityId>,
     live_ids: Vec<EntityId>,
@@ -46,7 +42,7 @@ pub struct CombatWorld {
     next_states: Vec<(EntityId, CombatState)>,
     expired_debuffs: Vec<EntityId>,
     enemy_in_region: Vec<bool>,
-    besiegers: Vec<[u16; FACTION_COUNT]>,
+    besiegers: Vec<[u16; MAX_FACTIONS]>,
 }
 
 impl CombatWorld {
@@ -54,12 +50,7 @@ impl CombatWorld {
         let bounds = Rect::new(0.0, 0.0, world_width, world_height);
         Self {
             sep_grid: SpatialGrid::new(bounds, SEP_GRID_CELL),
-            target_grids: [
-                SpatialGrid::new(bounds, TARGET_GRID_CELL),
-                SpatialGrid::new(bounds, TARGET_GRID_CELL),
-                SpatialGrid::new(bounds, TARGET_GRID_CELL),
-                SpatialGrid::new(bounds, TARGET_GRID_CELL),
-            ],
+            target_grids: std::array::from_fn(|_| SpatialGrid::new(bounds, TARGET_GRID_CELL)),
             tick: 0,
             query_buf: Vec::with_capacity(64),
             live_ids: Vec::with_capacity(256),
@@ -138,7 +129,8 @@ pub fn step_combat(
                 army.disengage_timer = (army.disengage_timer - dt).max(0.0);
             }
             if army.flow_dirty {
-                army.flow_field = FlowField::compute_to_cell(map, army.banner_cell, army.banner_region);
+                army.flow_field =
+                    FlowField::compute_to_cell(map, army.banner_cell, army.banner_region);
                 army.flow_dirty = false;
             }
         }
@@ -162,7 +154,7 @@ pub fn step_combat(
         let aabb = Rect::new(pos.x - 4.0, pos.y - 4.0, 8.0, 8.0);
         combat.sep_grid.insert(id, aabb);
         let fi = unit.faction.index();
-        if fi < FACTION_COUNT {
+        if fi < MAX_FACTIONS {
             combat.target_grids[fi].insert(id, aabb);
         }
     }
@@ -229,7 +221,10 @@ pub fn step_combat(
         match state {
             CombatState::Engaging(t) | CombatState::Fighting(t) => {
                 let valid = pools.allocator.is_alive(t)
-                    && pools.units.get(t).is_some_and(|u| u.faction != unit.faction)
+                    && pools
+                        .units
+                        .get(t)
+                        .is_some_and(|u| u.faction != unit.faction)
                     && pools.positions.get(t).is_some_and(|&tpos| {
                         pos.distance_squared(tpos) <= MAX_CHASE_DISTANCE * MAX_CHASE_DISTANCE
                             && has_clear_path(map, pos, tpos)
@@ -251,7 +246,8 @@ pub fn step_combat(
             let mut best_target = None;
             let mut best_dist = f32::INFINITY;
 
-            for enemy_fi in 0..FACTION_COUNT {
+            let active_factions = nations.len().min(MAX_FACTIONS);
+            for enemy_fi in 0..active_factions {
                 if enemy_fi == fi {
                     continue;
                 }
@@ -463,7 +459,7 @@ pub fn step_combat(
     combat.enemy_in_region.clear();
     combat.enemy_in_region.resize(region_count, false);
     combat.besiegers.clear();
-    combat.besiegers.resize(region_count, [0; FACTION_COUNT]);
+    combat.besiegers.resize(region_count, [0; MAX_FACTIONS]);
 
     for (id, unit) in pools.units.iter() {
         let Some(&pos) = pools.positions.get(id) else {
@@ -485,7 +481,7 @@ pub fn step_combat(
                 && !matches!(state, CombatState::Fighting(_))
             {
                 let fi = unit.faction.index();
-                if fi < FACTION_COUNT {
+                if fi < MAX_FACTIONS {
                     combat.besiegers[rid as usize][fi] =
                         combat.besiegers[rid as usize][fi].saturating_add(1);
                 }
@@ -581,8 +577,12 @@ mod tests {
 
         let sup = pools.spawn_unit(FactionId(0), arena, ArmyLink::Army(0));
         let unsup = pools.spawn_unit(FactionId(1), arena + vec2(8.0, 0.0), ArmyLink::Army(0));
-        pools.combat_states.insert(sup, CombatState::Fighting(unsup));
-        pools.combat_states.insert(unsup, CombatState::Fighting(sup));
+        pools
+            .combat_states
+            .insert(sup, CombatState::Fighting(unsup));
+        pools
+            .combat_states
+            .insert(unsup, CombatState::Fighting(sup));
 
         // First tick should deal exact supplied vs unsupplied damage.
         step_combat(
@@ -620,7 +620,10 @@ mod tests {
             );
         }
 
-        assert!(pools.allocator.is_alive(sup), "supplied soldier should win 1v1");
+        assert!(
+            pools.allocator.is_alive(sup),
+            "supplied soldier should win 1v1"
+        );
         assert!(
             !pools.allocator.is_alive(unsup),
             "unsupplied soldier should lose 1v1"
@@ -663,7 +666,11 @@ mod tests {
         }
 
         let reg = map.region(target);
-        assert_eq!(reg.owner, Some(FactionId(0)), "stronghold should be captured");
+        assert_eq!(
+            reg.owner,
+            Some(FactionId(0)),
+            "stronghold should be captured"
+        );
         assert!(
             (reg.stronghold_hp - reg.stronghold_max_hp * 0.30).abs() < 2.0,
             "captured stronghold should reset to ~30% HP"
@@ -678,7 +685,14 @@ mod tests {
         // Region is now owned and clear of enemies, so regen 20s.
         let dt = 0.5;
         for _ in 0..42 {
-            step_combat(dt, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+            step_combat(
+                dt,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
         }
         let reg_after = map.region(target);
         assert!(
@@ -770,8 +784,14 @@ mod tests {
             .map(|(x, y)| map.cell_to_world_center(x, y))
             .unwrap();
         let friendly = pools.spawn_unit(FactionId(0), safe_start, ArmyLink::Army(0));
-        let enemy = pools.spawn_unit(FactionId(1), safe_start + vec2(10.0, 0.0), ArmyLink::Army(0));
-        pools.combat_states.insert(friendly, CombatState::Fighting(enemy));
+        let enemy = pools.spawn_unit(
+            FactionId(1),
+            safe_start + vec2(10.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        pools
+            .combat_states
+            .insert(friendly, CombatState::Fighting(enemy));
 
         move_banner_to_world(&mut nations[0], 0, free_target, &map, &mut pools);
         assert_eq!(nations[0].armies[0].banner_world, free_target);
@@ -827,6 +847,7 @@ mod tests {
             port: None,
             connections: Vec::new(),
         });
+        map.nation_count = 1;
         let nations = init_nations(&map);
         (map, nations)
     }
@@ -854,9 +875,21 @@ mod tests {
         let target_world = map.cell_to_world_center(36, 5);
         move_banner_to_world(&mut nations[0], 0, target_world, &map, &mut pools);
 
-        let u_road = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 2), ArmyLink::Army(0));
-        let u_plains = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 5), ArmyLink::Army(0));
-        let u_forest = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 8), ArmyLink::Army(0));
+        let u_road = pools.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(4, 2),
+            ArmyLink::Army(0),
+        );
+        let u_plains = pools.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(4, 5),
+            ArmyLink::Army(0),
+        );
+        let u_forest = pools.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(4, 8),
+            ArmyLink::Army(0),
+        );
 
         // Force straight-east flow direction via Retreat/Marching on a single step.
         step_combat(
@@ -1005,6 +1038,7 @@ mod tests {
             connections: Vec::new(),
         });
 
+        map.nation_count = 1;
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
         let mut combat = CombatWorld::new(map.world_width(), map.world_height());
@@ -1028,7 +1062,9 @@ mod tests {
         }
 
         assert!(
-            !nations[0].armies[0].flow_field.is_reachable_world(&map, start_pos),
+            !nations[0].armies[0]
+                .flow_field
+                .is_reachable_world(&map, start_pos),
             "soldier on disconnected Island A must see Island B target as unreachable"
         );
         let end_pos = *pools.positions.get(soldier).unwrap();
@@ -1064,11 +1100,30 @@ mod tests {
         let target_world = map.cell_to_world_center(36, 3);
         move_banner_to_world(&mut nations[0], 0, target_world, &map, &mut pools);
 
-        let u_plains = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 3), ArmyLink::Army(0));
-        let u_shallow = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 7), ArmyLink::Army(0));
-        let u_deep = pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 11), ArmyLink::Army(0));
+        let u_plains = pools.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(4, 3),
+            ArmyLink::Army(0),
+        );
+        let u_shallow = pools.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(4, 7),
+            ArmyLink::Army(0),
+        );
+        let u_deep = pools.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(4, 11),
+            ArmyLink::Army(0),
+        );
 
-        step_combat(0.05, &mut map, &mut nations, &mut pools, &mut combat, &mut events);
+        step_combat(
+            0.05,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
 
         let spd_plains = pools.velocities.get(u_plains).unwrap().length();
         let spd_shallow = pools.velocities.get(u_shallow).unwrap().length();
@@ -1091,34 +1146,82 @@ mod tests {
         // Compare combat damage: Plains vs Plains, Water vs Water, Disembarking vs Plains.
         let mut pools2 = UnitPools::new();
         let mut combat2 = CombatWorld::new(map.world_width(), map.world_height());
-        let a_p = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(10, 3), ArmyLink::Army(0));
-        let d_p = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(10, 3) + vec2(4.0, 0.0), ArmyLink::Army(0));
-        let a_w = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(10, 11), ArmyLink::Army(0));
-        let d_w = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(10, 11) + vec2(4.0, 0.0), ArmyLink::Army(0));
-        let a_d = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(16, 3), ArmyLink::Army(0));
-        let d_d = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(16, 3) + vec2(4.0, 0.0), ArmyLink::Army(0));
-        let a_ds = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(22, 3), ArmyLink::Army(0));
-        let d_ds = pools2.spawn_unit(FactionId(1), map.cell_to_world_center(22, 3) + vec2(4.0, 0.0), ArmyLink::Army(0));
-        pools2.disembark_debuff.insert(d_d, DISEMBARK_DEBUFF_DURATION);
-        pools2.disembark_debuff.insert(a_ds, DISEMBARK_DEBUFF_DURATION);
+        let a_p = pools2.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(10, 3),
+            ArmyLink::Army(0),
+        );
+        let d_p = pools2.spawn_unit(
+            FactionId(1),
+            map.cell_to_world_center(10, 3) + vec2(4.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        let a_w = pools2.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(10, 11),
+            ArmyLink::Army(0),
+        );
+        let d_w = pools2.spawn_unit(
+            FactionId(1),
+            map.cell_to_world_center(10, 11) + vec2(4.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        let a_d = pools2.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(16, 3),
+            ArmyLink::Army(0),
+        );
+        let d_d = pools2.spawn_unit(
+            FactionId(1),
+            map.cell_to_world_center(16, 3) + vec2(4.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        let a_ds = pools2.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(22, 3),
+            ArmyLink::Army(0),
+        );
+        let d_ds = pools2.spawn_unit(
+            FactionId(1),
+            map.cell_to_world_center(22, 3) + vec2(4.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        pools2
+            .disembark_debuff
+            .insert(d_d, DISEMBARK_DEBUFF_DURATION);
+        pools2
+            .disembark_debuff
+            .insert(a_ds, DISEMBARK_DEBUFF_DURATION);
         pools2.combat_states.insert(a_p, CombatState::Fighting(d_p));
         pools2.combat_states.insert(d_p, CombatState::Fighting(a_p));
         pools2.combat_states.insert(a_w, CombatState::Fighting(d_w));
         pools2.combat_states.insert(d_w, CombatState::Fighting(a_w));
         pools2.combat_states.insert(a_d, CombatState::Fighting(d_d));
         pools2.combat_states.insert(d_d, CombatState::Fighting(a_d));
-        pools2.combat_states.insert(a_ds, CombatState::Fighting(d_ds));
-        pools2.combat_states.insert(d_ds, CombatState::Fighting(a_ds));
+        pools2
+            .combat_states
+            .insert(a_ds, CombatState::Fighting(d_ds));
+        pools2
+            .combat_states
+            .insert(d_ds, CombatState::Fighting(a_ds));
 
         let start_hp = pools2.health.get(d_p).unwrap().hp;
-        step_combat(0.05, &mut map, &mut nations, &mut pools2, &mut combat2, &mut events);
+        step_combat(
+            0.05,
+            &mut map,
+            &mut nations,
+            &mut pools2,
+            &mut combat2,
+            &mut events,
+        );
 
         let dmg_plains = start_hp - pools2.health.get(d_p).unwrap().hp;
         let dmg_water = start_hp - pools2.health.get(d_w).unwrap().hp;
         let dmg_vs_disembark = start_hp - pools2.health.get(d_d).unwrap().hp;
         let dmg_from_disembark = start_hp - pools2.health.get(d_ds).unwrap().hp;
         assert!(
-            (dmg_water - dmg_plains * WATER_DAMAGE_DEALT_MULT * WATER_DAMAGE_TAKEN_MULT).abs() < 0.03,
+            (dmg_water - dmg_plains * WATER_DAMAGE_DEALT_MULT * WATER_DAMAGE_TAKEN_MULT).abs()
+                < 0.03,
             "unexpected water vs water damage (water={dmg_water}, plains={dmg_plains})"
         );
         assert!(
@@ -1132,7 +1235,14 @@ mod tests {
 
         // Expire disembark debuff over 3.5s+.
         for _ in 0..80 {
-            step_combat(0.05, &mut map, &mut nations, &mut pools2, &mut combat2, &mut events);
+            step_combat(
+                0.05,
+                &mut map,
+                &mut nations,
+                &mut pools2,
+                &mut combat2,
+                &mut events,
+            );
         }
         assert!(
             pools2.disembark_debuff.get(d_d).is_none(),
@@ -1164,9 +1274,22 @@ mod tests {
         });
         map.cell_mut(2, 1).terrain = Terrain::Plains;
         map.cell_mut(2, 1).region_id = Some(1);
-        let u_port = pools2.spawn_unit(FactionId(0), map.cell_to_world_center(2, 1), ArmyLink::Army(0));
-        pools2.disembark_debuff.insert(u_port, DISEMBARK_DEBUFF_DURATION);
-        step_combat(0.05, &mut map, &mut nations, &mut pools2, &mut combat2, &mut events);
+        let u_port = pools2.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(2, 1),
+            ArmyLink::Army(0),
+        );
+        pools2
+            .disembark_debuff
+            .insert(u_port, DISEMBARK_DEBUFF_DURATION);
+        step_combat(
+            0.05,
+            &mut map,
+            &mut nations,
+            &mut pools2,
+            &mut combat2,
+            &mut events,
+        );
         assert!(
             pools2.disembark_debuff.get(u_port).is_none(),
             "friendly built-Port region should clear disembark_debuff immediately"

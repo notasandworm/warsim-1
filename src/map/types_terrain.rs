@@ -266,11 +266,17 @@ mod tests {
     #[test]
     fn test_format_tile_label_combinations() {
         assert_eq!(format_tile_label(Terrain::Plains, None), "Plains");
-        assert_eq!(format_tile_label(Terrain::Plains, Some(TileOverlay::Road)), "Road");
+        assert_eq!(
+            format_tile_label(Terrain::Plains, Some(TileOverlay::Road)),
+            "Road"
+        );
         assert_eq!(
             format_tile_label(Terrain::Forest, Some(TileOverlay::Road)),
             "Forest + Road"
         );
-        assert_eq!(format_tile_label(Terrain::River, Some(TileOverlay::Bridge)), "Bridge");
+        assert_eq!(
+            format_tile_label(Terrain::River, Some(TileOverlay::Bridge)),
+            "Bridge"
+        );
     }
 }

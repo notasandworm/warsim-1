@@ -1,12 +1,16 @@
 use coffeebean::toolkit::prelude::{Rect, Vec2, vec2};
 
-use crate::balance::{MAX_CHASE_DISTANCE, RETREAT_ARRIVE_RADIUS, UNSUPPLIED_DAMAGE_MULTIPLIER};
+use crate::balance::{
+    CHASE_ENGAGE_TIMEOUT, CHASE_ORIGIN_LEASH, HOLD_DEFEND_AGGRO_RADIUS, HOLD_DEFEND_LEASH_RADIUS,
+    HOLD_MARCH_AGGRO_RADIUS, HOLD_MARCH_DROP_RADIUS, MAX_CHASE_DISTANCE,
+    UNSUPPLIED_DAMAGE_MULTIPLIER,
+};
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{MapGrid, Terrain};
 use crate::map::types_terrain::{
     DISEMBARK_DAMAGE_DEALT_MULT, DISEMBARK_DAMAGE_TAKEN_MULT, DISEMBARK_MOVE_SPEED_MULT,
 };
-use crate::sim::army::NationState;
+use crate::sim::army::{ArmyOrder, ArmyStance, NationState};
 use crate::sim::combat::{CombatWorld, PendingDamage};
 use crate::sim::ecs::{
     ArmyLink, CombatState, SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE,
@@ -46,8 +50,9 @@ fn slide_move(map: &MapGrid, pos: Vec2, delta: Vec2) -> Vec2 {
     next
 }
 
-/// Runs staggered target acquisition, 4-state Micro AI FSM steering, melee damage queueing,
-/// and soft separation for all live soldiers. Leaves `combat.next_positions` populated.
+/// Runs staggered target acquisition, 3-state stance-aware Micro AI FSM steering,
+/// melee damage queueing, and soft separation for all live soldiers.
+/// Leaves `combat.next_positions` populated.
 pub fn step_micro_ai(
     dt: f32,
     map: &MapGrid,
@@ -88,18 +93,30 @@ pub fn step_micro_ai(
         }
 
         let fi = unit.faction.index();
-        let (anchor_pos, flow_dir, flow_reachable, army_supplied, army_disengaging) = match link {
+        let (
+            anchor_pos,
+            flow_dir,
+            flow_reachable,
+            army_supplied,
+            army_disengaging,
+            effective_stance,
+        ) = match link {
             ArmyLink::Army(a_idx) => {
                 if let Some(army) = nations.get(fi).and_then(|n| n.armies.get(a_idx)) {
+                    let eff_stance = match army.order {
+                        ArmyOrder::Intercept { .. } => ArmyStance::Chase,
+                        ArmyOrder::Region(_) => army.stance,
+                    };
                     (
                         army.banner_world,
                         army.flow_field.sample_world(map, pos),
                         army.flow_field.is_reachable_world(map, pos),
                         army.supplied,
                         army.disengage_timer > 0.0,
+                        eff_stance,
                     )
                 } else {
-                    (pos, Vec2::ZERO, false, true, false)
+                    (pos, Vec2::ZERO, false, true, false, ArmyStance::Hold)
                 }
             }
             ArmyLink::Reserve => {
@@ -108,27 +125,72 @@ pub fn step_micro_ai(
                     .map(|n| map.region(n.capital_region).center_world)
                     .unwrap_or(pos);
                 let dir = (cap_pos - pos).normalize_or_zero();
-                (cap_pos, dir, true, true, false)
+                (cap_pos, dir, true, true, false, ArmyStance::Hold)
             }
         };
 
-        // Drop invalid, dead, out-of-chase-range, or cliff-blocked targets.
+        // Drop invalid, dead, cliff-blocked, or out-of-stance-leash targets.
         match state {
             CombatState::Engaging(t) | CombatState::Fighting(t) => {
-                let valid = pools.allocator.is_alive(t)
+                let base_valid = !army_disengaging
+                    && pools.allocator.is_alive(t)
                     && pools
                         .units
                         .get(t)
-                        .is_some_and(|u| u.faction != unit.faction)
-                    && pools.positions.get(t).is_some_and(|&tpos| {
-                        pos.distance_squared(tpos) <= MAX_CHASE_DISTANCE * MAX_CHASE_DISTANCE
-                            && has_clear_path(map, pos, tpos)
-                    });
+                        .is_some_and(|u| u.faction != unit.faction);
+                let valid = if base_valid
+                    && let Some(&tpos) = pools.positions.get(t)
+                    && has_clear_path(map, pos, tpos)
+                {
+                    match effective_stance {
+                        ArmyStance::Hold => {
+                            let near_banner = pos.distance_squared(anchor_pos)
+                                <= HOLD_DEFEND_LEASH_RADIUS * HOLD_DEFEND_LEASH_RADIUS;
+                            if near_banner {
+                                tpos.distance_squared(anchor_pos)
+                                    <= HOLD_DEFEND_LEASH_RADIUS * HOLD_DEFEND_LEASH_RADIUS
+                                    && pos.distance_squared(tpos)
+                                        <= MAX_CHASE_DISTANCE * MAX_CHASE_DISTANCE
+                            } else {
+                                pos.distance_squared(tpos)
+                                    <= HOLD_MARCH_DROP_RADIUS * HOLD_MARCH_DROP_RADIUS
+                            }
+                        }
+                        ArmyStance::Chase => {
+                            let in_range = pos.distance_squared(tpos)
+                                <= MAX_CHASE_DISTANCE * MAX_CHASE_DISTANCE;
+                            if !in_range {
+                                false
+                            } else if matches!(state, CombatState::Engaging(_)) {
+                                let engage_timer =
+                                    pools.engage_timers.get(id).copied().unwrap_or(0.0) + dt;
+                                let over_timeout = engage_timer > CHASE_ENGAGE_TIMEOUT;
+                                let over_origin = pools.engage_origins.get(id).is_some_and(|&o| {
+                                    pos.distance_squared(o)
+                                        > CHASE_ORIGIN_LEASH * CHASE_ORIGIN_LEASH
+                                });
+                                if over_timeout || over_origin {
+                                    false
+                                } else {
+                                    pools.engage_timers.insert(id, engage_timer);
+                                    true
+                                }
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                } else {
+                    false
+                };
+
                 if !valid {
                     state = CombatState::Marching;
+                    pools.engage_origins.remove(id);
+                    pools.engage_timers.remove(id);
                 }
             }
-            CombatState::Marching | CombatState::Retreating => {}
+            CombatState::Marching => {}
         }
 
         // Staggered target acquisition (every 10 ticks per entity slot).
@@ -136,7 +198,19 @@ pub fn step_micro_ai(
             && state == CombatState::Marching
             && (combat.tick % 10 == (id.index as u64 % 10));
         if should_acquire {
-            let aggro = SOLDIER_AGGRO_RADIUS;
+            let at_banner =
+                pos.distance_squared(anchor_pos) <= BANNER_HOLD_RADIUS * BANNER_HOLD_RADIUS;
+            let aggro = match effective_stance {
+                ArmyStance::Chase => SOLDIER_AGGRO_RADIUS,
+                ArmyStance::Hold => {
+                    if at_banner {
+                        HOLD_DEFEND_AGGRO_RADIUS
+                    } else {
+                        HOLD_MARCH_AGGRO_RADIUS
+                    }
+                }
+            };
+            let enforce_banner_leash = effective_stance == ArmyStance::Hold && at_banner;
             let search = Rect::new(pos.x - aggro, pos.y - aggro, aggro * 2.0, aggro * 2.0);
             let mut best_target = None;
             let mut best_dist = f32::INFINITY;
@@ -155,6 +229,12 @@ pub fn step_micro_ai(
                     let Some(&cpos) = pools.positions.get(cand) else {
                         continue;
                     };
+                    if enforce_banner_leash
+                        && cpos.distance_squared(anchor_pos)
+                            > HOLD_DEFEND_LEASH_RADIUS * HOLD_DEFEND_LEASH_RADIUS
+                    {
+                        continue;
+                    }
                     let d = pos.distance(cpos);
                     if d <= aggro && d < best_dist && has_clear_path(map, pos, cpos) {
                         best_dist = d;
@@ -165,10 +245,12 @@ pub fn step_micro_ai(
 
             if let Some(t) = best_target {
                 state = CombatState::Engaging(t);
+                pools.engage_origins.insert(id, pos);
+                pools.engage_timers.insert(id, 0.0);
             }
         }
 
-        // 4-state Micro AI steering and attack logic.
+        // 3-state Micro AI steering and attack logic.
         let (unit_terrain, unit_props) = map
             .world_to_cell(pos)
             .map(|(cx, cy)| {
@@ -186,21 +268,6 @@ pub fn step_micro_ai(
         let range = SOLDIER_ATTACK_RANGE;
 
         match state {
-            CombatState::Retreating => {
-                let to_anchor = anchor_pos - pos;
-                if to_anchor.length() <= RETREAT_ARRIVE_RADIUS {
-                    state = CombatState::Marching;
-                } else {
-                    let dir = if flow_dir.length_squared() > 0.01 {
-                        flow_dir
-                    } else if flow_reachable {
-                        to_anchor.normalize_or_zero()
-                    } else {
-                        Vec2::ZERO
-                    };
-                    desired_vel = dir * (speed * 1.25);
-                }
-            }
             CombatState::Marching => {
                 let to_anchor = anchor_pos - pos;
                 let dist = to_anchor.length();
@@ -223,11 +290,14 @@ pub fn step_micro_ai(
                     let dist = to_target.length();
                     if dist <= range {
                         state = CombatState::Fighting(target);
+                        pools.engage_timers.remove(id);
                     } else {
                         desired_vel = to_target.normalize_or_zero() * speed;
                     }
                 } else {
                     state = CombatState::Marching;
+                    pools.engage_origins.remove(id);
+                    pools.engage_timers.remove(id);
                 }
             }
             CombatState::Fighting(target) => {
@@ -236,6 +306,8 @@ pub fn step_micro_ai(
                     let dist = to_target.length();
                     if dist > range * 1.25 {
                         state = CombatState::Engaging(target);
+                        pools.engage_origins.insert(id, pos);
+                        pools.engage_timers.insert(id, 0.0);
                     } else if atk_timer <= 0.0 {
                         let (target_terrain, target_props) = map
                             .world_to_cell(tpos)
@@ -266,6 +338,8 @@ pub fn step_micro_ai(
                     }
                 } else {
                     state = CombatState::Marching;
+                    pools.engage_origins.remove(id);
+                    pools.engage_timers.remove(id);
                 }
             }
         }
@@ -309,5 +383,353 @@ pub fn step_micro_ai(
     }
     for &(id, state) in &combat.next_states {
         pools.combat_states.insert(id, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::map::grid::{FactionId, Region, RegionKind};
+    use crate::sim::army::{init_nations, move_banner, order_intercept, set_faction_stance};
+    use crate::sim::combat::step_combat;
+    use coffeebean::toolkit::prelude::EventQueue;
+
+    fn make_flat_micro_map(width: usize, height: usize) -> (MapGrid, Vec<NationState>) {
+        let mut map = MapGrid::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                map.cell_mut(x, y).region_id = Some(0);
+            }
+        }
+        let center_cell = (width / 2, height / 2);
+        let center_world = map.cell_to_world_center(center_cell.0, center_cell.1);
+        map.regions.push(Region {
+            id: 0,
+            center_cell,
+            center_world,
+            kind: RegionKind::Capital,
+            owner: Some(FactionId(0)),
+            supplied: true,
+            stronghold_hp: 200.0,
+            stronghold_max_hp: 200.0,
+            mine_ramp: 0.0,
+            cell_count: width * height,
+            landmass_id: 0,
+            is_coastal: false,
+            coastal_water_bodies: Vec::new(),
+            port: None,
+            connections: Vec::new(),
+        });
+        map.regions.push(Region {
+            id: 1,
+            center_cell: (width - 3, height / 2),
+            center_world: map.cell_to_world_center(width - 3, height / 2),
+            kind: RegionKind::Capital,
+            owner: Some(FactionId(1)),
+            supplied: true,
+            stronghold_hp: 200.0,
+            stronghold_max_hp: 200.0,
+            mine_ramp: 0.0,
+            cell_count: width * height,
+            landmass_id: 0,
+            is_coastal: false,
+            coastal_water_bodies: Vec::new(),
+            port: None,
+            connections: Vec::new(),
+        });
+        map.nation_count = 2;
+        let nations = init_nations(&map);
+        (map, nations)
+    }
+
+    #[test]
+    fn test_hold_marching_ignores_midrange_enemy_and_drops_chase_past_contact() {
+        let (mut map, mut nations) = make_flat_micro_map(60, 20);
+        set_faction_stance(&mut nations[0], ArmyStance::Hold);
+        set_faction_stance(&mut nations[1], ArmyStance::Hold);
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        // Army 0 banner is far east so soldier is in marching mode (> BANNER_HOLD_RADIUS).
+        move_banner(&mut nations[0], 0, 1, &map);
+        let banner1 = map.cell_to_world_center(5, 10);
+        nations[1].armies[0].banner_world = banner1;
+        nations[1].armies[0].banner_cell = (5, 10);
+
+        let friendly = pools.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(15, 10),
+            ArmyLink::Army(0),
+        );
+        // Mid-range enemy 50px south: Hold marching must ignore it.
+        let mid_enemy = pools.spawn_unit(
+            FactionId(1),
+            map.cell_to_world_center(15, 10) + vec2(0.0, 50.0),
+            ArmyLink::Army(0),
+        );
+
+        for _ in 0..12 {
+            // Keep enemy pinned so it doesn't drift closer.
+            pools
+                .positions
+                .insert(mid_enemy, map.cell_to_world_center(15, 10) + vec2(0.0, 50.0));
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+        assert_eq!(
+            pools.combat_states.get(friendly),
+            Some(&CombatState::Marching),
+            "Hold marching unit should ignore mid-range enemy at 50px"
+        );
+
+        // Place a close blocker 18px ahead (< HOLD_MARCH_AGGRO_RADIUS = 26px).
+        let fpos = *pools.positions.get(friendly).unwrap();
+        let close_pos = fpos + vec2(18.0, 0.0);
+        pools.positions.insert(mid_enemy, close_pos);
+        for _ in 0..12 {
+            let cur_fpos = *pools.positions.get(friendly).unwrap();
+            if matches!(
+                pools.combat_states.get(friendly),
+                Some(CombatState::Engaging(_)) | Some(CombatState::Fighting(_))
+            ) {
+                break;
+            }
+            pools.positions.insert(mid_enemy, cur_fpos + vec2(18.0, 0.0));
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+        assert!(
+            matches!(
+                pools.combat_states.get(friendly),
+                Some(CombatState::Engaging(_)) | Some(CombatState::Fighting(_))
+            ),
+            "Hold marching unit should engage close blocker at 18px"
+        );
+
+        // Move the blocker out to 38px (> HOLD_MARCH_DROP_RADIUS = 30px) -> drops immediately.
+        let cur_fpos = *pools.positions.get(friendly).unwrap();
+        pools
+            .positions
+            .insert(mid_enemy, cur_fpos + vec2(38.0, 0.0));
+        step_combat(
+            1.0 / 60.0,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+        assert_eq!(
+            pools.combat_states.get(friendly),
+            Some(&CombatState::Marching),
+            "Hold marching unit must drop target once enemy moves past contact drop radius"
+        );
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_hold_defends_banner_perimeter_without_being_kited_away() {
+        let (mut map, mut nations) = make_flat_micro_map(50, 20);
+        set_faction_stance(&mut nations[0], ArmyStance::Hold);
+        set_faction_stance(&mut nations[1], ArmyStance::Hold);
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        let banner_pos = map.region(0).center_world;
+        let friendly = pools.spawn_unit(FactionId(0), banner_pos, ArmyLink::Army(0));
+        // Enemy within HOLD_DEFEND_AGGRO_RADIUS (48px < 56px).
+        let enemy = pools.spawn_unit(FactionId(1), banner_pos + vec2(48.0, 0.0), ArmyLink::Army(0));
+
+        for _ in 0..12 {
+            pools
+                .positions
+                .insert(enemy, banner_pos + vec2(48.0, 0.0));
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+            if matches!(
+                pools.combat_states.get(friendly),
+                Some(CombatState::Engaging(_))
+            ) {
+                break;
+            }
+        }
+        assert_eq!(
+            pools.combat_states.get(friendly),
+            Some(&CombatState::Engaging(enemy)),
+            "stationed Hold unit should defend its Banner perimeter at 48px"
+        );
+
+        // Move enemy outside HOLD_DEFEND_LEASH_RADIUS (74px > 64px) -> drops chase.
+        pools
+            .positions
+            .insert(enemy, banner_pos + vec2(74.0, 0.0));
+        step_combat(
+            1.0 / 60.0,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+        assert_eq!(
+            pools.combat_states.get(friendly),
+            Some(&CombatState::Marching),
+            "stationed Hold unit must drop target when enemy exits Banner defense leash"
+        );
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_chase_engages_wide_and_drops_after_timeout_without_leaks() {
+        let (mut map, mut nations) = make_flat_micro_map(60, 20);
+        set_faction_stance(&mut nations[0], ArmyStance::Chase);
+        set_faction_stance(&mut nations[1], ArmyStance::Hold);
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        move_banner(&mut nations[0], 0, 1, &map);
+        let start_pos = map.cell_to_world_center(12, 10);
+        let friendly = pools.spawn_unit(FactionId(0), start_pos, ArmyLink::Army(0));
+        let enemy = pools.spawn_unit(FactionId(1), start_pos + vec2(60.0, 0.0), ArmyLink::Army(0));
+
+        // Let unit acquire the enemy at 60px (< SOLDIER_AGGRO_RADIUS = 76px).
+        for _ in 0..12 {
+            let fpos = *pools.positions.get(friendly).unwrap();
+            pools.positions.insert(enemy, fpos + vec2(60.0, 0.0));
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+            if matches!(
+                pools.combat_states.get(friendly),
+                Some(CombatState::Engaging(_))
+            ) {
+                break;
+            }
+        }
+        assert_eq!(
+            pools.combat_states.get(friendly),
+            Some(&CombatState::Engaging(enemy)),
+            "Chase unit should acquire enemy at 60px"
+        );
+
+        // Keep enemy perpetually 60px ahead for > CHASE_ENGAGE_TIMEOUT (2.5s) so it never enters melee.
+        let dt = 0.05;
+        for _ in 0..60 {
+            let fpos = *pools.positions.get(friendly).unwrap();
+            pools.positions.insert(enemy, fpos + vec2(60.0, 0.0));
+            step_combat(
+                dt,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+            if pools.combat_states.get(friendly) == Some(&CombatState::Marching) {
+                break;
+            }
+        }
+
+        assert_eq!(
+            pools.combat_states.get(friendly),
+            Some(&CombatState::Marching),
+            "Chase unit should drop endless pursuit after CHASE_ENGAGE_TIMEOUT"
+        );
+        assert!(
+            pools.engage_origins.get(friendly).is_none()
+                && pools.engage_timers.get(friendly).is_none(),
+            "chase tracking sparse sets must clear when target drops"
+        );
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_intercept_temporarily_uses_chase_while_preserving_saved_hold_stance() {
+        let (mut map, mut nations) = make_flat_micro_map(60, 20);
+        set_faction_stance(&mut nations[0], ArmyStance::Hold);
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        // Friendly unit starts far from its Intercept target banner so it is marching.
+        let friendly = pools.spawn_unit(
+            FactionId(0),
+            map.cell_to_world_center(10, 10),
+            ArmyLink::Army(0),
+        );
+        let enemy_in_field = pools.spawn_unit(
+            FactionId(1),
+            map.cell_to_world_center(10, 10) + vec2(55.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        recount_rosters_local(&mut nations, &pools);
+
+        order_intercept(&mut nations[0], 0, FactionId(1), 0, 1, &map);
+        assert_eq!(nations[0].armies[0].stance, ArmyStance::Hold);
+
+        for _ in 0..12 {
+            let fpos = *pools.positions.get(friendly).unwrap();
+            pools
+                .positions
+                .insert(enemy_in_field, fpos + vec2(55.0, 0.0));
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+            if matches!(
+                pools.combat_states.get(friendly),
+                Some(CombatState::Engaging(_))
+            ) {
+                break;
+            }
+        }
+        assert_eq!(
+            pools.combat_states.get(friendly),
+            Some(&CombatState::Engaging(enemy_in_field)),
+            "Intercepting Hold army should use Chase aggro (55px) while active"
+        );
+
+        // Returning to a Region order preserves the saved Hold stance.
+        move_banner(&mut nations[0], 0, 1, &map);
+        assert_eq!(nations[0].armies[0].stance, ArmyStance::Hold);
+        pools.audit_no_leaks();
+    }
+
+    fn recount_rosters_local(nations: &mut [NationState], pools: &UnitPools) {
+        crate::sim::army::recount_rosters(nations, pools);
     }
 }

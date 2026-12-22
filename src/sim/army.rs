@@ -9,9 +9,15 @@ use crate::map::grid::{
 use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
 pub use crate::balance::{
-    MOVE_DISENGAGE_DURATION, RETREAT_HOPS, STARTING_ARMIES, STARTING_GOLD, STRONGHOLD_SNAP_RADIUS,
+    MOVE_DISENGAGE_DURATION, STARTING_ARMIES, STARTING_GOLD, STRONGHOLD_SNAP_RADIUS,
 };
 pub const SPLIT_PRESETS: [u8; 5] = [100, 75, 50, 25, 0];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArmyStance {
+    Hold,
+    Chase,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmyOrder {
@@ -25,6 +31,7 @@ pub enum ArmyOrder {
 pub struct Army {
     pub id: usize,
     pub order: ArmyOrder,
+    pub stance: ArmyStance,
     pub banner_region: RegionId,
     pub banner_world: Vec2,
     pub banner_cell: (usize, usize),
@@ -122,6 +129,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             .map(|id| Army {
                 id,
                 order: ArmyOrder::Region(cap_region),
+                stance: ArmyStance::Chase,
                 banner_region: cap_region,
                 banner_world: cap_world,
                 banner_cell: cap_cell,
@@ -307,6 +315,23 @@ pub fn shift_force_split(nation: &mut NationState, toward_a1: bool, pools: &mut 
     set_force_split(nation, SPLIT_PRESETS[next_idx], pools);
 }
 
+/// Sets the saved `ArmyStance` on all Armies belonging to `nation`.
+pub fn set_faction_stance(nation: &mut NationState, stance: ArmyStance) {
+    for army in &mut nation.armies {
+        army.stance = stance;
+    }
+}
+
+/// Toggles an Army's saved stance between `Hold` and `Chase`.
+pub fn toggle_army_stance(nation: &mut NationState, army_idx: usize) {
+    if let Some(army) = nation.armies.get_mut(army_idx) {
+        army.stance = match army.stance {
+            ArmyStance::Hold => ArmyStance::Chase,
+            ArmyStance::Chase => ArmyStance::Hold,
+        };
+    }
+}
+
 /// Moves an Army's Banner to `target_region`, sets a `Region` order, and marks its flow field dirty.
 pub fn move_banner(
     nation: &mut NationState,
@@ -384,6 +409,8 @@ pub fn move_banner_to_world(
             )
         {
             pools.combat_states.insert(id, CombatState::Marching);
+            pools.engage_origins.remove(id);
+            pools.engage_timers.remove(id);
         }
     }
 
@@ -413,86 +440,6 @@ pub fn order_intercept(
             army.flow_dirty = true;
         }
     }
-}
-
-fn graph_distances_from(map: &MapGrid, start: RegionId) -> Vec<u32> {
-    let mut dist = vec![u32::MAX; map.regions.len()];
-    let mut queue = VecDeque::new();
-    dist[start as usize] = 0;
-    queue.push_back(start);
-
-    while let Some(curr) = queue.pop_front() {
-        let d = dist[curr as usize];
-        for n in map.navigable_neighbors(curr) {
-            if dist[n as usize] == u32::MAX {
-                dist[n as usize] = d + 1;
-                queue.push_back(n);
-            }
-        }
-    }
-    dist
-}
-
-/// Retreats an Army up to `RETREAT_HOPS` hops along the Region Graph toward the nation's Capital.
-/// Each hop stops immediately upon reaching the Capital.
-/// Cancels any active Intercept order and sets its units to `Retreating`.
-pub fn retreat_army(
-    nation: &mut NationState,
-    army_idx: usize,
-    map: &MapGrid,
-    pools: &mut UnitPools,
-) -> Option<RegionId> {
-    let start_region = nation.armies.get(army_idx)?.banner_region;
-    if start_region == nation.capital_region {
-        return None;
-    }
-
-    let dist_to_cap = graph_distances_from(map, nation.capital_region);
-
-    let mut region_has_enemy = vec![false; map.regions.len()];
-    for (id, unit) in pools.units.iter() {
-        if unit.faction != nation.faction
-            && let Some(&pos) = pools.positions.get(id)
-            && let Some(rid) = map.region_at_world(pos)
-        {
-            region_has_enemy[rid as usize] = true;
-        }
-    }
-
-    let mut current_region = start_region;
-    let mut target_hop = None;
-    for _ in 0..RETREAT_HOPS.max(1) {
-        if current_region == nation.capital_region {
-            break;
-        }
-        let curr_dist = dist_to_cap[current_region as usize];
-        let Some(next_hop) = map
-            .navigable_neighbors(current_region)
-            .filter(|&n| dist_to_cap[n as usize] < curr_dist)
-            .max_by_key(|&n| {
-                let owned = map.region(n).owner == Some(nation.faction);
-                let safe = !region_has_enemy[n as usize];
-                (owned && safe, owned)
-            })
-        else {
-            break;
-        };
-        current_region = next_hop;
-        target_hop = Some(next_hop);
-    }
-
-    let best_hop = target_hop?;
-    move_banner(nation, army_idx, best_hop, map);
-
-    for (id, unit) in pools.units.iter() {
-        if unit.faction == nation.faction
-            && pools.army_links.get(id) == Some(&ArmyLink::Army(army_idx))
-        {
-            pools.combat_states.insert(id, CombatState::Retreating);
-        }
-    }
-
-    Some(best_hop)
 }
 
 #[cfg(test)]
@@ -570,58 +517,5 @@ mod tests {
         recount_rosters(&mut nations, &pools);
         resolve_intercept_orders(&map, &mut nations);
         assert_eq!(nations[0].armies[0].order, ArmyOrder::Region(enemy_next));
-    }
-
-    #[test]
-    fn test_retreat_moves_banner_toward_capital() {
-        let map = generate_map(42);
-        let mut nations = init_nations(&map);
-        let mut pools = UnitPools::new();
-
-        let cap = nations[0].capital_region;
-        let dists = graph_distances_from(&map, cap);
-        let far_region = map
-            .regions
-            .iter()
-            .find(|r| dists[r.id as usize] >= RETREAT_HOPS as u32)
-            .expect("map has a region at least RETREAT_HOPS from capital")
-            .id;
-
-        order_intercept(&mut nations[0], 0, FactionId(1), 0, far_region, &map);
-        let unit_id = pools.spawn_unit(
-            FactionId(0),
-            map.region(far_region).center_world,
-            ArmyLink::Army(0),
-        );
-
-        let hop =
-            retreat_army(&mut nations[0], 0, &map, &mut pools).expect("should retreat toward cap");
-        assert_eq!(
-            dists[hop as usize],
-            dists[far_region as usize].saturating_sub(RETREAT_HOPS as u32)
-        );
-        assert_eq!(nations[0].armies[0].banner_region, hop);
-        assert_eq!(nations[0].armies[0].order, ArmyOrder::Region(hop));
-        assert_eq!(
-            pools.combat_states.get(unit_id),
-            Some(&CombatState::Retreating)
-        );
-
-        // One hop away stops cleanly at the Capital.
-        let one_hop_region = map
-            .regions
-            .iter()
-            .find(|r| dists[r.id as usize] == 1)
-            .expect("map has a region 1 hop from capital")
-            .id;
-        move_banner(&mut nations[0], 0, one_hop_region, &map);
-        assert_eq!(
-            retreat_army(&mut nations[0], 0, &map, &mut pools),
-            Some(cap)
-        );
-
-        // Already at Capital returns None.
-        move_banner(&mut nations[0], 0, cap, &map);
-        assert!(retreat_army(&mut nations[0], 0, &map, &mut pools).is_none());
     }
 }

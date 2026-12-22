@@ -9,8 +9,7 @@ use crate::balance::{
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{FactionId, MapGrid, RegionId, RegionKind};
 use crate::sim::army::{
-    BuildOrder, NationState, move_banner, recompute_army_supply, recount_rosters, retreat_army,
-    set_force_split,
+    BuildOrder, NationState, move_banner, recompute_army_supply, recount_rosters, set_force_split,
 };
 use crate::sim::ecs::{ArmyLink, UnitPools};
 
@@ -351,20 +350,8 @@ pub fn update_macro_ai(
         let army1_target = targets[0];
         let army2_target = targets[1];
 
-        for a_idx in 0..nation.armies.len().min(2) {
-            let cur_region = nation.armies[a_idx].banner_region;
-            let ri = cur_region as usize;
-            let my_here = units_in_region[ri][fi];
-            let enemy_here: u16 = (0..active_factions)
-                .filter(|&f| f != fi)
-                .map(|f| units_in_region[ri][f])
-                .sum();
-
-            if enemy_here > my_here.saturating_mul(2) && my_here < 6 && cur_region != my_cap {
-                retreat_army(nation, a_idx, map, pools);
-            } else {
-                move_banner(nation, a_idx, targets[a_idx], map);
-            }
+        for (a_idx, &target) in targets.iter().enumerate().take(nation.armies.len().min(2)) {
+            move_banner(nation, a_idx, target, map);
         }
 
         recompute_army_supply(map, std::slice::from_mut(nation));

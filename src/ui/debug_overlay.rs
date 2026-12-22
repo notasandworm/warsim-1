@@ -25,26 +25,19 @@ struct ArmyDebugStats {
     marching: usize,
     engaging: usize,
     fighting: usize,
-    retreating: usize,
 }
 
 impl ArmyDebugStats {
     fn dominant_label(self) -> &'static str {
-        let total = self.marching + self.engaging + self.fighting + self.retreating;
+        let total = self.marching + self.engaging + self.fighting;
         if total == 0 {
             return "Idle";
         }
-        let max = self
-            .marching
-            .max(self.engaging)
-            .max(self.fighting)
-            .max(self.retreating);
+        let max = self.marching.max(self.engaging).max(self.fighting);
         if self.fighting == max {
             "Fight"
         } else if self.engaging == max {
             "Engage"
-        } else if self.retreating == max {
-            "Retreat"
         } else {
             "March"
         }
@@ -78,7 +71,6 @@ pub fn dominant_combat_state_label(
             Some(CombatState::Marching) | None => stats.marching += 1,
             Some(CombatState::Engaging(_)) => stats.engaging += 1,
             Some(CombatState::Fighting(_)) => stats.fighting += 1,
-            Some(CombatState::Retreating) => stats.retreating += 1,
         }
     }
     stats.dominant_label()

@@ -1,7 +1,7 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{FactionId, MapGrid, accent_color};
-use crate::sim::army::{ArmyOrder, NationState, SPLIT_PRESETS};
+use crate::sim::army::{ArmyOrder, ArmyStance, NationState, SPLIT_PRESETS};
 use crate::sim::ecs::UnitPools;
 use crate::ui::selection::{HudCommand, compute_army_breakdown};
 
@@ -29,8 +29,8 @@ fn format_breakdown_text(
 ) -> String {
     let b = compute_army_breakdown(map, pools, faction, army_idx);
     format!(
-        "{} March  |  {} Fight  |  {} Retreat  |  {} Sea",
-        b.marching, b.fighting, b.retreating, b.embarked
+        "{} March  |  {} Fight  |  {} Sea",
+        b.marching, b.fighting, b.embarked
     )
 }
 
@@ -64,7 +64,7 @@ fn draw_badge(
 }
 
 /// Draws the context panel for a selected friendly Army, including Force Split presets
-/// and Retreat / Cancel Intercept actions.
+/// and Stance Toggle / Cancel Intercept actions.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_friendly_army_panel(
     rect: Rect,
@@ -169,7 +169,7 @@ pub fn draw_friendly_army_panel(
         Some(fonts),
     );
 
-    // Bottom row: Force Split presets on left, Retreat / Cancel Intercept on right.
+    // Bottom row: Force Split presets on left, Stance Toggle / Cancel Intercept on right.
     let controls_y = rect.y + rect.h - ui.px(44.0);
     let controls_h = ui.px(34.0);
     let is_intercepting = matches!(army.order, ArmyOrder::Intercept { .. });
@@ -220,23 +220,26 @@ pub fn draw_friendly_army_panel(
 
     // Right actions.
     let mut ax = inner_x + inner_w;
-    let retreat_w = ui.px(154.0);
-    ax -= retreat_w;
-    let can_retreat = player.alive && army.banner_region != player.capital_region;
+    let stance_w = ui.px(154.0);
+    ax -= stance_w;
+    let (stance_label, stance_style) = match army.stance {
+        ArmyStance::Hold => ("Stance: Hold", &theme.button),
+        ArmyStance::Chase => ("Stance: Chase", &theme.button_primary),
+    };
     if draw_button_with_hint(
-        Rect::new(ax, controls_y, retreat_w, controls_h),
-        "Retreat",
-        "[R]",
+        Rect::new(ax, controls_y, stance_w, controls_h),
+        stance_label,
+        "[H]",
         ui.font(13.5),
         theme.text_muted,
-        &theme.button_danger,
+        stance_style,
         Some(fonts),
         input,
-        can_retreat,
+        player.alive,
     )
     .clicked
     {
-        commands.push(HudCommand::RetreatArmy { army_idx });
+        commands.push(HudCommand::ToggleStance { army_idx });
     }
 
     if is_intercepting {

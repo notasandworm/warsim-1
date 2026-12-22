@@ -183,8 +183,7 @@ pub fn step_combat(
                 .get(id)
                 .copied()
                 .unwrap_or(CombatState::Marching);
-            if state != CombatState::Retreating
-                && pos.distance_squared(reg.center_world) <= SIEGE_RADIUS * SIEGE_RADIUS
+            if pos.distance_squared(reg.center_world) <= SIEGE_RADIUS * SIEGE_RADIUS
                 && !matches!(state, CombatState::Fighting(_))
             {
                 let fi = unit.faction.index();
@@ -606,7 +605,7 @@ mod tests {
             ArmyLink::Army(0),
         );
 
-        // Force straight-east flow direction via Retreat/Marching on a single step.
+        // Force straight-east flow direction via Marching on a single step.
         step_combat(
             0.05,
             &mut map,

@@ -10,9 +10,8 @@ pub const TRAIN_INTERVAL_SEC: f32 = 0.45;
 // Army
 pub const STARTING_GOLD: f32 = 120.0;
 pub const STARTING_ARMIES: usize = 2;
-pub const MOVE_DISENGAGE_DURATION: f32 = 1.5;
+pub const MOVE_DISENGAGE_DURATION: f32 = 2.0;
 pub const STRONGHOLD_SNAP_RADIUS: f32 = 36.0;
-pub const RETREAT_HOPS: usize = 2;
 
 // Soldier
 pub const SQUAD_SIZE: u16 = 4;
@@ -27,7 +26,12 @@ pub const SOLDIER_AGGRO_RADIUS: f32 = 76.0;
 // Combat
 pub const UNSUPPLIED_DAMAGE_MULTIPLIER: f32 = 0.75;
 pub const MAX_CHASE_DISTANCE: f32 = 96.0;
-pub const RETREAT_ARRIVE_RADIUS: f32 = 36.0;
+pub const HOLD_MARCH_AGGRO_RADIUS: f32 = 26.0;
+pub const HOLD_MARCH_DROP_RADIUS: f32 = 30.0;
+pub const HOLD_DEFEND_AGGRO_RADIUS: f32 = 56.0;
+pub const HOLD_DEFEND_LEASH_RADIUS: f32 = 64.0;
+pub const CHASE_ENGAGE_TIMEOUT: f32 = 2.5;
+pub const CHASE_ORIGIN_LEASH: f32 = 110.0;
 pub const SIEGE_RADIUS: f32 = 44.0;
 pub const SIEGE_DPS_PER_UNIT: f32 = 4.5;
 pub const SIEGE_DPS_CAP: f32 = 36.0;

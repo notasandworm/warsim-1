@@ -8,8 +8,9 @@ use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, update_macro_ai};
 use crate::sim::rules::{MatchOutcome, check_eliminations};
 use crate::sim::army::{
-    NationState, auto_split_on_deploy, init_nations, move_banner_to_world, order_intercept,
-    recount_rosters, retreat_army, set_force_split, shift_force_split,
+    ArmyStance, NationState, auto_split_on_deploy, init_nations, move_banner_to_world,
+    order_intercept, recount_rosters, set_faction_stance, set_force_split, shift_force_split,
+    toggle_army_stance,
 };
 use crate::sim::combat::{CombatWorld, step_combat};
 use crate::sim::economy::update_economy;
@@ -66,7 +67,8 @@ impl PlayScene {
         let map = generate_map_from(&settings);
         let renderer = MapRenderer::new(&map);
         let pools = UnitPools::new();
-        let nations = init_nations(&map);
+        let mut nations = init_nations(&map);
+        set_faction_stance(&mut nations[PLAYER_FACTION], ArmyStance::Hold);
         let combat = CombatWorld::new(map.world_width(), map.world_height());
         let nation_count = map.nation_count;
 
@@ -169,13 +171,8 @@ impl PlayScene {
                 HudCommand::SetForceSplit(a1_pct) => {
                     set_force_split(&mut self.nations[PLAYER_FACTION], a1_pct, &mut self.pools);
                 }
-                HudCommand::RetreatArmy { army_idx } => {
-                    retreat_army(
-                        &mut self.nations[PLAYER_FACTION],
-                        army_idx,
-                        &self.map,
-                        &mut self.pools,
-                    );
+                HudCommand::ToggleStance { army_idx } => {
+                    toggle_army_stance(&mut self.nations[PLAYER_FACTION], army_idx);
                 }
                 HudCommand::CancelIntercept { army_idx } => {
                     if let Some(army) = self.nations[PLAYER_FACTION].armies.get_mut(army_idx) {
@@ -327,15 +324,10 @@ impl Scene<GameCtx> for PlayScene {
                 shift_force_split(&mut self.nations[PLAYER_FACTION], false, &mut self.pools);
             }
 
-            if ctx.input.consume_pressed(GameAction::RetreatArmy)
+            if ctx.input.consume_pressed(GameAction::ToggleStance)
                 && let Some(army_idx) = self.selection.friendly_army()
             {
-                retreat_army(
-                    &mut self.nations[PLAYER_FACTION],
-                    army_idx,
-                    &self.map,
-                    &mut self.pools,
-                );
+                toggle_army_stance(&mut self.nations[PLAYER_FACTION], army_idx);
             }
 
             if ctx.input.consume_pressed(GameAction::BuildRoad)

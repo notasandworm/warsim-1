@@ -36,7 +36,7 @@ pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const BRIDGE_PATH_COST: u32 = 10;
 pub const BRIDGE_MOVE_SPEED_MULT: f32 = 1.0;
 
-// --- Phase 2B Naval & Disembark Tuning Constants ---
+// --- Naval & Disembark Tuning Constants ---
 
 pub const PORT_BUILD_COST: f32 = 60.0;
 pub const SHALLOW_WATER_PATH_COST: u32 = 26;

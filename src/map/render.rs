@@ -315,7 +315,7 @@ impl MapRenderer {
                     _ => WATER_DEEP_COLOR,
                 };
                 // Subtle cartographic ripple variation in deeper water.
-                if depth >= 3 && ((x + y * 3) % 11 == 0) {
+                if depth >= 3 && (x + y * 3).is_multiple_of(11) {
                     water = lerp_color(water, WATER_SHALLOW_COLOR, 0.08);
                 }
                 water

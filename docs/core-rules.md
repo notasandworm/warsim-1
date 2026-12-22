@@ -56,7 +56,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Paving a region only stamps `TileOverlay::Road` on blueprint cells inside that region (stopping cleanly at the border, and granting road speed/pathing bonuses only on paved cells). Unbuilt blueprint cells are hidden in normal gameplay and viewable via the `[F3]` debug overlay.
 * **Impassable Voronoi Shoreline Barriers:**
   * `River` and `Cliff` barrier edges along Voronoi cell faces remain the gameplay backbone for chokepoints and bridges. Coastal `River` and `Cliff` barriers extend all the way to the shoreline (no dry 1-cell land gap), so armies flanking around a coastal cliff tip must wade/boat through `ShallowWater` and incur both water crossing and `disembark_debuff` penalties.
-* **Deferred (Phase 3 / Future):**
+* **Deferred (Future):**
   * **Additional Fantasy Map Archetypes:** `Archipelago`, `Continental`, `LakesAndBays`, and `Fjords` inside `generate_landmask` with tuned `MapConfig` presets.
   * **Connected Elevation-Driven Draining Rivers:** Replace random Voronoi border `River` segments with downhill river chains draining into `WaterBodyId` coastlines.
   * **Expanded Naval & Economy Depth:** Fortify Stronghold (`BuildOrder::Fortify` for coastal/land forts) and Upgrade Mine (`BuildOrder::UpgradeMine` Tier 1 -> Tier 2 income boost).

@@ -7,7 +7,7 @@ use crate::map::grid::{MapGrid, RegionId};
 
 const WALL_ADJACENT_PENALTY: u32 = 20;
 
-/// Dijkstra flow field over the 320x180 cell grid pointing toward a region's center.
+/// Dijkstra flow field over the `MapGrid` cell grid pointing toward a region's center.
 /// Uses per-cell weighted terrain `path_cost` plus a +20 penalty on cells adjacent to
 /// impassable rivers/cliffs so units prefer roads and curve cleanly around bridge corners.
 #[derive(Clone, Debug)]

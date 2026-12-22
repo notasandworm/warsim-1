@@ -300,9 +300,7 @@ impl MapGrid {
     /// Regions connected by land or bridge borders.
     #[inline]
     pub fn land_neighbors(&self, rid: RegionId) -> impl Iterator<Item = RegionId> + '_ {
-        self.region(rid).connections.iter().filter_map(|c| match c.kind {
-            ConnectionKind::Land | ConnectionKind::Bridge => Some(c.neighbor),
-        })
+        self.region(rid).connections.iter().map(|c| c.neighbor)
     }
 
     /// Regions reachable directly over land/bridge borders.

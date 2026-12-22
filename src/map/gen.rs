@@ -180,7 +180,7 @@ fn generate_landmask(config: &MapConfig, seed: u64) -> Vec<bool> {
 }
 
 /// Stage 2: Label 4-connected landmasses and water bodies, sink tiny specks,
-/// enforce Phase 1 single-landmass foot connectivity on InlandSea, and compute water depth.
+/// keep the expected continent count per archetype, and compute water depth.
 fn label_components_and_depth(
     map: &mut MapGrid,
     landmask: &mut [bool],
@@ -230,7 +230,7 @@ fn label_components_and_depth(
         .enumerate()
         .map(|(i, &sz)| (i as u32, sz))
         .collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    ranked.sort_by_key(|a| Reverse(a.1));
 
     let keep_limit = match config.archetype {
         MapArchetype::InlandSea => 1,
@@ -688,13 +688,10 @@ fn compute_inland_centers(map: &mut MapGrid) {
     }
 }
 
-fn collect_border_edges(
-    map: &MapGrid,
-) -> (
-    BTreeMap<(RegionId, RegionId), Vec<(usize, usize)>>,
-    Vec<(RegionId, RegionId)>,
-    Vec<Vec<RegionId>>,
-) {
+type BorderEdgeMap = BTreeMap<(RegionId, RegionId), Vec<(usize, usize)>>;
+type CollectedBorders = (BorderEdgeMap, Vec<(RegionId, RegionId)>, Vec<Vec<RegionId>>);
+
+fn collect_border_edges(map: &MapGrid) -> CollectedBorders {
     let mut edge_cells: BTreeMap<(RegionId, RegionId), Vec<(usize, usize)>> = BTreeMap::new();
     for y in 0..map.height {
         for x in 0..map.width {
@@ -1521,6 +1518,8 @@ fn build_road_network(map: &mut MapGrid, rng: &mut SimpleRng) {
     }
 }
 
+type PortCandidate = ((usize, usize), (usize, usize), f32);
+
 /// Finds a passable land cell in `rid` that is 4-adjacent to water in `wid`,
 /// preferring shoreline cells that are not 8-adjacent to River/Cliff barriers
 /// (falling back to any non-barrier shoreline cell if needed), and closest to `target_cell`.
@@ -1530,8 +1529,8 @@ fn find_coastal_port_cell(
     wid: WaterBodyId,
     target_cell: (usize, usize),
 ) -> Option<((usize, usize), (usize, usize))> {
-    let mut best_clear: Option<((usize, usize), (usize, usize), f32)> = None;
-    let mut best_any: Option<((usize, usize), (usize, usize), f32)> = None;
+    let mut best_clear: Option<PortCandidate> = None;
+    let mut best_any: Option<PortCandidate> = None;
 
     for y in 0..map.height {
         for x in 0..map.width {
@@ -1661,7 +1660,7 @@ pub fn generate_map_with(seed: u64, archetype: MapArchetype) -> MapGrid {
     map
 }
 
-/// Generates a deterministic map using the default Phase 1 archetype (`InlandSea`).
+/// Generates a deterministic map using the default archetype (`InlandSea`).
 #[allow(dead_code)]
 pub fn generate_map(seed: u64) -> MapGrid {
     generate_map_with(seed, MapArchetype::InlandSea)
@@ -1867,7 +1866,7 @@ mod tests {
                             "seed {seed}: water cell missing water_body_id"
                         );
                         let d = map.water_depth[idx];
-                        assert!(d >= 1 && d <= 2, "seed {seed}: shallow water depth {d}");
+                        assert!((1..=2).contains(&d), "seed {seed}: shallow water depth {d}");
                     }
                     Terrain::DeepWater => {
                         water_cells += 1;
@@ -1892,7 +1891,7 @@ mod tests {
 
             let water_ratio = water_cells as f32 / total as f32;
             assert!(
-                water_ratio >= 0.20 && water_ratio <= 0.45,
+                (0.20..=0.45).contains(&water_ratio),
                 "seed {seed}: unexpected water ratio {water_ratio:.3}"
             );
             assert!(
@@ -1906,7 +1905,7 @@ mod tests {
             assert_eq!(
                 map.landmasses.len(),
                 1,
-                "seed {seed}: Phase 1 InlandSea should keep one connected landmass"
+                "seed {seed}: InlandSea should keep one connected landmass"
             );
         }
     }

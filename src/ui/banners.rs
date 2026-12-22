@@ -19,10 +19,10 @@ pub fn banner_hit_rect(army: &Army) -> Rect {
     Rect::new(pin.x - 24.0, pin.y - 34.0, 48.0, 52.0)
 }
 
-/// Zoom-clamped screen-space Banner sprite size so Banners remain legible when zoomed out.
+/// Zoom-clamped screen-space Banner sprite size so slim Banners remain legible when zoomed out.
 #[inline]
 pub fn banner_screen_size(zoom: f32, ui: &UiScale) -> f32 {
-    (48.0 * zoom).clamp(ui.px(32.0), ui.px(46.0))
+    (40.0 * zoom).clamp(ui.px(28.0), ui.px(38.0))
 }
 
 /// Screen-space center for an Army's Banner icon, offset left/right of its anchor so two Armies
@@ -42,7 +42,7 @@ pub fn banner_screen_center(
     base + vec2(offset_x, -ui.px(14.0))
 }
 
-/// Screen-space hit rectangle covering both the Banner sprite and the count pill directly above it.
+/// Tight screen-space hit rectangle covering the slim Banner pennant and the count pill above it.
 pub fn banner_screen_hit_rect(
     camera: &PanZoomCamera,
     screen_size: Vec2,
@@ -51,22 +51,25 @@ pub fn banner_screen_hit_rect(
 ) -> Rect {
     let sz = banner_screen_size(camera.zoom, ui);
     let center = banner_screen_center(camera, screen_size, ui, army);
-    let half = (sz * 0.55).max(ui.px(18.0));
+    let half_w = (sz * 0.38).max(ui.px(13.0));
+    let half_h = (sz * 0.52).max(ui.px(16.0));
     Rect::new(
-        center.x - half,
-        center.y - half - ui.px(20.0),
-        half * 2.0,
-        half * 2.0 + ui.px(20.0),
+        center.x - half_w,
+        center.y - half_h - ui.px(18.0),
+        half_w * 2.0,
+        half_h * 2.0 + ui.px(18.0),
     )
 }
 
 /// Returns `(faction, army_idx)` if `mouse_screen` hits a visible Army Banner in screen space.
+/// Enemy banners are only hit-tested when `show_enemy_banners` (`[F3]` debug mode) is enabled.
 pub fn hit_test_banner_screen(
     camera: &PanZoomCamera,
     screen_size: Vec2,
     ui: &UiScale,
     nations: &[NationState],
     player_faction: usize,
+    show_enemy_banners: bool,
     mouse_screen: Vec2,
 ) -> Option<(FactionId, usize)> {
     for nation in nations {
@@ -74,6 +77,9 @@ pub fn hit_test_banner_screen(
             continue;
         }
         let is_player = nation.faction.index() == player_faction;
+        if !is_player && !show_enemy_banners {
+            continue;
+        }
         for army in &nation.armies {
             if !is_player && army.current == 0 {
                 continue;
@@ -298,6 +304,7 @@ pub fn draw_banners(
     player_faction: usize,
     selection: HudSelection,
     order_pulse: Option<&OrderPulse>,
+    show_enemy_banners: bool,
     icons: Option<&IconAtlas>,
 ) {
     let intercept_color = Color::from_rgba(255, 110, 70, 255);
@@ -334,6 +341,9 @@ pub fn draw_banners(
         }
         let color = accent_color(Some(nation.faction));
         let is_player = nation.faction.index() == player_faction;
+        if !is_player && !show_enemy_banners {
+            continue;
+        }
 
         for army in &nation.armies {
             // Hide empty enemy armies for cleaner map sightlines.
@@ -486,7 +496,8 @@ mod tests {
     #[test]
     fn test_banner_screen_hit_test_stays_clickable_and_separated_when_zoomed_out() {
         let map = generate_map(42);
-        let nations = init_nations(&map);
+        let mut nations = init_nations(&map);
+        nations[1].armies[0].current = 18;
         let screen_size = vec2(1600.0, 900.0);
         let ui = UiScale::from_dimensions(
             screen_size.x,
@@ -505,12 +516,23 @@ mod tests {
             "co-located banners should remain separated horizontally at zoom 0.35"
         );
         assert_eq!(
-            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, c0),
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, false, c0),
             Some((FactionId(0), 0))
         );
         assert_eq!(
-            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, c1),
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, false, c1),
             Some((FactionId(0), 1))
+        );
+
+        // Enemy banner hit-testing is disabled outside [F3] debug mode and enabled inside [F3].
+        let enemy_c0 = banner_screen_center(&camera, screen_size, &ui, &nations[1].armies[0]);
+        assert_eq!(
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, false, enemy_c0),
+            None
+        );
+        assert_eq!(
+            hit_test_banner_screen(&camera, screen_size, &ui, &nations, 0, true, enemy_c0),
+            Some((FactionId(1), 0))
         );
     }
 }

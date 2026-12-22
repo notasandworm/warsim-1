@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <!-- Heraldic Shield/Pennant Cloth (white for faction color tinting) -->
-  <path d="M26 37 H102 V88 L64 112 L26 88 Z" fill="#ffffff" stroke="#1d1a18" stroke-width="4.5" stroke-linejoin="round"/>
-  <!-- Subtle Inner Shading & Fold -->
-  <path d="M64 41 H97 V85 L64 106 Z" fill="#e2e2e2" opacity="0.65"/>
-  <path d="M32 43 H96 V84 L64 104 L32 84 Z" fill="none" stroke="#cfcfcf" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Slim Pointed War-Pennant Cloth (white for faction color tinting) -->
+  <path d="M38 35 H90 V86 L64 114 L38 86 Z" fill="#ffffff" stroke="#1d1a18" stroke-width="4.5" stroke-linejoin="round"/>
+  <!-- Subtle Inner Shading & Trim -->
+  <path d="M64 39 H85 V84 L64 108 Z" fill="#e2e2e2" opacity="0.65"/>
+  <path d="M43 41 H85 V83 L64 105 L43 83 Z" fill="none" stroke="#cfcfcf" stroke-width="2" stroke-linejoin="round"/>
 </svg>

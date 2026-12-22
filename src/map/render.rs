@@ -4,7 +4,7 @@ use crate::map::grid::{
     CELL_SIZE, FactionId, MapGrid, RegionId, RegionKind, Terrain, TileOverlay, accent_color,
     territory_color,
 };
-use crate::ui::icons::IconAtlas;
+use crate::ui::icons::{IconAtlas, IconId};
 
 const RIVER_COLOR: Color = Color {
     r: 0.24,
@@ -418,13 +418,27 @@ impl MapRenderer {
         }
     }
 
-    /// Draws Capitals (48x48), Strongholds (36x36), Mines, hover/selection frames, and Ports.
+    /// Draws Capitals (48x48), Strongholds (36x36), zoom-clamped Mines/Ports (underneath units),
+    /// and hover/selection frames.
     pub fn draw_structures(
         map: &MapGrid,
         hovered_region: Option<RegionId>,
         selected_region: Option<RegionId>,
+        zoom: f32,
+        ui_scale: f32,
         icons: Option<&IconAtlas>,
     ) {
+        let safe_zoom = zoom.max(0.05);
+        let mine_screen_px = (32.0 * safe_zoom).clamp(20.0 * ui_scale, 32.0 * ui_scale);
+        let mine_world_sz = mine_screen_px / safe_zoom;
+        let mine_box_world_sz = (mine_screen_px + 4.0 * ui_scale) / safe_zoom;
+        let port_screen_px = (28.0 * safe_zoom).clamp(18.0 * ui_scale, 28.0 * ui_scale);
+        let port_world_sz = port_screen_px / safe_zoom;
+        let port_box_world_sz = (port_screen_px + 5.0 * ui_scale) / safe_zoom;
+        let port_hover_box_world_sz = (port_screen_px + 4.0 * ui_scale) / safe_zoom;
+        let border_2px = 2.0 / safe_zoom;
+        let border_15px = 1.5 / safe_zoom;
+
         for region in &map.regions {
             let center = region.center_world;
             let accent = accent_color(region.owner);
@@ -474,26 +488,48 @@ impl MapRenderer {
                     draw_rectangle(center.x - 7.0, center.y - 7.0, 14.0, 14.0, accent);
                 }
                 RegionKind::Mine => {
-                    // Stronghold footprint (36x36) behind the Mine icon (screen-space icon drawn by world_labels when atlas is loaded).
-                    let sh_size = 36.0;
-                    let sh_half = sh_size * 0.5;
                     let cutoff = region.owner.is_some() && !region.supplied;
-                    draw_rectangle(
-                        center.x - sh_half,
-                        center.y - sh_half,
-                        sh_size,
-                        sh_size,
-                        Color::from_rgba(26, 24, 22, 220),
-                    );
-                    draw_rectangle_lines(
-                        center.x - sh_half,
-                        center.y - sh_half,
-                        sh_size,
-                        sh_size,
-                        2.0,
-                        accent,
-                    );
-                    if icons.is_none() {
+                    if let Some(atlas) = icons {
+                        let half = mine_box_world_sz * 0.5;
+                        draw_rectangle(
+                            center.x - half,
+                            center.y - half,
+                            mine_box_world_sz,
+                            mine_box_world_sz,
+                            Color::from_rgba(24, 22, 20, 235),
+                        );
+                        draw_rectangle_lines(
+                            center.x - half,
+                            center.y - half,
+                            mine_box_world_sz,
+                            mine_box_world_sz,
+                            border_2px,
+                            accent,
+                        );
+                        let tint = if cutoff {
+                            Color::from_rgba(145, 130, 95, 255)
+                        } else {
+                            WHITE
+                        };
+                        atlas.draw_centered(IconId::Mine, center, mine_world_sz, tint);
+                    } else {
+                        let sh_size = 36.0;
+                        let sh_half = sh_size * 0.5;
+                        draw_rectangle(
+                            center.x - sh_half,
+                            center.y - sh_half,
+                            sh_size,
+                            sh_size,
+                            Color::from_rgba(26, 24, 22, 220),
+                        );
+                        draw_rectangle_lines(
+                            center.x - sh_half,
+                            center.y - sh_half,
+                            sh_size,
+                            sh_size,
+                            2.0,
+                            accent,
+                        );
                         let mine_color = if cutoff {
                             Color::from_rgba(128, 108, 56, 255)
                         } else {
@@ -540,54 +576,96 @@ impl MapRenderer {
                 );
             }
 
-            // Procedural fallback for Coastal Port marker when no IconAtlas is loaded.
-            if icons.is_none()
-                && let Some(port) = region.port
-            {
+            if let Some(port) = region.port {
                 let pw = port.world;
-                let s = 18.0;
-                let half = s * 0.5;
-                if port.built {
-                    draw_rectangle(
-                        pw.x - half,
-                        pw.y - half,
-                        s,
-                        s,
-                        Color::from_rgba(24, 34, 42, 240),
-                    );
-                    draw_rectangle_lines(pw.x - half, pw.y - half, s, s, 2.0, accent);
-                    draw_line(
-                        pw.x,
-                        pw.y - 4.0,
-                        pw.x,
-                        pw.y + 4.0,
-                        1.5,
-                        Color::from_rgba(235, 242, 246, 255),
-                    );
-                    draw_line(
-                        pw.x - 4.0,
-                        pw.y - 1.0,
-                        pw.x + 4.0,
-                        pw.y - 1.0,
-                        1.5,
-                        Color::from_rgba(235, 242, 246, 255),
-                    );
-                } else if is_hovered {
-                    draw_rectangle(
-                        pw.x - half + 1.0,
-                        pw.y - half + 1.0,
-                        s - 2.0,
-                        s - 2.0,
-                        Color::from_rgba(92, 74, 52, 180),
-                    );
-                    draw_rectangle_lines(
-                        pw.x - half,
-                        pw.y - half,
-                        s,
-                        s,
-                        1.5,
-                        Color::from_rgba(218, 198, 152, 220),
-                    );
+                if let Some(atlas) = icons {
+                    if port.built {
+                        let half = port_box_world_sz * 0.5;
+                        draw_rectangle(
+                            pw.x - half,
+                            pw.y - half,
+                            port_box_world_sz,
+                            port_box_world_sz,
+                            Color::from_rgba(20, 32, 44, 240),
+                        );
+                        draw_rectangle_lines(
+                            pw.x - half,
+                            pw.y - half,
+                            port_box_world_sz,
+                            port_box_world_sz,
+                            border_2px,
+                            accent,
+                        );
+                        atlas.draw_centered(IconId::Port, pw, port_world_sz, WHITE);
+                    } else if is_hovered || is_selected {
+                        let half = port_hover_box_world_sz * 0.5;
+                        draw_rectangle(
+                            pw.x - half,
+                            pw.y - half,
+                            port_hover_box_world_sz,
+                            port_hover_box_world_sz,
+                            Color::from_rgba(78, 62, 44, 200),
+                        );
+                        draw_rectangle_lines(
+                            pw.x - half,
+                            pw.y - half,
+                            port_hover_box_world_sz,
+                            port_hover_box_world_sz,
+                            border_15px,
+                            Color::from_rgba(218, 198, 152, 225),
+                        );
+                        atlas.draw_centered(
+                            IconId::Port,
+                            pw,
+                            port_world_sz,
+                            Color::from_rgba(235, 224, 196, 190),
+                        );
+                    }
+                } else {
+                    let s = 18.0;
+                    let half = s * 0.5;
+                    if port.built {
+                        draw_rectangle(
+                            pw.x - half,
+                            pw.y - half,
+                            s,
+                            s,
+                            Color::from_rgba(24, 34, 42, 240),
+                        );
+                        draw_rectangle_lines(pw.x - half, pw.y - half, s, s, 2.0, accent);
+                        draw_line(
+                            pw.x,
+                            pw.y - 4.0,
+                            pw.x,
+                            pw.y + 4.0,
+                            1.5,
+                            Color::from_rgba(235, 242, 246, 255),
+                        );
+                        draw_line(
+                            pw.x - 4.0,
+                            pw.y - 1.0,
+                            pw.x + 4.0,
+                            pw.y - 1.0,
+                            1.5,
+                            Color::from_rgba(235, 242, 246, 255),
+                        );
+                    } else if is_hovered {
+                        draw_rectangle(
+                            pw.x - half + 1.0,
+                            pw.y - half + 1.0,
+                            s - 2.0,
+                            s - 2.0,
+                            Color::from_rgba(92, 74, 52, 180),
+                        );
+                        draw_rectangle_lines(
+                            pw.x - half,
+                            pw.y - half,
+                            s,
+                            s,
+                            1.5,
+                            Color::from_rgba(218, 198, 152, 220),
+                        );
+                    }
                 }
             }
         }

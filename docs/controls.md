@@ -11,7 +11,7 @@
 | Input | Action | Behavior |
 | :--- | :--- | :--- |
 | **`1`, `2`** *(or `Left-Click` / `Left-Drag` own Banner or Soldiers)* | Switch Active Friendly Army | Selects which Army stays active in the bottom-center deck (`Army 1` or `Army 2`), receives right-click orders and stance toggles, and outlines its Soldiers with a 1px cream border. Drag-box prefers a friendly Banner inside the box, otherwise selects the Army with the most Soldiers inside it. |
-| **`Left-Click` Province or Enemy Army** | Open Bottom-Left Inspector | Opens the Province card (HP, economy, infrastructure, vertical Road/Port buttons) or read-only Enemy Army Intel card at bottom-left without deselecting your active Army at bottom-center. Clicking water, empty space, or `x` closes the inspector. |
+| **`Left-Click` Province or Enemy Soldiers** | Open Bottom-Left Inspector | Opens the Province card (HP, economy, infrastructure, vertical Road/Port buttons) or observable Enemy Army Intel card (troop count, supply, combat breakdown; enemy Banners & movement orders stay hidden unless `[F3]` Debug Overlay is active) at bottom-left without deselecting your active Army at bottom-center. Clicking water, empty space, or `x` closes the inspector. |
 | **`Right-Click` on Map / Stronghold** | Move Active Army Banner | Clicking within 36px of any Stronghold/Mine/Capital center snaps the active Army Banner to that Stronghold (even if enemy Soldiers or Banners are on it). Elsewhere on walkable ground, moves the Banner there, cancels Intercept, and triggers a 2.0s combat disengage window with an expanding order pulse. |
 | **`Right-Click` Open-Field Enemy Soldiers** | Intercept Enemy Cluster | Outside Stronghold snap range, right-clicking enemy Soldiers tracks that enemy Army's nearest live unit cluster (ignoring distant enemy Banners and Capital recruits) using temporary Chase rules until cancelled or moved. |
 | **`Q`, `E`** *(or Army panel Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
@@ -27,7 +27,7 @@
 | **`F8`** | Cycle Nation Count (Dev) | Cycles total nations (player included) from `2` up to `min(12, region_count / 4)`. |
 | **`F11`** | Toggle Fullscreen | Switches between windowed (`1600x900` resizable, high-DPI) and fullscreen mode. |
 | **`Space`** | Pause / Resume | Freezes/resumes fixed simulation ticks while keeping camera pan/zoom and `[F3]` active. |
-| **`F3`** | Debug Overlay (Dev) | Toggles world-space overlay showing unbuilt road blueprints, enemy Army target arrows, and enemy Order/State labels. |
+| **`F3`** | Debug Overlay (Dev) | Toggles world-space overlay showing unbuilt road blueprints, enemy Army Banners & target arrows, and enemy Order/State labels. |
 | **`Esc`** | Layered Cancel / Pause Menu | Closes overlays in order: `[F1]` Controls overlay -> Pause menu -> bottom-left Inspector -> opens Pause & Match Settings menu (with `Resume`, `Controls`, map settings, `New Map`, and `Quit Game`). |
 
 *Note: Physical Miners and per-unit-type controls are cut, so there are no `M`, `W`, `A`, or `Shift` roster hotkeys.*

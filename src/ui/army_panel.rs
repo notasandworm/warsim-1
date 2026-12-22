@@ -457,6 +457,7 @@ pub fn draw_friendly_army_panel(
 }
 
 /// Draws the bottom-left read-only inspector panel for a selected enemy Army.
+/// Secret movement orders and Banner targets are hidden unless `debug_overlay` (`[F3]`) is enabled.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_enemy_army_panel(
     rect: Rect,
@@ -465,6 +466,7 @@ pub fn draw_enemy_army_panel(
     pools: &UnitPools,
     enemy: &NationState,
     army_idx: usize,
+    debug_overlay: bool,
     input: UiInput,
     icons: Option<&IconAtlas>,
     fonts: &FontRegistry,
@@ -554,18 +556,28 @@ pub fn draw_enemy_army_panel(
         );
     }
 
-    // Middle row: Order & intel tag.
+    // Middle row: Order & intel tag (orders hidden outside [F3] debug mode).
     let mid_y = header_y + header_h + ui.px(12.0);
-    let order_text = format!(
-        "Order: {}   |   Banner R{}",
-        format_order_summary(army.order, army.banner_region),
-        army.banner_region
-    );
+    let (order_text, order_color) = if debug_overlay {
+        (
+            format!(
+                "Order: {}   |   Banner R{}",
+                format_order_summary(army.order, army.banner_region),
+                army.banner_region
+            ),
+            theme.text,
+        )
+    } else {
+        (
+            "Orders hidden (enable [F3] debug to reveal)".to_string(),
+            theme.text_muted,
+        )
+    };
     draw_ui_text_in_rect(
         &order_text,
         Rect::new(inner_x, mid_y, inner_w, ui.px(20.0)),
         ui.font(12.5),
-        theme.text,
+        order_color,
         TextAlign::Left,
         Some(fonts),
     );

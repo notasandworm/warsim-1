@@ -28,6 +28,10 @@ use crate::ui::selection::resolve_build_target_region;
 use crate::ui::world_labels::draw_world_labels;
 
 const CAMERA_PAN_SPEED: f32 = 540.0;
+const CAMERA_OVERSCROLL_X: f32 = 180.0;
+const CAMERA_OVERSCROLL_Y: f32 = 220.0;
+const HUD_TOP_CLEARANCE_PX: f32 = 56.0;
+const HUD_BOTTOM_CLEARANCE_PX: f32 = 134.0;
 const DRAG_SELECT_THRESHOLD: f32 = 12.0;
 const PLAYER_FACTION: usize = 0;
 
@@ -108,13 +112,22 @@ impl PlayScene {
     }
 
     fn sync_camera(&mut self, ctx: &mut GameCtx) {
-        let w = self.map.world_width();
-        let h = self.map.world_height();
+        let w = self.map.world_width().max(1.0);
+        let h = self.map.world_height().max(1.0);
         let screen_w = screen_width().max(1.0);
         let screen_h = screen_height().max(1.0);
-        let min_zoom = (screen_w / w).min(screen_h / h);
-        let bounds = Rect::new(0.0, 0.0, w, h);
-        ctx.camera = PanZoomCamera::new(vec2(w * 0.5, h * 0.5), min_zoom, bounds)
+        let usable_w = (screen_w - 24.0).max(200.0);
+        let usable_h = (screen_h - HUD_TOP_CLEARANCE_PX - HUD_BOTTOM_CLEARANCE_PX).max(200.0);
+        let min_zoom = (usable_w / w).min(usable_h / h);
+        let bounds = Rect::new(
+            -CAMERA_OVERSCROLL_X,
+            -CAMERA_OVERSCROLL_Y,
+            w + CAMERA_OVERSCROLL_X * 2.0,
+            h + CAMERA_OVERSCROLL_Y * 2.0,
+        );
+        let initial_y =
+            h * 0.5 + (HUD_BOTTOM_CLEARANCE_PX - HUD_TOP_CLEARANCE_PX) * 0.5 / min_zoom.max(0.05);
+        ctx.camera = PanZoomCamera::new(vec2(w * 0.5, initial_y), min_zoom, bounds)
             .with_zoom_limits(min_zoom, 2.5);
         self.last_screen_size = vec2(screen_w, screen_h);
     }
@@ -122,7 +135,16 @@ impl PlayScene {
     fn sync_camera_for_screen(&mut self, ctx: &mut GameCtx, screen_size: Vec2) {
         let w = self.map.world_width().max(1.0);
         let h = self.map.world_height().max(1.0);
-        let min_zoom = (screen_size.x.max(1.0) / w).min(screen_size.y.max(1.0) / h);
+        let usable_w = (screen_size.x.max(1.0) - 24.0).max(200.0);
+        let usable_h =
+            (screen_size.y.max(1.0) - HUD_TOP_CLEARANCE_PX - HUD_BOTTOM_CLEARANCE_PX).max(200.0);
+        let min_zoom = (usable_w / w).min(usable_h / h);
+        ctx.camera.bounds = Rect::new(
+            -CAMERA_OVERSCROLL_X,
+            -CAMERA_OVERSCROLL_Y,
+            w + CAMERA_OVERSCROLL_X * 2.0,
+            h + CAMERA_OVERSCROLL_Y * 2.0,
+        );
         ctx.camera.min_zoom = min_zoom;
         ctx.camera.zoom = ctx.camera.zoom.clamp(min_zoom, ctx.camera.max_zoom);
         ctx.camera.clamp_to_bounds();
@@ -615,6 +637,7 @@ impl Scene<GameCtx> for PlayScene {
                 &ui,
                 &self.nations,
                 PLAYER_FACTION,
+                self.debug_overlay,
                 mouse_screen,
             );
             self.hovered_unit_army =
@@ -694,6 +717,8 @@ impl Scene<GameCtx> for PlayScene {
             &self.map,
             self.hovered_region,
             self.hud_state.selection.province(),
+            ctx.camera.zoom,
+            ui.scale,
             ctx.icons.as_ref(),
         );
         draw_units(
@@ -709,6 +734,7 @@ impl Scene<GameCtx> for PlayScene {
             PLAYER_FACTION,
             self.hud_state.selection,
             self.hud_state.order_pulse.as_ref(),
+            self.debug_overlay,
             ctx.icons.as_ref(),
         );
         if self.debug_overlay {

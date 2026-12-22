@@ -29,18 +29,18 @@ fn draw_banner_count_badge(
     fonts: &FontRegistry,
     theme: &UiTheme,
 ) {
-    let font_size = ui.font(12.0);
+    let font_size = ui.font(11.5);
     let dims = fonts.measure_text(count_text, font_size);
-    let icon_sz = ui.px(12.0);
+    let icon_sz = ui.px(11.5);
     let icon_space = if cutoff && icons.is_some() {
-        icon_sz + ui.px(4.0)
+        icon_sz + ui.px(3.5)
     } else {
         0.0
     };
-    let pad_x = ui.px(6.0);
-    let pad_y = ui.px(3.0);
+    let pad_x = ui.px(5.0);
+    let pad_y = ui.px(2.5);
     let pill_w = (dims.width + icon_space + pad_x * 2.0).round();
-    let pill_h = (font_size + pad_y * 2.0).max(ui.px(16.0)).round();
+    let pill_h = (font_size + pad_y * 2.0).max(ui.px(15.0)).round();
     let pill_rect = Rect::new(
         (center_pos.x - pill_w * 0.5).round(),
         (center_pos.y - pill_h).round(),
@@ -72,7 +72,7 @@ fn draw_banner_count_badge(
             ),
             WHITE,
         );
-        text_x += icon_sz + ui.px(4.0);
+        text_x += icon_sz + ui.px(3.5);
     }
 
     draw_ui_text_in_rect(
@@ -90,8 +90,8 @@ fn draw_banner_count_badge(
     );
 }
 
-/// Projects zoom-clamped Mine/Port icons, Region labels, living Capital crowns, layered
-/// Army Banners with numerals/count pills, and optional `[F3]` debug tags into native screen coordinates.
+/// Projects slim Army Banners (hiding enemy Banners unless `[F3]` debug overlay is active),
+/// Region labels, and living Capital crowns into native screen coordinates.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_world_labels(
     camera: &PanZoomCamera,
@@ -108,102 +108,141 @@ pub fn draw_world_labels(
     fonts: &FontRegistry,
     theme: &UiTheme,
 ) {
-    let show_standard_labels = camera.zoom >= camera.min_zoom * STANDARD_LABEL_ZOOM_FACTOR;
+    // 1. Slim Army Banners (friendly always visible; enemy only when [F3] debug_overlay is enabled).
+    let intercept_color = Color::from_rgba(255, 110, 70, 255);
+    let cutoff_border = Color::from_rgba(255, 130, 60, 255);
+    let debug_text_color = Color::from_rgba(245, 240, 210, 255);
+    let selected_fill = Color::from_rgba(255, 248, 200, 42);
+    let selected_ring = Color::from_rgba(255, 248, 200, 235);
+    let banner_sz = banner_screen_size(camera.zoom, ui);
 
-    // 1. Zoom-clamped screen-space Mine and Port badges so they stay readable when zoomed out.
-    if let Some(atlas) = icons {
-        let mine_sz = (32.0 * camera.zoom).clamp(ui.px(20.0), ui.px(32.0));
-        let port_sz = (28.0 * camera.zoom).clamp(ui.px(18.0), ui.px(28.0));
+    for nation in nations {
+        if !nation.alive {
+            continue;
+        }
+        let color = accent_color(Some(nation.faction));
+        let is_player = nation.faction.index() == player_faction;
+        if !is_player && !debug_overlay {
+            continue;
+        }
 
-        for region in &map.regions {
-            let accent = accent_color(region.owner);
-            let is_hovered = hovered_region == Some(region.id);
-            let is_selected = selection.province() == Some(region.id);
-
-            if region.kind == RegionKind::Mine {
-                let screen_pos = camera.world_to_screen(region.center_world, screen_size);
-                if is_on_screen(screen_pos, screen_size) {
-                    let box_sz = mine_sz + ui.px(4.0);
-                    let half = box_sz * 0.5;
-                    draw_rectangle(
-                        screen_pos.x - half,
-                        screen_pos.y - half,
-                        box_sz,
-                        box_sz,
-                        Color::from_rgba(24, 22, 20, 235),
-                    );
-                    draw_rectangle_lines(
-                        screen_pos.x - half,
-                        screen_pos.y - half,
-                        box_sz,
-                        box_sz,
-                        2.0,
-                        accent,
-                    );
-                    let cutoff = region.owner.is_some() && !region.supplied;
-                    let tint = if cutoff {
-                        Color::from_rgba(145, 130, 95, 255)
-                    } else {
-                        WHITE
-                    };
-                    atlas.draw_centered(IconId::Mine, screen_pos, mine_sz, tint);
-                }
+        for army in &nation.armies {
+            if !is_player && army.current == 0 {
+                continue;
             }
 
-            if let Some(port) = region.port {
-                let screen_pos = camera.world_to_screen(port.world, screen_size);
-                if !is_on_screen(screen_pos, screen_size) {
+            let is_selected = if is_player {
+                selection.is_friendly_selected(army.id)
+            } else {
+                selection.enemy_army() == Some((nation.faction, army.id))
+            };
+            let is_intercepting = is_player && matches!(army.order, ArmyOrder::Intercept { .. });
+
+            let (cloth_screen, badge_screen) = if let Some(atlas) = icons {
+                let banner_center = banner_screen_center(camera, screen_size, ui, army);
+                if !is_on_screen(banner_center, screen_size) {
                     continue;
                 }
-                if port.built {
-                    let box_sz = port_sz + ui.px(5.0);
-                    let half = box_sz * 0.5;
-                    draw_rectangle(
-                        screen_pos.x - half,
-                        screen_pos.y - half,
-                        box_sz,
-                        box_sz,
-                        Color::from_rgba(20, 32, 44, 240),
+                if is_selected {
+                    let hl_w = banner_sz * 0.56;
+                    let hl_h = banner_sz * 0.94;
+                    let hl_rect = Rect::new(
+                        banner_center.x - hl_w * 0.5,
+                        banner_center.y - hl_h * 0.5,
+                        hl_w,
+                        hl_h,
                     );
+                    draw_rectangle(hl_rect.x, hl_rect.y, hl_rect.w, hl_rect.h, selected_fill);
                     draw_rectangle_lines(
-                        screen_pos.x - half,
-                        screen_pos.y - half,
-                        box_sz,
-                        box_sz,
+                        hl_rect.x,
+                        hl_rect.y,
+                        hl_rect.w,
+                        hl_rect.h,
                         2.0,
-                        accent,
-                    );
-                    atlas.draw_centered(IconId::Port, screen_pos, port_sz, WHITE);
-                } else if is_hovered || is_selected {
-                    let box_sz = port_sz + ui.px(4.0);
-                    let half = box_sz * 0.5;
-                    draw_rectangle(
-                        screen_pos.x - half,
-                        screen_pos.y - half,
-                        box_sz,
-                        box_sz,
-                        Color::from_rgba(78, 62, 44, 200),
-                    );
-                    draw_rectangle_lines(
-                        screen_pos.x - half,
-                        screen_pos.y - half,
-                        box_sz,
-                        box_sz,
-                        1.5,
-                        Color::from_rgba(218, 198, 152, 225),
-                    );
-                    atlas.draw_centered(
-                        IconId::Port,
-                        screen_pos,
-                        port_sz,
-                        Color::from_rgba(235, 224, 196, 190),
+                        selected_ring,
                     );
                 }
+                atlas.draw_centered(IconId::BannerPole, banner_center, banner_sz, WHITE);
+                atlas.draw_centered(IconId::BannerCloth, banner_center, banner_sz, color);
+
+                (
+                    banner_center + vec2(0.0, banner_sz * 0.04),
+                    banner_center - vec2(0.0, banner_sz * 0.50 + ui.px(2.0)),
+                )
+            } else {
+                let pin_world = banner_pin_pos(army);
+                let cloth = camera.world_to_screen(pin_world + vec2(0.0, -2.5), screen_size);
+                let badge = camera.world_to_screen(pin_world + vec2(0.0, -22.0), screen_size)
+                    - vec2(0.0, ui.px(4.0));
+                if !is_on_screen(badge, screen_size) {
+                    continue;
+                }
+                (cloth, badge)
+            };
+
+            let num_str = format!("{}", army.id + 1);
+            let num_font = ui.font(11.5);
+            for (ox, oy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                fonts.draw_text_aligned(
+                    &num_str,
+                    cloth_screen.x + ox,
+                    cloth_screen.y + oy,
+                    num_font,
+                    Color::from_rgba(16, 14, 14, 240),
+                    TextAlign::CenterXY,
+                );
+            }
+            fonts.draw_text_aligned(
+                &num_str,
+                cloth_screen.x,
+                cloth_screen.y,
+                num_font,
+                Color::from_rgba(252, 248, 236, 255),
+                TextAlign::CenterXY,
+            );
+
+            let count_text = if !army.supplied && icons.is_none() {
+                format!("{} CUT", army.current)
+            } else {
+                format!("{}", army.current)
+            };
+            let badge_border = if is_intercepting {
+                intercept_color
+            } else if !army.supplied {
+                cutoff_border
+            } else {
+                color
+            };
+            draw_banner_count_badge(
+                badge_screen,
+                &count_text,
+                !army.supplied,
+                badge_border,
+                ui,
+                icons,
+                fonts,
+                theme,
+            );
+
+            if debug_overlay && !is_player {
+                let state_label = dominant_combat_state_label(pools, nation.faction, army.id);
+                let tag = format_army_debug_tag(army, state_label);
+                let tag_screen = badge_screen - vec2(0.0, ui.px(22.0));
+                draw_hover_nameplate(
+                    &tag,
+                    tag_screen,
+                    0.0,
+                    fonts,
+                    ui.font(10.5),
+                    debug_text_color,
+                    color,
+                );
             }
         }
     }
 
     // 2. Region labels (always show Capitals and Mines; show Standard R# on hover/select/zoom).
+    let show_standard_labels = camera.zoom >= camera.min_zoom * STANDARD_LABEL_ZOOM_FACTOR;
     let label_offset_y = (24.0 * camera.zoom).max(ui.px(14.0)) + ui.px(4.0);
     for region in &map.regions {
         let is_hovered = hovered_region == Some(region.id);
@@ -312,128 +351,6 @@ pub fn draw_world_labels(
                 continue;
             }
             atlas.draw_centered(IconId::Crown, crown_screen, crown_size, WHITE);
-        }
-    }
-
-    // 4. Layered Army Banners, cloth numerals, soldier count pills, and optional [F3] debug tags.
-    let intercept_color = Color::from_rgba(255, 110, 70, 255);
-    let cutoff_border = Color::from_rgba(255, 130, 60, 255);
-    let debug_text_color = Color::from_rgba(245, 240, 210, 255);
-    let selected_halo_fill = Color::from_rgba(255, 248, 200, 48);
-    let selected_halo_ring = Color::from_rgba(255, 248, 200, 235);
-    let banner_sz = banner_screen_size(camera.zoom, ui);
-
-    for nation in nations {
-        if !nation.alive {
-            continue;
-        }
-        let color = accent_color(Some(nation.faction));
-        let is_player = nation.faction.index() == player_faction;
-
-        for army in &nation.armies {
-            if !is_player && army.current == 0 {
-                continue;
-            }
-
-            let is_selected = if is_player {
-                selection.is_friendly_selected(army.id)
-            } else {
-                selection.enemy_army() == Some((nation.faction, army.id))
-            };
-            let is_intercepting = is_player && matches!(army.order, ArmyOrder::Intercept { .. });
-
-            let (cloth_screen, badge_screen) = if let Some(atlas) = icons {
-                let banner_center = banner_screen_center(camera, screen_size, ui, army);
-                if !is_on_screen(banner_center, screen_size) {
-                    continue;
-                }
-                if is_selected {
-                    let halo_r = banner_sz * 0.56;
-                    draw_circle(banner_center.x, banner_center.y, halo_r, selected_halo_fill);
-                    draw_circle_lines(
-                        banner_center.x,
-                        banner_center.y,
-                        halo_r,
-                        2.0,
-                        selected_halo_ring,
-                    );
-                }
-                atlas.draw_centered(IconId::BannerPole, banner_center, banner_sz, WHITE);
-                atlas.draw_centered(IconId::BannerCloth, banner_center, banner_sz, color);
-
-                (
-                    banner_center + vec2(0.0, banner_sz * 0.05),
-                    banner_center - vec2(0.0, banner_sz * 0.50 + ui.px(3.0)),
-                )
-            } else {
-                let pin_world = banner_pin_pos(army);
-                let cloth = camera.world_to_screen(pin_world + vec2(0.0, -2.5), screen_size);
-                let badge = camera.world_to_screen(pin_world + vec2(0.0, -22.0), screen_size)
-                    - vec2(0.0, ui.px(4.0));
-                if !is_on_screen(badge, screen_size) {
-                    continue;
-                }
-                (cloth, badge)
-            };
-
-            let num_str = format!("{}", army.id + 1);
-            let num_font = ui.font(12.5);
-            for (ox, oy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-                fonts.draw_text_aligned(
-                    &num_str,
-                    cloth_screen.x + ox,
-                    cloth_screen.y + oy,
-                    num_font,
-                    Color::from_rgba(16, 14, 14, 240),
-                    TextAlign::CenterXY,
-                );
-            }
-            fonts.draw_text_aligned(
-                &num_str,
-                cloth_screen.x,
-                cloth_screen.y,
-                num_font,
-                Color::from_rgba(252, 248, 236, 255),
-                TextAlign::CenterXY,
-            );
-
-            let count_text = if !army.supplied && icons.is_none() {
-                format!("{} CUT", army.current)
-            } else {
-                format!("{}", army.current)
-            };
-            let badge_border = if is_intercepting {
-                intercept_color
-            } else if !army.supplied {
-                cutoff_border
-            } else {
-                color
-            };
-            draw_banner_count_badge(
-                badge_screen,
-                &count_text,
-                !army.supplied,
-                badge_border,
-                ui,
-                icons,
-                fonts,
-                theme,
-            );
-
-            if debug_overlay && !is_player {
-                let state_label = dominant_combat_state_label(pools, nation.faction, army.id);
-                let tag = format_army_debug_tag(army, state_label);
-                let tag_screen = badge_screen - vec2(0.0, ui.px(24.0));
-                draw_hover_nameplate(
-                    &tag,
-                    tag_screen,
-                    0.0,
-                    fonts,
-                    ui.font(10.5),
-                    debug_text_color,
-                    color,
-                );
-            }
         }
     }
 }

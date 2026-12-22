@@ -199,6 +199,7 @@ pub fn draw_war_room_hud(
                         pools,
                         enemy,
                         army_idx,
+                        debug_overlay,
                         hud_input,
                         icons,
                         fonts,

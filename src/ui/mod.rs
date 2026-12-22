@@ -6,6 +6,7 @@ pub mod hud;
 pub mod icon_atlas_gen;
 pub mod icons;
 pub mod modal;
+pub mod nations_panel;
 pub mod province_panel;
 pub mod selection;
 pub mod top_bar;

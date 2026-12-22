@@ -5,7 +5,7 @@ use crate::sim::army::{ArmyOrder, NationState};
 use crate::sim::ecs::UnitPools;
 use crate::ui::banners::banner_pin_pos;
 use crate::ui::debug_overlay::{dominant_combat_state_label, format_army_debug_tag};
-use crate::ui::selection::Selection;
+use crate::ui::selection::HudSelection;
 
 const STANDARD_LABEL_ZOOM_FACTOR: f32 = 1.45;
 const CULL_MARGIN: f32 = 120.0;
@@ -28,7 +28,7 @@ pub fn draw_world_labels(
     nations: &[NationState],
     pools: &UnitPools,
     player_faction: usize,
-    selection: Selection,
+    selection: HudSelection,
     hovered_region: Option<RegionId>,
     debug_overlay: bool,
     fonts: &FontRegistry,
@@ -39,7 +39,7 @@ pub fn draw_world_labels(
     // 1. Region labels (always show Capitals and Mines; show Standard R# on hover/select/zoom).
     for region in &map.regions {
         let is_hovered = hovered_region == Some(region.id);
-        let is_selected = selection == Selection::Province(region.id);
+        let is_selected = selection.province() == Some(region.id);
         let show = match region.kind {
             RegionKind::Capital | RegionKind::Mine => true,
             RegionKind::Standard => is_hovered || is_selected || show_standard_labels,

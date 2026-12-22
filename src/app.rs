@@ -28,9 +28,10 @@ pub enum GameAction {
     CycleMapSize,
     CycleNationCount,
     TogglePause,
+    ToggleHelp,
     ToggleDebugOverlay,
     ToggleFullscreen,
-    Quit,
+    CancelOrMenu,
 }
 
 pub fn build_default_input_mapper() -> InputMapper<GameAction> {
@@ -54,9 +55,10 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     input.bind(GameAction::CycleMapSize, KeyCode::F7);
     input.bind(GameAction::CycleNationCount, KeyCode::F8);
     input.bind(GameAction::TogglePause, KeyCode::Space);
+    input.bind(GameAction::ToggleHelp, KeyCode::F1);
     input.bind(GameAction::ToggleDebugOverlay, KeyCode::F3);
     input.bind(GameAction::ToggleFullscreen, KeyCode::F11);
-    input.bind(GameAction::Quit, KeyCode::Escape);
+    input.bind(GameAction::CancelOrMenu, KeyCode::Escape);
     input
 }
 

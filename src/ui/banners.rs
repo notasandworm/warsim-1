@@ -3,7 +3,7 @@ use coffeebean::toolkit::prelude::*;
 use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, UnitPools};
-use crate::ui::selection::Selection;
+use crate::ui::selection::HudSelection;
 
 /// World-space position of an Army's floating Banner pushpin.
 pub fn banner_pin_pos(army: &Army) -> Vec2 {
@@ -201,7 +201,7 @@ pub fn draw_stronghold_bars(map: &MapGrid, theme: &UiTheme) {
 
 /// Draws floating Army Banner pushpins (18x24) and live-cluster intercept target reticles in world space.
 /// Nameplate badges are rendered in native screen space by `world_labels::draw_world_labels`.
-pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: Selection) {
+pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: HudSelection) {
     let intercept_color = Color::from_rgba(255, 110, 70, 255);
 
     for nation in nations {
@@ -217,12 +217,10 @@ pub fn draw_banners(nations: &[NationState], player_faction: usize, selection: S
                 continue;
             }
 
-            let is_selected = match selection {
-                Selection::FriendlyArmy(idx) => is_player && idx == army.id,
-                Selection::EnemyArmy { faction, army_idx } => {
-                    faction == nation.faction && army_idx == army.id
-                }
-                _ => false,
+            let is_selected = if is_player {
+                selection.is_friendly_selected(army.id)
+            } else {
+                selection.enemy_army() == Some((nation.faction, army.id))
             };
             let pin_pos = banner_pin_pos(army);
 

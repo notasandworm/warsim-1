@@ -1,40 +1,181 @@
+use coffeebean::toolkit::prelude::{Color, Vec2};
+
 use crate::map::grid::{FactionId, MapGrid, RegionId};
 use crate::sim::army::NationState;
 use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
-/// Active UI selection state for the war-room command deck.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Selection {
+/// Bottom-left read-only or build-target inspector slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InspectorTarget {
+    #[default]
     None,
-    FriendlyArmy(usize),
-    EnemyArmy { faction: FactionId, army_idx: usize },
     Province(RegionId),
+    EnemyArmy {
+        faction: FactionId,
+        army_idx: usize,
+    },
 }
 
-impl Selection {
+/// Dual-slot UI selection: an always-active friendly Army at bottom-center
+/// paired with an independent bottom-left inspector target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudSelection {
+    pub active_army: usize,
+    pub inspector: InspectorTarget,
+}
+
+impl HudSelection {
     #[inline]
-    pub const fn friendly_army(self) -> Option<usize> {
-        match self {
-            Selection::FriendlyArmy(idx) => Some(idx),
-            _ => None,
+    pub const fn new() -> Self {
+        Self {
+            active_army: 0,
+            inspector: InspectorTarget::None,
         }
     }
 
     #[inline]
     pub const fn province(self) -> Option<RegionId> {
-        match self {
-            Selection::Province(rid) => Some(rid),
+        match self.inspector {
+            InspectorTarget::Province(rid) => Some(rid),
             _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn enemy_army(self) -> Option<(FactionId, usize)> {
+        match self.inspector {
+            InspectorTarget::EnemyArmy { faction, army_idx } => Some((faction, army_idx)),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn is_friendly_selected(self, army_idx: usize) -> bool {
+        self.active_army == army_idx
+    }
+
+    #[inline]
+    pub fn clear_inspector(&mut self) {
+        self.inspector = InspectorTarget::None;
+    }
+
+    #[inline]
+    pub fn select_army(&mut self, army_idx: usize) {
+        self.active_army = army_idx;
+    }
+}
+
+/// Modal UI overlay state independent of match outcome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HudOverlay {
+    #[default]
+    None,
+    ControlsHelp,
+    PauseMenu,
+}
+
+/// Brief expanding ring pulse rendered on the map when a right-click order is issued.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrderPulse {
+    pub world_pos: Vec2,
+    pub elapsed: f32,
+    pub duration: f32,
+    pub color: Color,
+}
+
+/// Pure UI presentation & interaction state isolated from gameplay simulation state.
+#[derive(Clone, Debug)]
+pub struct HudUiState {
+    pub selection: HudSelection,
+    pub nations_collapsed: bool,
+    pub overlay: HudOverlay,
+    pub order_pulse: Option<OrderPulse>,
+}
+
+impl Default for HudUiState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HudUiState {
+    pub const fn new() -> Self {
+        Self {
+            selection: HudSelection::new(),
+            nations_collapsed: false,
+            overlay: HudOverlay::None,
+            order_pulse: None,
+        }
+    }
+
+    /// Layered `Esc` behavior: closes ControlsHelp -> PauseMenu -> Inspector -> opens PauseMenu.
+    pub fn handle_escape(&mut self) {
+        match self.overlay {
+            HudOverlay::ControlsHelp | HudOverlay::PauseMenu => {
+                self.overlay = HudOverlay::None;
+            }
+            HudOverlay::None => {
+                if self.selection.inspector != InspectorTarget::None {
+                    self.selection.clear_inspector();
+                } else {
+                    self.overlay = HudOverlay::PauseMenu;
+                }
+            }
+        }
+    }
+
+    /// Toggles the `[F1]` Controls overlay (closing the Pause menu if it was open).
+    pub fn toggle_help(&mut self) {
+        self.overlay = match self.overlay {
+            HudOverlay::ControlsHelp => HudOverlay::None,
+            HudOverlay::None | HudOverlay::PauseMenu => HudOverlay::ControlsHelp,
+        };
+    }
+
+    /// Returns true when either manual `[Space]` pause or the `Esc` PauseMenu is active.
+    #[inline]
+    pub const fn is_sim_paused(&self, manual_paused: bool) -> bool {
+        manual_paused || matches!(self.overlay, HudOverlay::PauseMenu)
+    }
+
+    /// Triggers a brief world-space order confirmation pulse at `world_pos`.
+    pub fn trigger_order_pulse(&mut self, world_pos: Vec2, color: Color) {
+        self.order_pulse = Some(OrderPulse {
+            world_pos,
+            elapsed: 0.0,
+            duration: 0.38,
+            color,
+        });
+    }
+
+    /// Advances UI animations such as the order confirmation pulse.
+    pub fn update(&mut self, dt: f32) {
+        if let Some(pulse) = &mut self.order_pulse {
+            pulse.elapsed += dt;
+            if pulse.elapsed >= pulse.duration {
+                self.order_pulse = None;
+            }
+        }
+    }
+
+    /// Auto-clears an inspected enemy Army if eliminated or wiped out without altering `active_army`.
+    pub fn validate_inspector(&mut self, nations: &[NationState]) {
+        if let InspectorTarget::EnemyArmy { faction, army_idx } = self.selection.inspector {
+            let valid = nations
+                .get(faction.index())
+                .is_some_and(|n| n.alive && n.armies.get(army_idx).is_some_and(|a| a.current > 0));
+            if !valid {
+                self.selection.clear_inspector();
+            }
         }
     }
 }
 
-/// Commands emitted by HUD widgets and applied by `PlayScene`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Declarative commands emitted by HUD widgets and applied by `PlayScene`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HudCommand {
     SelectArmy(usize),
-    #[allow(dead_code)]
-    ClearSelection,
+    CloseInspector,
     SetForceSplit(u8),
     ToggleStance {
         army_idx: usize,
@@ -48,7 +189,17 @@ pub enum HudCommand {
     BuildPort {
         region_id: RegionId,
     },
+    CancelFrontBuildOrder,
+    PanCameraTo(Vec2),
+    ToggleNationsCollapsed,
+    TogglePause,
+    ToggleHelp,
+    CloseOverlay,
+    CycleArchetype,
+    CycleMapSize,
+    CycleNationCount,
     NewMatch,
+    QuitGame,
 }
 
 /// Live soldier state counts for a single Army.
@@ -95,16 +246,16 @@ pub fn compute_army_breakdown(
 }
 
 /// Resolves the target region for Road (`[B]`) or Port (`[P]`) commands.
-/// Priority: selected Province, then hovered Province, then selected friendly Army's region.
+/// Priority: inspected Province, then hovered Province, then active friendly Army's region.
 pub fn resolve_build_target_region(
-    selection: Selection,
+    selection: HudSelection,
     hovered_region: Option<RegionId>,
     player: &NationState,
     predicate: impl Fn(RegionId) -> bool,
 ) -> Option<RegionId> {
-    let army_region = selection
-        .friendly_army()
-        .and_then(|idx| player.armies.get(idx))
+    let army_region = player
+        .armies
+        .get(selection.active_army)
         .map(|a| a.banner_region);
 
     [selection.province(), hovered_region, army_region]
@@ -185,10 +336,13 @@ mod tests {
             .expect("second neighbor exists");
         move_banner(&mut nations[0], 0, third, &map);
 
-        // Selected province wins over hovered province.
+        // Inspected province wins over hovered province and active army.
         assert_eq!(
             resolve_build_target_region(
-                Selection::Province(cap),
+                HudSelection {
+                    active_army: 0,
+                    inspector: InspectorTarget::Province(cap),
+                },
                 Some(other),
                 &nations[0],
                 |rid| rid == cap || rid == other
@@ -196,10 +350,13 @@ mod tests {
             Some(cap)
         );
 
-        // Unbuildable selected province falls through to hovered province.
+        // Unbuildable inspected province falls through to hovered province.
         assert_eq!(
             resolve_build_target_region(
-                Selection::Province(cap),
+                HudSelection {
+                    active_army: 0,
+                    inspector: InspectorTarget::Province(cap),
+                },
                 Some(other),
                 &nations[0],
                 |rid| rid == other
@@ -207,10 +364,10 @@ mod tests {
             Some(other)
         );
 
-        // Hovered province beats friendly army's banner region.
+        // Hovered province beats active friendly army's banner region.
         assert_eq!(
             resolve_build_target_region(
-                Selection::FriendlyArmy(0),
+                HudSelection::new(),
                 Some(other),
                 &nations[0],
                 |rid| rid == other || rid == third
@@ -218,17 +375,70 @@ mod tests {
             Some(other)
         );
 
-        // Friendly army's banner region is used when nothing is hovered.
+        // Active friendly army's banner region is used when nothing is hovered or inspected.
         assert_eq!(
-            resolve_build_target_region(Selection::FriendlyArmy(0), None, &nations[0], |rid| rid
-                == third),
+            resolve_build_target_region(HudSelection::new(), None, &nations[0], |rid| rid == third),
             Some(third)
         );
+    }
 
-        // None selection with no hover returns None.
+    #[test]
+    fn test_hud_escape_peels_layers_and_pause_invariant() {
+        let mut state = HudUiState::new();
+        state.selection.select_army(1);
+        state.selection.inspector = InspectorTarget::Province(5);
+        state.overlay = HudOverlay::ControlsHelp;
+
+        assert!(!state.is_sim_paused(false));
+        assert!(state.is_sim_paused(true));
+
+        // 1. Esc closes ControlsHelp first, leaving inspector intact.
+        state.handle_escape();
+        assert_eq!(state.overlay, HudOverlay::None);
+        assert_eq!(state.selection.inspector, InspectorTarget::Province(5));
+
+        // 2. Next Esc closes bottom-left inspector, keeping active_army intact.
+        state.handle_escape();
+        assert_eq!(state.selection.inspector, InspectorTarget::None);
+        assert_eq!(state.selection.active_army, 1);
+
+        // 3. Next Esc opens PauseMenu, which pauses simulation even when manual_paused is false.
+        state.handle_escape();
+        assert_eq!(state.overlay, HudOverlay::PauseMenu);
+        assert!(state.is_sim_paused(false));
+
+        // 4. Esc from PauseMenu resumes.
+        state.handle_escape();
+        assert_eq!(state.overlay, HudOverlay::None);
+        assert!(!state.is_sim_paused(false));
+    }
+
+    #[test]
+    fn test_validate_inspector_clears_wiped_enemy_without_touching_active_army() {
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        nations[1].armies[0].current = 12;
+
+        let mut state = HudUiState::new();
+        state.selection.select_army(1);
+        state.selection.inspector = InspectorTarget::EnemyArmy {
+            faction: FactionId(1),
+            army_idx: 0,
+        };
+
+        state.validate_inspector(&nations);
         assert_eq!(
-            resolve_build_target_region(Selection::None, None, &nations[0], |_| true),
-            None
+            state.selection.enemy_army(),
+            Some((FactionId(1), 0)),
+            "alive enemy army with units stays inspected"
+        );
+
+        nations[1].armies[0].current = 0;
+        state.validate_inspector(&nations);
+        assert_eq!(state.selection.inspector, InspectorTarget::None);
+        assert_eq!(
+            state.selection.active_army, 1,
+            "clearing inspector must preserve active friendly army"
         );
     }
 }

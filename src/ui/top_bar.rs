@@ -1,23 +1,69 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::map::grid::{MapGrid, RegionId, RegionKind, accent_color, format_tile_label};
+use crate::map::grid::{MapGrid, RegionKind};
 use crate::sim::army::{BuildOrder, NationState};
+use crate::sim::economy::POP_CAP_PER_REGION;
+use crate::ui::icons::{IconAtlas, IconId};
+use crate::ui::selection::HudCommand;
 
-/// Draws the cleaned-up top economy/scoreboard bar and status pills.
-/// Returns the bounding rect of the top bar for HUD input masking.
+#[allow(clippy::too_many_arguments)]
+fn draw_stat_with_icon(
+    x: f32,
+    y: f32,
+    h: f32,
+    icon: Option<IconId>,
+    text: &str,
+    text_color: Color,
+    ui: &UiScale,
+    icons: Option<&IconAtlas>,
+    fonts: &FontRegistry,
+) -> (Rect, f32) {
+    let font_size = ui.font(14.5);
+    let icon_size = ui.px(18.0);
+    let icon_gap = if icon.is_some() && icons.is_some() {
+        icon_size + ui.px(6.0)
+    } else {
+        0.0
+    };
+    let text_w = fonts.measure_text(text, font_size).width;
+    let total_w = icon_gap + text_w + ui.px(8.0);
+    let rect = Rect::new(x, y, total_w, h);
+
+    if let (Some(id), Some(atlas)) = (icon, icons) {
+        atlas.draw(
+            id,
+            Rect::new(x, y + (h - icon_size) * 0.5, icon_size, icon_size),
+            WHITE,
+        );
+    }
+    draw_ui_text_in_rect(
+        text,
+        Rect::new(x + icon_gap, y, text_w + ui.px(4.0), h),
+        font_size,
+        text_color,
+        TextAlign::Left,
+        Some(fonts),
+    );
+    (rect, total_w + ui.px(12.0))
+}
+
+/// Draws the top economy bar, build-queue pill, and pause/help controls.
+/// Returns the bounding rect of the top bar for HUD input masking and right-panel anchoring.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_top_bar(
     ui: &UiScale,
     seed: u64,
     map: &MapGrid,
-    nations: &[NationState],
-    player_faction: usize,
-    hovered_region: Option<RegionId>,
-    hovered_cell: Option<(usize, usize)>,
-    paused: bool,
+    player: &NationState,
+    sim_paused: bool,
+    help_open: bool,
     debug_overlay: bool,
+    input: UiInput,
+    icons: Option<&IconAtlas>,
     fonts: &FontRegistry,
     theme: &UiTheme,
+    tooltip: &mut Tooltip,
+    commands: &mut Vec<HudCommand>,
 ) -> Rect {
     let margin_x = ui.px(12.0);
     let top_rect = Rect::new(
@@ -28,7 +74,6 @@ pub fn draw_top_bar(
     );
     draw_panel(top_rect, &theme.panel);
 
-    let player = &nations[player_faction];
     let active_mines = map
         .regions
         .iter()
@@ -40,279 +85,223 @@ pub fn draw_top_bar(
         .filter(|r| r.kind == RegionKind::Mine && r.owner == Some(player.faction) && !r.supplied)
         .count();
 
-    // Left: scannable stat clusters.
-    let mut x = top_rect.x + ui.px(16.0);
-    let gold_text = format!(
-        "Gold {:.0} (+{:.1}/s)",
-        player.gold, player.last_income_per_sec
-    );
-    let gold_w = fonts.measure_text(&gold_text, ui.font(15.0)).width + ui.px(20.0);
-    draw_ui_text_in_rect(
+    // Left: icon + scannable stat clusters.
+    let mut x = top_rect.x + ui.px(14.0);
+    let gold_text = format!("{:.0} (+{:.1}/s)", player.gold, player.last_income_per_sec);
+    let (gold_rect, gold_adv) = draw_stat_with_icon(
+        x,
+        top_rect.y,
+        top_rect.h,
+        Some(IconId::Gold),
         &gold_text,
-        Rect::new(x, top_rect.y, gold_w, top_rect.h),
-        ui.font(15.0),
         theme.accent,
-        TextAlign::Left,
-        Some(fonts),
+        ui,
+        icons,
+        fonts,
     );
-    x += gold_w;
+    if gold_rect.contains(input.mouse_pos) {
+        tooltip.show(
+            TooltipContent::titled(
+                "Gold & Income",
+                theme.accent,
+                format!(
+                    "Current: {:.0}g (+{:.1}/s).\nAuto-trains soldiers at your Capital and funds Roads (40g) and Ports (60g).",
+                    player.gold, player.last_income_per_sec
+                ),
+            ),
+            input,
+        );
+    }
+    x += gold_adv;
 
-    let pop_text = format!("Pop {}/{}", player.pop_used, player.pop_cap);
-    let pop_w = fonts.measure_text(&pop_text, ui.font(15.0)).width + ui.px(20.0);
-    draw_ui_text_in_rect(
+    let pop_text = format!("{}/{}", player.pop_used, player.pop_cap);
+    let (pop_rect, pop_adv) = draw_stat_with_icon(
+        x,
+        top_rect.y,
+        top_rect.h,
+        Some(IconId::Soldier),
         &pop_text,
-        Rect::new(x, top_rect.y, pop_w, top_rect.h),
-        ui.font(15.0),
         theme.text,
-        TextAlign::Left,
-        Some(fonts),
+        ui,
+        icons,
+        fonts,
     );
-    x += pop_w;
+    if pop_rect.contains(input.mouse_pos) {
+        tooltip.show(
+            TooltipContent::titled(
+                "Population Cap",
+                theme.text,
+                format!(
+                    "{} / {} soldiers fielded (Reserve: {}).\nEach owned province adds +{} Pop Cap.",
+                    player.pop_used, player.pop_cap, player.reserve, POP_CAP_PER_REGION
+                ),
+            ),
+            input,
+        );
+    }
+    x += pop_adv;
 
     let (mine_text, mine_color) = if cutoff_mines > 0 {
         (
-            format!("Mines {} ({} CUT)", active_mines, cutoff_mines),
+            format!("{} ({} Cut)", active_mines, cutoff_mines),
             Color::from_rgba(255, 152, 86, 255),
         )
     } else {
-        (format!("Mines {}", active_mines), theme.text)
+        (format!("{}", active_mines), theme.text)
     };
-    let mine_w = fonts.measure_text(&mine_text, ui.font(15.0)).width + ui.px(20.0);
-    draw_ui_text_in_rect(
+    let (mine_rect, mine_adv) = draw_stat_with_icon(
+        x,
+        top_rect.y,
+        top_rect.h,
+        Some(IconId::Mine),
         &mine_text,
-        Rect::new(x, top_rect.y, mine_w, top_rect.h),
-        ui.font(15.0),
         mine_color,
-        TextAlign::Left,
-        Some(fonts),
+        ui,
+        icons,
+        fonts,
     );
-    x += mine_w;
+    if cutoff_mines > 0
+        && let Some(atlas) = icons
+    {
+        let warn_sz = ui.px(14.0);
+        atlas.draw(
+            IconId::Cutoff,
+            Rect::new(
+                mine_rect.x + mine_rect.w - ui.px(2.0),
+                top_rect.y + (top_rect.h - warn_sz) * 0.5,
+                warn_sz,
+                warn_sz,
+            ),
+            WHITE,
+        );
+    }
+    if mine_rect.contains(input.mouse_pos) {
+        tooltip.show(
+            TooltipContent::titled(
+                "Gold Mines",
+                theme.accent,
+                format!(
+                    "{} supplied, {} cut off.\nSupplied mines ramp up income over time; cut-off mines yield 0g/s until reconnected.",
+                    active_mines, cutoff_mines
+                ),
+            ),
+            input,
+        );
+    }
+    x += mine_adv + if cutoff_mines > 0 { ui.px(14.0) } else { 0.0 };
+
+    // Right controls: [Meta] [Pause/Play] [? Controls [F1]].
+    let btn_h = ui.px(30.0);
+    let btn_y = top_rect.y + (top_rect.h - btn_h) * 0.5;
+    let right_edge = top_rect.x + top_rect.w - ui.px(12.0);
+
+    let help_w = ui.px(74.0);
+    let help_rect = Rect::new(right_edge - help_w, btn_y, help_w, btn_h);
+    let help_style = if help_open {
+        &theme.button_primary
+    } else {
+        &theme.button
+    };
+    let help_resp = draw_button_with_hint(
+        help_rect,
+        "?",
+        "[F1]",
+        ui.font(13.0),
+        theme.text_muted,
+        help_style,
+        Some(fonts),
+        input,
+        true,
+    );
+    if help_resp.clicked {
+        commands.push(HudCommand::ToggleHelp);
+    }
+    if help_resp.hovered {
+        tooltip.show("Controls & Quick Reference [F1]", input);
+    }
+
+    let pause_w = ui.px(34.0);
+    let pause_rect = Rect::new(help_rect.x - ui.px(8.0) - pause_w, btn_y, pause_w, btn_h);
+    let pause_style = if sim_paused {
+        &theme.button_primary
+    } else {
+        &theme.button
+    };
+    let pause_resp = draw_button(
+        pause_rect,
+        if icons.is_some() {
+            ""
+        } else if sim_paused {
+            ">"
+        } else {
+            "||"
+        },
+        ui.font(12.5),
+        pause_style,
+        Some(fonts),
+        input,
+        true,
+    );
+    if let Some(atlas) = icons {
+        let icon_id = if sim_paused {
+            IconId::Play
+        } else {
+            IconId::Pause
+        };
+        let sz = ui.px(16.0);
+        atlas.draw_centered(icon_id, pause_rect.center(), sz, WHITE);
+    }
+    if pause_resp.clicked {
+        commands.push(HudCommand::TogglePause);
+    }
+    if pause_resp.hovered {
+        tooltip.show(
+            if sim_paused {
+                "Resume simulation [Space]"
+            } else {
+                "Pause simulation [Space]"
+            },
+            input,
+        );
+    }
 
     let meta_text = format!(
-        "{} / {} #{}",
+        "{} · {} #{}",
         map.archetype.name(),
         map.map_size.name(),
         seed
     );
-
-    // Center-right: player badge, top 3 rivals by owned region count, and optional "+N" chip.
-    let mut region_counts = vec![0usize; nations.len()];
-    for r in &map.regions {
-        if let Some(owner) = r.owner
-            && owner.index() < nations.len()
-        {
-            region_counts[owner.index()] += 1;
-        }
-    }
-    let mut visible_indices: Vec<usize> = Vec::with_capacity(4);
-    if player_faction < nations.len() {
-        visible_indices.push(player_faction);
-    }
-    let mut rival_indices: Vec<usize> = (0..nations.len())
-        .filter(|&i| i != player_faction)
-        .collect();
-    rival_indices.sort_by(|&a, &b| {
-        nations[b]
-            .alive
-            .cmp(&nations[a].alive)
-            .then_with(|| region_counts[b].cmp(&region_counts[a]))
-            .then_with(|| a.cmp(&b))
-    });
-    visible_indices.extend(rival_indices.into_iter().take(3));
-    let hidden_count = nations.len().saturating_sub(visible_indices.len());
-
-    let badge_w = ui.px(110.0);
-    let extra_chip_w = ui.px(44.0);
-    let badge_gap = ui.px(8.0);
-    let badges_total_w = visible_indices.len() as f32 * badge_w
-        + visible_indices.len().saturating_sub(1) as f32 * badge_gap
-        + if hidden_count > 0 {
-            badge_gap + extra_chip_w
-        } else {
-            0.0
-        };
-    let badges_start_x = (top_rect.x + top_rect.w * 0.50).max(x + ui.px(8.0));
-    let meta_max_w = badges_start_x - x - ui.px(12.0);
-    if meta_max_w > ui.px(90.0) {
+    let meta_w = fonts.measure_text(&meta_text, ui.font(12.0)).width + ui.px(12.0);
+    let meta_x = pause_rect.x - ui.px(10.0) - meta_w;
+    if meta_x > x + ui.px(16.0) {
         draw_ui_text_in_rect(
             &meta_text,
-            Rect::new(x, top_rect.y, meta_max_w, top_rect.h),
-            ui.font(12.5),
+            Rect::new(meta_x, top_rect.y, meta_w, top_rect.h),
+            ui.font(12.0),
             theme.text_muted,
-            TextAlign::Left,
+            TextAlign::Right,
             Some(fonts),
         );
     }
 
-    let mut bx = badges_start_x;
-    for ni in visible_indices {
-        let nation = &nations[ni];
-        let count = region_counts[ni];
-        let color = accent_color(Some(nation.faction));
-        let label = if nation.alive {
-            format!("{} {}", nation.faction.name(), count)
-        } else {
-            format!("{} OUT", nation.faction.name())
-        };
-        let rect = Rect::new(
-            bx,
-            top_rect.y + ui.px(9.0),
-            badge_w,
-            top_rect.h - ui.px(18.0),
-        );
-        draw_panel(
-            rect,
-            &PanelStyle {
-                bg_color: Color::from_rgba(16, 18, 24, 235),
-                border_color: if nation.alive {
-                    color
-                } else {
-                    Color::from_rgba(80, 78, 74, 200)
-                },
-                border_thickness: 1.5,
-                shadow_offset: Vec2::ZERO,
-                shadow_color: BLANK,
-                decor: FrameDecor::Plain,
-            },
-        );
-        let swatch = ui.px(10.0);
-        draw_rectangle(
-            rect.x + ui.px(7.0),
-            rect.y + (rect.h - swatch) * 0.5,
-            swatch,
-            swatch,
-            if nation.alive { color } else { GRAY },
-        );
-        draw_ui_text_in_rect(
-            &label,
-            Rect::new(rect.x + ui.px(22.0), rect.y, rect.w - ui.px(26.0), rect.h),
-            ui.font(12.5),
-            if nation.alive {
-                theme.text
-            } else {
-                theme.text_muted
-            },
-            TextAlign::Left,
-            Some(fonts),
-        );
-        bx += badge_w + badge_gap;
-    }
-
-    if hidden_count > 0 {
-        let rect = Rect::new(
-            bx,
-            top_rect.y + ui.px(9.0),
-            extra_chip_w,
-            top_rect.h - ui.px(18.0),
-        );
-        draw_panel(
-            rect,
-            &PanelStyle {
-                bg_color: Color::from_rgba(16, 18, 24, 235),
-                border_color: Color::from_rgba(104, 102, 98, 220),
-                border_thickness: 1.5,
-                shadow_offset: Vec2::ZERO,
-                shadow_color: BLANK,
-                decor: FrameDecor::Plain,
-            },
-        );
-        draw_ui_text_in_rect(
-            &format!("+{}", hidden_count),
-            rect,
-            ui.font(12.5),
-            theme.text_muted,
-            TextAlign::Center,
-            Some(fonts),
-        );
-    }
-
-    // Far-right: simplified cursor readout.
-    let cursor_x = badges_start_x + badges_total_w + ui.px(12.0);
-    let cursor_w = (top_rect.x + top_rect.w - ui.px(16.0)) - cursor_x;
-    if cursor_w > ui.px(80.0) {
-        let tile_label = hovered_cell.map(|(cx, cy)| {
-            let c = map.cell(cx, cy);
-            format_tile_label(c.terrain, c.overlay)
-        });
-        let hover_text = match (hovered_region, tile_label) {
-            (Some(rid), Some(tile)) => format!("R{} · {}", rid, tile),
-            (Some(rid), None) => format!("R{}", rid),
-            (None, Some(tile)) => tile,
-            (None, None) => String::new(),
-        };
-        if !hover_text.is_empty() {
-            draw_ui_text_in_rect(
-                &hover_text,
-                Rect::new(cursor_x, top_rect.y, cursor_w, top_rect.h),
-                ui.font(13.5),
-                theme.text_muted,
-                TextAlign::Right,
-                Some(fonts),
-            );
-        }
-    }
-
-    // Status pills directly below the top bar.
-    let mut pill_x = top_rect.x;
-    let pill_y = top_rect.y + top_rect.h + ui.px(8.0);
-    let pill_h = ui.px(26.0);
-
-    if paused {
-        let rect = Rect::new(pill_x, pill_y, ui.px(142.0), pill_h);
-        draw_panel(
-            rect,
-            &PanelStyle {
-                bg_color: Color::from_rgba(28, 22, 12, 235),
-                border_color: Color::from_rgba(246, 192, 62, 255),
-                border_thickness: 1.5,
-                shadow_offset: Vec2::ZERO,
-                shadow_color: BLANK,
-                decor: FrameDecor::Plain,
-            },
-        );
-        draw_ui_text_in_rect(
-            "PAUSED [Space]",
-            rect,
-            ui.font(12.5),
-            Color::from_rgba(246, 210, 100, 255),
-            TextAlign::Center,
-            Some(fonts),
-        );
-        pill_x += rect.w + ui.px(8.0);
-    }
-
-    if debug_overlay {
-        let rect = Rect::new(pill_x, pill_y, ui.px(110.0), pill_h);
-        draw_panel(
-            rect,
-            &PanelStyle {
-                bg_color: Color::from_rgba(14, 24, 28, 235),
-                border_color: Color::from_rgba(110, 210, 230, 255),
-                border_thickness: 1.5,
-                shadow_offset: Vec2::ZERO,
-                shadow_color: BLANK,
-                decor: FrameDecor::Plain,
-            },
-        );
-        draw_ui_text_in_rect(
-            "DEBUG [F3]",
-            rect,
-            ui.font(12.5),
-            Color::from_rgba(150, 230, 245, 255),
-            TextAlign::Center,
-            Some(fonts),
-        );
-        pill_x += rect.w + ui.px(8.0);
-    }
+    // Center-left pills inside remaining top-bar space (clickable queue cancel, paused, debug).
+    let avail_right = if meta_x > x + ui.px(16.0) {
+        meta_x - ui.px(8.0)
+    } else {
+        pause_rect.x - ui.px(8.0)
+    };
+    let mut px = x + ui.px(4.0);
+    let pill_h = ui.px(28.0);
+    let pill_y = top_rect.y + (top_rect.h - pill_h) * 0.5;
 
     if let Some(&front) = player.build_queue.front() {
-        let kind_str = match front {
-            BuildOrder::Road(_) => "Road",
-            BuildOrder::Port(_) => "Port",
+        let (kind_str, icon_id) = match front {
+            BuildOrder::Road(_) => ("Road", IconId::Road),
+            BuildOrder::Port(_) => ("Port", IconId::Port),
         };
         let label = if player.build_queue.len() > 1 {
             format!(
-                "QUEUE: {} R{} ({:.0}/{:.0}g) [+{}]",
+                "QUEUE: {} R{} ({:.0}/{:.0}g) [+{}]  [x]",
                 kind_str,
                 front.region_id(),
                 player.gold,
@@ -321,34 +310,122 @@ pub fn draw_top_bar(
             )
         } else {
             format!(
-                "QUEUE: {} R{} ({:.0}/{:.0}g)",
+                "QUEUE: {} R{} ({:.0}/{:.0}g)  [x]",
                 kind_str,
                 front.region_id(),
                 player.gold,
                 front.cost()
             )
         };
-        let pill_w = fonts.measure_text(&label, ui.font(12.5)).width + ui.px(24.0);
-        let rect = Rect::new(pill_x, pill_y, pill_w, pill_h);
-        draw_panel(
-            rect,
-            &PanelStyle {
-                bg_color: Color::from_rgba(24, 20, 14, 235),
-                border_color: Color::from_rgba(186, 152, 92, 255),
-                border_thickness: 1.5,
-                shadow_offset: Vec2::ZERO,
-                shadow_color: BLANK,
-                decor: FrameDecor::Plain,
-            },
-        );
-        draw_ui_text_in_rect(
-            &label,
-            rect,
-            ui.font(12.5),
-            Color::from_rgba(235, 210, 150, 255),
-            TextAlign::Center,
-            Some(fonts),
-        );
+        let icon_pad = if icons.is_some() { ui.px(20.0) } else { 0.0 };
+        let pill_w = fonts.measure_text(&label, ui.font(12.0)).width + ui.px(22.0) + icon_pad;
+        if px + pill_w <= avail_right {
+            let rect = Rect::new(px, pill_y, pill_w, pill_h);
+            let resp = ButtonResponse::check(rect, input, player.alive);
+            draw_panel(
+                rect,
+                &PanelStyle {
+                    bg_color: if resp.hovered {
+                        Color::from_rgba(44, 34, 22, 245)
+                    } else {
+                        Color::from_rgba(26, 22, 16, 235)
+                    },
+                    border_color: if resp.hovered {
+                        Color::from_rgba(235, 192, 108, 255)
+                    } else {
+                        Color::from_rgba(186, 152, 92, 255)
+                    },
+                    border_thickness: 1.5,
+                    shadow_offset: Vec2::ZERO,
+                    shadow_color: BLANK,
+                    decor: FrameDecor::Plain,
+                },
+            );
+            if let Some(atlas) = icons {
+                let sz = ui.px(15.0);
+                atlas.draw(
+                    icon_id,
+                    Rect::new(rect.x + ui.px(7.0), rect.y + (rect.h - sz) * 0.5, sz, sz),
+                    WHITE,
+                );
+            }
+            draw_ui_text_in_rect(
+                &label,
+                Rect::new(
+                    rect.x + ui.px(6.0) + icon_pad,
+                    rect.y,
+                    rect.w - ui.px(12.0) - icon_pad,
+                    rect.h,
+                ),
+                ui.font(12.0),
+                Color::from_rgba(238, 214, 158, 255),
+                TextAlign::Center,
+                Some(fonts),
+            );
+            if resp.clicked {
+                commands.push(HudCommand::CancelFrontBuildOrder);
+            }
+            if resp.hovered {
+                tooltip.show(
+                    "Build Queue active: soldier auto-training pauses until gold reaches the target cost.\nClick to cancel the front build order.",
+                    input,
+                );
+            }
+            px += pill_w + ui.px(8.0);
+        }
+    }
+
+    if sim_paused {
+        let paused_w = ui.px(84.0);
+        if px + paused_w <= avail_right {
+            let rect = Rect::new(px, pill_y, paused_w, pill_h);
+            draw_panel(
+                rect,
+                &PanelStyle {
+                    bg_color: Color::from_rgba(32, 24, 12, 235),
+                    border_color: Color::from_rgba(246, 192, 62, 255),
+                    border_thickness: 1.5,
+                    shadow_offset: Vec2::ZERO,
+                    shadow_color: BLANK,
+                    decor: FrameDecor::Plain,
+                },
+            );
+            draw_ui_text_in_rect(
+                "PAUSED",
+                rect,
+                ui.font(12.0),
+                Color::from_rgba(246, 210, 100, 255),
+                TextAlign::Center,
+                Some(fonts),
+            );
+            px += paused_w + ui.px(8.0);
+        }
+    }
+
+    if debug_overlay {
+        let dbg_w = ui.px(94.0);
+        if px + dbg_w <= avail_right {
+            let rect = Rect::new(px, pill_y, dbg_w, pill_h);
+            draw_panel(
+                rect,
+                &PanelStyle {
+                    bg_color: Color::from_rgba(14, 24, 28, 235),
+                    border_color: Color::from_rgba(110, 210, 230, 255),
+                    border_thickness: 1.5,
+                    shadow_offset: Vec2::ZERO,
+                    shadow_color: BLANK,
+                    decor: FrameDecor::Plain,
+                },
+            );
+            draw_ui_text_in_rect(
+                "DEBUG [F3]",
+                rect,
+                ui.font(11.5),
+                Color::from_rgba(150, 230, 245, 255),
+                TextAlign::Center,
+                Some(fonts),
+            );
+        }
     }
 
     top_rect

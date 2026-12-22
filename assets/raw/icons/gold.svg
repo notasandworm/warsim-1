@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Back Coin -->
+  <ellipse cx="38" cy="24" rx="16" ry="15" fill="#c9962c" stroke="#1d1a18" stroke-width="3.5"/>
+  <!-- Front Coin Stack Base -->
+  <path d="M11 36 V44 C11 51 20 55 29 55 C38 55 47 51 47 44 V36 Z" fill="#c9962c" stroke="#1d1a18" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Front Coin Face -->
+  <circle cx="29" cy="36" r="18" fill="#f5cf58" stroke="#1d1a18" stroke-width="3.5"/>
+  <!-- Inner Rim & Emboss -->
+  <circle cx="29" cy="36" r="12" fill="none" stroke="#c9962c" stroke-width="2.5"/>
+  <rect x="27" y="29" width="4" height="14" rx="1.5" fill="#c9962c"/>
+</svg>

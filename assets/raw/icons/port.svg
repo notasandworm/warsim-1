@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Bold Filled Maritime Anchor -->
+  <path d="M32 7 A6.5 6.5 0 1 0 32.01 7 Z M32 10.5 A3 3 0 1 1 31.99 10.5 Z" fill="#dce4ec" stroke="#1d242b" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Crossbar -->
+  <rect x="20" y="21" width="24" height="6" rx="3" fill="#c2cedb" stroke="#1d242b" stroke-width="3"/>
+  <!-- Vertical Shank -->
+  <rect x="28.5" y="16" width="7" height="33" rx="3" fill="#dce4ec" stroke="#1d242b" stroke-width="3"/>
+  <!-- Curved Fluke Arc -->
+  <path d="M13 38 C13 49 21.5 55 32 55 C42.5 55 51 49 51 38 L45.5 38 C45.5 45.5 39.5 49.5 32 49.5 C24.5 49.5 18.5 45.5 18.5 38 Z" fill="#dce4ec" stroke="#1d242b" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Left & Right Fluke Arrowheads -->
+  <polygon points="8,40 16,30 22,40" fill="#dce4ec" stroke="#1d242b" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="56,40 48,30 42,40" fill="#dce4ec" stroke="#1d242b" stroke-width="3" stroke-linejoin="round"/>
+</svg>

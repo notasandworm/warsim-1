@@ -3,6 +3,8 @@ pub mod army_panel;
 pub mod banners;
 pub mod debug_overlay;
 pub mod hud;
+pub mod icon_atlas_gen;
+pub mod icons;
 pub mod modal;
 pub mod province_panel;
 pub mod selection;

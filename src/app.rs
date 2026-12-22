@@ -1,6 +1,7 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::sim::events::GameEvent;
+use crate::ui::icons::IconAtlas;
 
 pub const SCREEN_WIDTH: f32 = 1920.0;
 pub const SCREEN_HEIGHT: f32 = 1080.0;
@@ -64,6 +65,7 @@ pub struct GameCtx {
     pub events: EventQueue<GameEvent>,
     pub fonts: FontRegistry,
     pub theme: UiTheme,
+    pub icons: Option<IconAtlas>,
     pub camera: PanZoomCamera,
     pub fullscreen: bool,
 }
@@ -96,6 +98,7 @@ impl GameCtx {
             events: EventQueue::new(),
             fonts,
             theme: UiTheme::obsidian(),
+            icons: Some(IconAtlas::load_embedded()),
             camera,
             fullscreen: false,
         }
@@ -112,6 +115,7 @@ impl GameCtx {
             events: EventQueue::new(),
             fonts: FontRegistry::new(),
             theme: UiTheme::obsidian(),
+            icons: None,
             camera,
             fullscreen: false,
         }

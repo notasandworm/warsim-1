@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Crown Body -->
+  <path d="M10 44 L6 20 L21 31 L32 13 L43 31 L58 20 L54 44 Z" fill="#f0cc5b" stroke="#1d1a18" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- Base Band -->
+  <rect x="10" y="45" width="44" height="8" rx="2.5" fill="#c99b38" stroke="#1d1a18" stroke-width="3.5"/>
+  <!-- Center Gem Accent -->
+  <polygon points="32,27 36,33 32,39 28,33" fill="#fff2b2" stroke="#1d1a18" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Tip Pearls -->
+  <circle cx="6" cy="18" r="3.5" fill="#f0cc5b" stroke="#1d1a18" stroke-width="2.5"/>
+  <circle cx="32" cy="11" r="4" fill="#f0cc5b" stroke="#1d1a18" stroke-width="2.5"/>
+  <circle cx="58" cy="18" r="3.5" fill="#f0cc5b" stroke="#1d1a18" stroke-width="2.5"/>
+</svg>

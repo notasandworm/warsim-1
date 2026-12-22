@@ -3,15 +3,16 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::Timer;
 
 use crate::balance::{
-    AI_AMPHIBIOUS_PENALTY, AI_HOP_DISTANCE_WEIGHT, AI_SIEGE_COMMIT_BONUS, AI_TARGET_COMMIT_BONUS,
-    AI_UNREACHABLE_HOPS,
+    AI_AMPHIBIOUS_PENALTY, AI_HOP_DISTANCE_WEIGHT, AI_SIEGE_COMMIT_BONUS,
+    AI_SUPPLY_CUTOFF_MAX_BONUS, AI_SUPPLY_CUTOFF_MINE_BONUS, AI_SUPPLY_CUTOFF_REGION_BONUS,
+    AI_TARGET_COMMIT_BONUS, AI_UNREACHABLE_HOPS, MOVE_DISENGAGE_DURATION,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{FactionId, MapGrid, RegionId, RegionKind};
 use crate::sim::army::{
     BuildOrder, NationState, move_banner, recompute_army_supply, recount_rosters, set_force_split,
 };
-use crate::sim::ecs::{ArmyLink, UnitPools};
+use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
 #[derive(Clone, Copy, Debug)]
 pub struct AiPersonality {
@@ -120,6 +121,88 @@ fn graph_distances_from(map: &MapGrid, start: RegionId) -> Vec<u32> {
     dist
 }
 
+/// Estimates the supply-cutoff reward for capturing `blocked_rid` from `enemy_faction`.
+/// Runs a lightweight Region Graph BFS from `enemy_cap` skipping `blocked_rid` and sums
+/// values of supplied enemy regions (and Mines) that would lose supply.
+fn supply_cutoff_bonus(
+    map: &MapGrid,
+    enemy_faction: FactionId,
+    enemy_cap: RegionId,
+    blocked_rid: RegionId,
+    greed: f32,
+) -> f32 {
+    let blocked = map.region(blocked_rid);
+    if blocked_rid == enemy_cap || !blocked.supplied {
+        return 0.0;
+    }
+
+    // Leaf pre-check: a region with no built Port and fewer than 2 supplied enemy neighbors
+    // cannot disconnect any other supplied region from the enemy Capital.
+    let has_built_port = blocked.port.is_some_and(|p| p.built);
+    let supplied_enemy_neighbors = map
+        .supply_neighbors(blocked_rid)
+        .filter(|&n| {
+            let nr = map.region(n);
+            nr.owner == Some(enemy_faction) && nr.supplied
+        })
+        .count();
+    if !has_built_port && supplied_enemy_neighbors < 2 {
+        return 0.0;
+    }
+
+    let region_count = map.regions.len();
+    let mut visited = vec![false; region_count];
+    let mut queue = VecDeque::new();
+    visited[enemy_cap as usize] = true;
+    queue.push_back(enemy_cap);
+
+    while let Some(curr) = queue.pop_front() {
+        for n in map.supply_neighbors(curr) {
+            if n == blocked_rid || visited[n as usize] {
+                continue;
+            }
+            let nr = map.region(n);
+            if nr.owner == Some(enemy_faction) && nr.supplied {
+                visited[n as usize] = true;
+                queue.push_back(n);
+            }
+        }
+
+        if let Some(port) = map.region(curr).port
+            && port.built
+        {
+            let wb_id = port.water_body_id;
+            for r in &map.regions {
+                if r.id != blocked_rid
+                    && !visited[r.id as usize]
+                    && r.owner == Some(enemy_faction)
+                    && r.supplied
+                    && r.port.is_some_and(|p| p.built && p.water_body_id == wb_id)
+                {
+                    visited[r.id as usize] = true;
+                    queue.push_back(r.id);
+                }
+            }
+        }
+    }
+
+    let mut bonus = 0.0;
+    for r in &map.regions {
+        if r.id != blocked_rid
+            && r.owner == Some(enemy_faction)
+            && r.supplied
+            && !visited[r.id as usize]
+        {
+            bonus += if r.kind == RegionKind::Mine {
+                AI_SUPPLY_CUTOFF_MINE_BONUS * greed
+            } else {
+                AI_SUPPLY_CUTOFF_REGION_BONUS
+            };
+        }
+    }
+    bonus.min(AI_SUPPLY_CUTOFF_MAX_BONUS)
+}
+
 /// Runs staggered utility-scoring Macro AI for each enabled, alive nation.
 pub fn update_macro_ai(
     dt: f32,
@@ -145,6 +228,7 @@ pub fn update_macro_ai(
         let active_factions = nations.len().min(MAX_FACTIONS);
         let region_count = map.regions.len();
         let mut units_in_region = vec![[0u16; MAX_FACTIONS]; region_count];
+        let mut army_region_counts = vec![vec![0u16; region_count]; nations[fi].armies.len()];
 
         for (id, unit) in pools.units.iter() {
             let Some(&pos) = pools.positions.get(id) else {
@@ -154,9 +238,18 @@ pub fn update_macro_ai(
             if ufi >= active_factions {
                 continue;
             }
+            let land_rid = map.region_at_world(pos);
+            if unit.faction == brain.faction
+                && let Some(rid) = land_rid
+                && let Some(ArmyLink::Army(a_idx)) = pools.army_links.get(id).copied()
+                && let Some(counts) = army_region_counts.get_mut(a_idx)
+            {
+                counts[rid as usize] = counts[rid as usize].saturating_add(1);
+            }
+
             // If a unit is crossing a Sea Lane (`region_at_world == None`), attribute it to its
             // Army's `banner_region` so defending Macro AI detects incoming naval threats.
-            let rid_opt = map.region_at_world(pos).or_else(|| {
+            let rid_opt = land_rid.or_else(|| {
                 if !nations[ufi].alive {
                     return None;
                 }
@@ -289,7 +382,10 @@ pub fn update_macro_ai(
                         } else {
                             0.0
                         };
-                        base + opp_bonus
+                        let enemy_cap = nations[enemy_faction.index()].capital_region;
+                        let cutoff =
+                            supply_cutoff_bonus(map, enemy_faction, enemy_cap, rid, p.greed);
+                        base + opp_bonus + cutoff
                     }
                 };
 
@@ -351,7 +447,66 @@ pub fn update_macro_ai(
         let army2_target = targets[1];
 
         for (a_idx, &target) in targets.iter().enumerate().take(nation.armies.len().min(2)) {
-            move_banner(nation, a_idx, target, map);
+            let dominant_region = army_region_counts.get(a_idx).and_then(|counts| {
+                counts
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &c)| c > 0)
+                    .max_by_key(|&(_, &c)| c)
+                    .map(|(rid, _)| rid as RegionId)
+            });
+
+            let mut ordered_target = target;
+            let mut triggered_fallback = false;
+            if let Some(real_rid) = dominant_region {
+                let my_here = units_in_region[real_rid as usize][fi];
+                let enemy_here: u16 = (0..active_factions)
+                    .filter(|&f| f != fi)
+                    .map(|f| units_in_region[real_rid as usize][f])
+                    .sum();
+
+                if real_rid != my_cap
+                    && my_here > 0
+                    && my_here < 6
+                    && enemy_here > my_here.saturating_mul(2)
+                {
+                    let fallback_rid = map
+                        .navigable_neighbors(real_rid)
+                        .filter(|&n| map.region(n).owner == Some(brain.faction))
+                        .max_by_key(|&n| {
+                            let enemy_in_n: u16 = (0..active_factions)
+                                .filter(|&f| f != fi)
+                                .map(|f| units_in_region[n as usize][f])
+                                .sum();
+                            (
+                                enemy_in_n == 0,
+                                std::cmp::Reverse(enemy_in_n),
+                                std::cmp::Reverse(dist_from_cap[n as usize]),
+                            )
+                        })
+                        .unwrap_or(my_cap);
+                    ordered_target = fallback_rid;
+                    triggered_fallback = true;
+                }
+            }
+
+            move_banner(nation, a_idx, ordered_target, map);
+            if triggered_fallback {
+                nation.armies[a_idx].disengage_timer = MOVE_DISENGAGE_DURATION;
+                for (id, unit) in pools.units.iter() {
+                    if unit.faction == brain.faction
+                        && pools.army_links.get(id) == Some(&ArmyLink::Army(a_idx))
+                        && matches!(
+                            pools.combat_states.get(id),
+                            Some(CombatState::Engaging(_) | CombatState::Fighting(_))
+                        )
+                    {
+                        pools.combat_states.insert(id, CombatState::Marching);
+                        pools.engage_origins.remove(id);
+                        pools.engage_timers.remove(id);
+                    }
+                }
+            }
         }
 
         recompute_army_supply(map, std::slice::from_mut(nation));
@@ -754,6 +909,149 @@ mod tests {
             "expected at least one region to change owner"
         );
         assert!(alive_count >= 1, "expected at least one nation alive");
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_macro_ai_prefers_supply_cutoff_chokepoint_over_equal_leaf() {
+        use crate::map::grid::{ConnectionKind, Region, RegionConnection};
+
+        let mut map = MapGrid::new(40, 20);
+        let mk_region = |id: RegionId,
+                         cell: (usize, usize),
+                         kind: RegionKind,
+                         owner: Option<FactionId>,
+                         neighbors: &[RegionId]| {
+            Region {
+                id,
+                center_cell: cell,
+                center_world: map.cell_to_world_center(cell.0, cell.1),
+                kind,
+                owner,
+                supplied: false,
+                stronghold_hp: 100.0,
+                stronghold_max_hp: 100.0,
+                mine_ramp: 0.0,
+                cell_count: 16,
+                landmass_id: 0,
+                is_coastal: false,
+                coastal_water_bodies: Vec::new(),
+                port: None,
+                connections: neighbors
+                    .iter()
+                    .map(|&neighbor| RegionConnection {
+                        neighbor,
+                        kind: ConnectionKind::Land,
+                    })
+                    .collect(),
+            }
+        };
+
+        // R0 (F0 Cap) connects equally to R1 and R2 (both F1 Standard).
+        // R3 (F1 Cap) connects to both R1 and R2, while R4 (F1 Mine) connects ONLY through R1.
+        let regions = vec![
+            mk_region(0, (5, 10), RegionKind::Capital, Some(FactionId(0)), &[1, 2]),
+            mk_region(1, (15, 5), RegionKind::Standard, Some(FactionId(1)), &[0, 3, 4]),
+            mk_region(2, (15, 15), RegionKind::Standard, Some(FactionId(1)), &[0, 3]),
+            mk_region(3, (25, 10), RegionKind::Capital, Some(FactionId(1)), &[1, 2]),
+            mk_region(4, (15, 0), RegionKind::Mine, Some(FactionId(1)), &[1]),
+        ];
+        map.regions = regions;
+        map.nation_count = 2;
+        map.recompute_supply();
+
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, 2, 1);
+        ai.brains[0].enabled = true;
+        ai.brains[1].enabled = false;
+
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(
+            nations[0].armies[0].banner_region, 1,
+            "AI should prefer chokepoint R1 (cuts off Mine R4) over equal leaf R2"
+        );
+    }
+
+    #[test]
+    fn test_macro_ai_outnumbered_fallback_uses_real_unit_position_and_disengages() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, nations.len(), 42);
+        for brain in &mut ai.brains {
+            brain.enabled = brain.faction == FactionId(0);
+        }
+
+        let cap = nations[0].capital_region;
+        let front_reg = map
+            .navigable_neighbors(cap)
+            .next()
+            .expect("capital has navigable neighbor");
+        map.region_mut(front_reg).owner = Some(FactionId(0));
+        map.region_mut(front_reg).supplied = true;
+
+        let quiet_reg = map
+            .regions
+            .iter()
+            .find(|r| r.id != cap && r.id != front_reg && !map.has_neighbor(r.id, front_reg))
+            .expect("map has quiet region away from front")
+            .id;
+
+        // Banner is parked on quiet_reg (0 enemies there), while Army 0's real units are
+        // outnumbered 10-to-3 in front_reg (adjacent to owned Capital).
+        move_banner(&mut nations[0], 0, quiet_reg, &map);
+        let front_pos = map.region(front_reg).center_world;
+        assert_eq!(map.region_at_world(front_pos), Some(front_reg));
+
+        let mut enemy0 = None;
+        for i in 0..10 {
+            let e = pools.spawn_unit(
+                FactionId(1),
+                front_pos + coffeebean::toolkit::prelude::vec2((i as f32) * 0.5, 2.0),
+                ArmyLink::Army(0),
+            );
+            if enemy0.is_none() {
+                enemy0 = Some(e);
+            }
+        }
+        let enemy0 = enemy0.unwrap();
+
+        let mut friendly_ids = Vec::new();
+        for i in 0..3 {
+            let f = pools.spawn_unit(
+                FactionId(0),
+                front_pos + coffeebean::toolkit::prelude::vec2((i as f32) * 0.5, -2.0),
+                ArmyLink::Army(0),
+            );
+            friendly_ids.push(f);
+        }
+        pools
+            .combat_states
+            .insert(friendly_ids[0], CombatState::Fighting(enemy0));
+        pools.engage_origins.insert(friendly_ids[0], front_pos);
+        pools.engage_timers.insert(friendly_ids[0], 0.4);
+
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+
+        assert_eq!(
+            nations[0].armies[0].banner_region, cap,
+            "outnumbered Army 0 should regroup to safe adjacent owned Capital based on real unit position"
+        );
+        assert!(
+            nations[0].armies[0].disengage_timer > 0.0,
+            "outnumbered fallback should set disengage_timer"
+        );
+        assert_eq!(
+            pools.combat_states.get(friendly_ids[0]),
+            Some(&CombatState::Marching),
+            "fallback should disengage fighting units back to Marching"
+        );
+        assert!(
+            pools.engage_origins.get(friendly_ids[0]).is_none()
+                && pools.engage_timers.get(friendly_ids[0]).is_none(),
+            "fallback disengage should clear chase tracking sparse sets"
+        );
         pools.audit_no_leaks();
     }
 }

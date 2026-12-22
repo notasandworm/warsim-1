@@ -93,16 +93,19 @@ All tuning constants live in `src/map/types_terrain.rs`:
 * **Banner Pins:** Each Army is represented on the map by a floating **Banner** pin showing its live unit count (for example `A1: 24`, or `A1: 24 CUT` when unsupplied).
 * **Selection & Highlighting (Minimal):**
   * Select a friendly Army via `1`/`2`, HUD Army tabs, `Left-Click` on its Banner or Soldier, or `Left-Drag` box selection (prefers an overlapping friendly Banner, otherwise selects the friendly Army with the most Soldiers inside the box).
-  * `Left-Click` on clear ground or `Left-Drag` an empty box deselects the active Army (ignoring RMB orders and disabling `Retreat Army [R]` until re-selected).
+  * `Left-Click` on an enemy Banner pin or Soldier opens the read-only Enemy Army inspector. Enemy Banner pins stay visible as intel for inspection, and never hijack right-click orders.
+  * `Left-Click` on clear ground or `Left-Drag` an empty box deselects the active Army (ignoring RMB orders and disabling stance toggles until re-selected).
   * When an Army is selected, every Soldier linked to that Army shows a subtle 1px cream outline around its square. Unselected friendlies are not dimmed, and no centroid-to-banner line is drawn.
-* **Orders (Hybrid Free Move + Intercept):**
-  * **Move Order (Right-Click Any Walkable Point):**
-    * Places the selected Army's Banner at the clicked walkable point, snapping cleanly to a Stronghold/Mine/Capital center if within **36px**, or snapping to the nearest passable cell (within 8 cells) if clicking impassable river/cliff terrain.
-    * Cancels any active Intercept order, immediately resets `Engaging`/`Fighting` units back to `Marching`, and starts a **1.5s disengage grace window** during which its units ignore aggro scans and obey the new flow field.
-  * **Intercept Order (Right-Click an Enemy Banner Pin or Soldier):**
-    * Dynamically follows that enemy Banner's `banner_cell` and `banner_world` across the map (recomputing the flow field only when the target moves) and clears any active disengage timer.
-    * Shows a target reticle on the targeted enemy Banner and an `INT` tag on the intercepting Army's HUD tab.
-    * If the target nation is eliminated or the target Army has 0 live Soldiers left, the order falls back to holding its current region.
+* **Orders (Stronghold-Priority Move + Live-Unit Intercept):**
+  * **Move / Attack Stronghold (Right-Click):**
+    * Right-clicking within **36px** of any Stronghold, Mine, or Capital center always targets that Stronghold (ignoring any enemy Soldiers or enemy Banner pins positioned on it).
+    * Outside Stronghold snap range, right-clicking walkable ground places the selected Army's Banner there (snapping to the nearest passable cell if clicking impassable river/cliff terrain).
+    * Cancels any active Intercept order, immediately resets `Engaging`/`Fighting` units back to `Marching` (clearing chase state), and starts a **2.0s disengage grace window** during which its units ignore aggro scans and obey the new flow field.
+  * **Intercept Order (Right-Click Open-Field Enemy Soldiers):**
+    * Right-clicking enemy Soldiers outside Stronghold snap range orders an **Intercept** anchored at that clicked enemy cluster.
+    * Dynamically tracks the target enemy Army's **live unit cluster nearest to the intercepting Banner** (`140px` cluster radius, `280px` break radius), ignoring distant enemy Banners and distant Capital reinforcement streams.
+    * Flow-field rebuilds are throttled (`>= 40px` shift and `0.5s` cooldown). Draws a red target reticle directly on the tracked live cluster and highlights the intercepting Army's nameplate border and `INT` HUD tag.
+    * Temporarily uses `Chase` engagement rules while `Intercept` is active, and restores the Army's saved `Hold`/`Chase` stance once cancelled, replaced by a move order, or once the local enemy cluster is wiped/leaves range (falling back to holding the last fought spot).
 * **Force Split Ratio:**
   * Instead of managing per-unit-type counts, your two Armies share a **Force Split Ratio** (`100/0`, `75/25`, `50/50`, `25/75`, `0/100`).
   * Matches start at **`100/0`** so all initial recruits reinforce Army 1 and march directly to its rally point instead of idling at the Capital. Deploying the idle second Army out of the Capital automatically switches a `100/0` or `0/100` split to **`50/50`**.
@@ -112,9 +115,11 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * An Army is **supplied** if its Banner is in an owned supplied region, or in a neutral/enemy region adjacent to at least one owned supplied region. Otherwise, it is **cut off (unsupplied)**.
   * Cut-off Armies suffer **-25% combat damage** (`0.75x` multiplier) and receive **no reinforcements** (neither from Capital auto-training nor from Force Split transfers).
   * Under mixed splits (`75/25`, `50/50`, `25/75`), new recruits overflow to the other supplied Army. Under `100/0` or `0/100` when the sole active Army is cut off (or when both Armies are cut off), recruits hold in the Capital **Reserve** and drain back automatically when supply is restored.
-* **Retreat (`R`):**
-  * Moves the selected Army's Banner **up to two hops along the Region Graph toward the Capital** (preferring an owned region without enemies if tied; stops at the Capital).
-  * Cancels any active Intercept order and switches that Army's units into the `Retreating` state so they disengage and sprint back to the new Banner position at **1.25x** move speed.
+* **Stance Toggle (`Hold` / `Chase`, `[H]`):**
+  * Human Armies default to **`Hold`** so marched columns stay on course instead of peeling off mid-march; AI Armies default to **`Chase`** so rival forces actively interdict flanks.
+  * **`Hold`:** While marching (> `42px` from Banner), uses tight self-defense (`26px` contact aggro, drops at `30px` with zero off-route chase). Once stationed near the Banner, defends a `56px` perimeter leashed within `64px` of the Banner.
+  * **`Chase`:** Uses full `76px` aggro while marching or stationed, bounded by a `2.5s` engage timeout and `110px` engagement-origin leash so units cannot be kited indefinitely.
+  * Active `Intercept` temporarily applies `Chase` rules while preserving the Army's saved `Hold`/`Chase` stance.
 * **Deferred (Depleted Army Alert):**
   * Add a UI-directed blinking Army HUD card when a deployed Army is wiped out or severely depleted, rather than auto-recalling its Banner, so players keep full control over forward rally points.
 
@@ -123,26 +128,26 @@ All tuning constants live in `src/map/types_terrain.rs`:
 ## 5. Combat Unit & Micro AI
 
 ### Single Universal Unit: Soldier
-All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage, `50` move speed, `12` attack range, `0.80s` cooldown, `76` aggro radius, `5` Gold per unit). Tactical depth comes from positioning, force split, bridge chokepoints, and supply cutoffs rather than rock-paper-scissors unit counters.
+All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage, `50` move speed, `12` attack range, `0.80s` cooldown, `76` max aggro radius, `5` Gold per unit). Tactical depth comes from positioning, force split, bridge chokepoints, and supply cutoffs rather than rock-paper-scissors unit counters.
 
-### Micro AI (4-State Native Rust `enum` FSM)
-* **`Marching`:** Follow the assigned Army Banner's flow field toward the target cell (skipping aggro scans while the Army's `1.5s` move-order disengage timer is active).
-* **`Engaging`:** Steer toward a locked enemy target acquired from the faction-bucketed combat target grid.
+### Micro AI (3-State Native Rust `enum` FSM in `src/sim/ai/micro.rs`)
+* **`Marching`:** Follow the assigned Army Banner's flow field toward the target cell (skipping aggro scans while the Army's `2.0s` move-order disengage timer is active).
+* **`Engaging`:** Steer toward a locked enemy target acquired from the faction-bucketed combat target grid, governed by the Army's effective stance (`Hold` vs. `Chase`).
 * **`Fighting`:** Attack on cooldown (applying the `0.75x` penalty if the attacker's Army is cut off from supply, triggering a brief `0.09s` white hit flash on the target).
-* **`Retreating`:** Ignore enemies and sprint directly to the Banner at `1.25x` speed (triggered by Retreat `R`).
-* **Mid-Map Clashing & Chase Range:** Soldiers engage any enemy within aggro range with a clear line of sight (not blocked by a river/cliff), even when far from their Banner, so armies clash naturally mid-march. Targets drop if the enemy dies, moves beyond chase range (`96` world units), or crosses behind impassable terrain.
+* **Stance-Aware Clashing & Bounded Chase:** Targets drop if the enemy dies, crosses behind impassable terrain, moves outside stance/chase bounds (`30px` for `Hold` marching, `64px` from Banner for `Hold` defending, `96px` chase distance, or `2.5s` / `110px` origin leash in `Chase`).
 
 ---
 
-## 6. Macro AI (Nation Brains)
+## 6. Macro AI (Nation Brains in `src/sim/ai/`)
 
-Rival nations run lightweight **Utility Scoring** over the Region Graph every **1.55 to 2.00 seconds** (staggered across nations):
+AI behavior is consolidated in `src/sim/ai/` (`macro_ai.rs`, `orders.rs`, `micro.rs`), with match elimination/capitulation rules separated into `src/sim/rules.rs`. Rival nations run lightweight **Utility Scoring** over the Region Graph every **1.55 to 2.00 seconds** (staggered across nations):
 
-* **Region Scoring:**
+* **Region Scoring & Supply-Cutoff Pressure:**
   * *Defense (owned border regions):* Weighted by enemy presence, Mine value, Capital proximity/value, and supply chokepoint importance.
-  * *Offense (neighbor regions):* Weighted by neutral Mines, undefended enemy Mines, and an opportunism bonus if that enemy is fighting a third nation, minus an enemy strength penalty.
-* **Land-First Amphibious Expansion & Ports:** Prefers `land_neighbors` on the current landmass for primary targets and retreats. When no attractive land targets remain (or an enemy coastal region across a shared `WaterBodyId` is weak/undefended), scores overseas coastal regions for opportunistic amphibious invasions. Units crossing open water (`region_at_world == None`) are attributed to their Army's `banner_region`. AI automatically queues `BuildOrder::Port` on both shores to establish Port-to-Port overseas Supply.
+  * *Offense (neighbor regions):* Weighted by neutral Mines, undefended enemy Mines, an opportunism bonus if that enemy is fighting a third nation, and a **supply-cutoff bonus** (up to `+28.0`) when capturing an enemy chokepoint severs supply to enemy regions/Mines from their Capital, minus an enemy strength penalty.
+* **Land-First Amphibious Expansion & Ports:** Prefers `land_neighbors` on the current landmass for primary targets and regrouping. When no attractive land targets remain (or an enemy coastal region across a shared `WaterBodyId` is weak/undefended), scores overseas coastal regions for opportunistic amphibious invasions. Units crossing open water (`region_at_world == None`) are attributed to their Army's `banner_region`. AI automatically queues `BuildOrder::Port` on both shores to establish Port-to-Port overseas Supply.
 * **Target Stability & Siege Commitment:** Preserves existing Army-to-target matching (with distance tie-breaking) so `Army 1` and `Army 2` never swap back and forth between equal targets. Current targets receive a **`+14.0`** commitment hysteresis bonus, plus **`+16.0`** when the target Stronghold is below **95% HP**, so armies finish active sieges instead of oscillating.
+* **Outnumbered Regrouping (Unit-Position-Aware):** Evaluates each AI Army's dominant live unit region; if a small force (`< 6` units) is heavily outnumbered (`> 2x`) away from its Capital, moves its Banner to the safest adjacent owned region (or Capital) with the standard `2.0s` disengage window.
 * **Army Assignment:** `Army 1` and `Army 2` take the top two distinct frontline/raid targets without swapping assignments unnecessarily.
 * **Force Split Adjustment:** Shifts between `100/0` (single-target focus), `75/25` (Capital defense or heavy frontline threat), and `50/50` (balanced two-front push).
 * **Personalities:** Differentiate nations cheaply with 3 float multipliers: `aggression`, `greed`, and `opportunism`.

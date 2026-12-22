@@ -52,6 +52,9 @@ pub const AI_UNREACHABLE_HOPS: f32 = 16.0;
 pub const AI_TARGET_COMMIT_BONUS: f32 = 14.0;
 pub const AI_SIEGE_COMMIT_BONUS: f32 = 16.0;
 pub const AI_AMPHIBIOUS_PENALTY: f32 = 18.0;
+pub const AI_SUPPLY_CUTOFF_REGION_BONUS: f32 = 7.0;
+pub const AI_SUPPLY_CUTOFF_MINE_BONUS: f32 = 12.0;
+pub const AI_SUPPLY_CUTOFF_MAX_BONUS: f32 = 28.0;
 
 // Map generation
 pub const BARRIER_RATIO: f32 = 0.20;

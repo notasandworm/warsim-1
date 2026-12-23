@@ -197,6 +197,8 @@ pub const AI_FALLBACK_OUTNUMBER_RATIO: u16 = 2;
 pub const AI_SPLIT_HEAVY_THREAT_ENEMIES: u16 = 12;
 pub const AI_FORT_MIN_FRONT_HOPS: u32 = 3;
 pub const AI_FORT_GOLD_RESERVE: f32 = 180.0;
+pub const AI_ROAD_GOLD_RESERVE: f32 = 80.0;
+pub const AI_ROAD_MIN_SOLDIERS: u16 = 24;
 
 // --- Map Generation ---
 
@@ -204,5 +206,4 @@ pub const BARRIER_RATIO: f32 = 0.20;
 pub const RIVER_PROBABILITY: f32 = 0.70;
 pub const FOREST_BLOB_COUNT: usize = 20;
 pub const HILLS_BLOB_COUNT: usize = 14;
-pub const ROAD_EXTRA_EDGE_SHARE: f32 = 0.15;
 pub const MINE_RATIO: f32 = 0.28;

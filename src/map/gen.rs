@@ -1,17 +1,17 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use coffeebean::toolkit::prelude::SimpleRng;
 
 use crate::balance::{
     BARRIER_RATIO, CAPITAL_MAX_HP, FOREST_BLOB_COUNT, HILLS_BLOB_COUNT, NEUTRAL_STRONGHOLD_HP,
-    RIVER_PROBABILITY, ROAD_EXTRA_EDGE_SHARE,
+    RIVER_PROBABILITY,
 };
 use crate::config::{MapSize, MatchSettings};
 use crate::map::grid::{
     BRIDGE_WIDTH_CELLS, BorderEdge, ConnectionKind, FactionId, Landmass, LandmassId, MapArchetype,
-    MapConfig, MapGrid, PortSite, Region, RegionConnection, RegionId, RegionKind, RoadSegment,
-    Terrain, TileOverlay, WaterBody, WaterBodyId,
+    MapConfig, MapGrid, PortSite, Region, RegionConnection, RegionId, RegionKind, Terrain,
+    TileOverlay, WaterBody, WaterBodyId,
 };
 
 const LLOYD_PASSES: usize = 3;
@@ -364,7 +364,6 @@ fn label_components_and_depth(
         if landmask[idx] {
             map.cells[idx].terrain = Terrain::Plains;
             map.cells[idx].overlay = None;
-            map.cells[idx].road_blueprint = false;
             map.cells[idx].region_id = None;
             water_depth[idx] = 0;
         } else {
@@ -380,7 +379,6 @@ fn label_components_and_depth(
                 Terrain::DeepWater
             };
             map.cells[idx].overlay = None;
-            map.cells[idx].road_blueprint = false;
             map.cells[idx].region_id = None;
         }
     }
@@ -585,6 +583,7 @@ fn allocate_sites_and_geodesic_voronoi(
                 owner: None,
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: NEUTRAL_STRONGHOLD_HP,
                 stronghold_max_hp: NEUTRAL_STRONGHOLD_HP,
                 mine_ramp: 0.0,
@@ -1391,268 +1390,6 @@ fn stamp_terrain_blobs(
     }
 }
 
-#[inline]
-fn octile_heuristic(ax: usize, ay: usize, bx: usize, by: usize) -> u32 {
-    let dx = ax.abs_diff(bx) as u32;
-    let dy = ay.abs_diff(by) as u32;
-    10 * (dx + dy) - 6 * dx.min(dy)
-}
-
-struct AStarScratch {
-    g_score: Vec<u32>,
-    parent: Vec<u32>,
-    stamp: Vec<u32>,
-    generation: u32,
-    heap: BinaryHeap<Reverse<(u32, u32, usize)>>,
-}
-
-impl AStarScratch {
-    fn new(total: usize) -> Self {
-        Self {
-            g_score: vec![u32::MAX; total],
-            parent: vec![u32::MAX; total],
-            stamp: vec![0; total],
-            generation: 0,
-            heap: BinaryHeap::with_capacity(total / 16),
-        }
-    }
-
-    fn begin_search(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.stamp.fill(0);
-            self.generation = 1;
-        }
-        self.heap.clear();
-    }
-
-    #[inline]
-    fn get_g(&self, idx: usize) -> u32 {
-        if self.stamp[idx] == self.generation {
-            self.g_score[idx]
-        } else {
-            u32::MAX
-        }
-    }
-
-    #[inline]
-    fn set_g(&mut self, idx: usize, g: u32, parent: u32) {
-        self.stamp[idx] = self.generation;
-        self.g_score[idx] = g;
-        self.parent[idx] = parent;
-    }
-}
-
-fn shortest_passable_path(
-    map: &MapGrid,
-    start: (usize, usize),
-    goal: (usize, usize),
-    scratch: &mut AStarScratch,
-) -> Option<Vec<(usize, usize)>> {
-    if start == goal {
-        return Some(vec![start]);
-    }
-    if !map.cell(start.0, start.1).is_passable() || !map.cell(goal.0, goal.1).is_passable() {
-        return None;
-    }
-
-    scratch.begin_search();
-    let start_idx = map.idx(start.0, start.1);
-    let goal_idx = map.idx(goal.0, goal.1);
-    scratch.set_g(start_idx, 0, start_idx as u32);
-
-    let h0 = octile_heuristic(start.0, start.1, goal.0, goal.1);
-    scratch.heap.push(Reverse((h0, 0u32, start_idx)));
-
-    const DIRS_8: [(i32, i32, u32); 8] = [
-        (-1, 0, 10),
-        (1, 0, 10),
-        (0, -1, 10),
-        (0, 1, 10),
-        (-1, -1, 14),
-        (1, -1, 14),
-        (-1, 1, 14),
-        (1, 1, 14),
-    ];
-
-    while let Some(Reverse((_f, g, cur_idx))) = scratch.heap.pop() {
-        if g > scratch.get_g(cur_idx) {
-            continue;
-        }
-        if cur_idx == goal_idx {
-            let mut path = Vec::new();
-            let mut trace = goal_idx;
-            loop {
-                let px = trace % map.width;
-                let py = trace / map.width;
-                path.push((px, py));
-                if trace == start_idx {
-                    break;
-                }
-                trace = scratch.parent[trace] as usize;
-            }
-            path.reverse();
-            return Some(path);
-        }
-
-        let x = cur_idx % map.width;
-        let y = cur_idx / map.width;
-        for &(dx, dy, step_cost) in &DIRS_8 {
-            let nx = x as i32 + dx;
-            let ny = y as i32 + dy;
-            if !map.in_bounds(nx, ny) {
-                continue;
-            }
-            let (ux, uy) = (nx as usize, ny as usize);
-            let nidx = map.idx(ux, uy);
-            if !map.cells[nidx].is_passable() || map.cells[nidx].region_id.is_none() {
-                continue;
-            }
-            if dx != 0 && dy != 0 {
-                let c1 = map.cell(ux, y).is_passable();
-                let c2 = map.cell(x, uy).is_passable();
-                if !c1 || !c2 {
-                    continue;
-                }
-            }
-
-            let next_g = g.saturating_add(step_cost);
-            if next_g < scratch.get_g(nidx) {
-                scratch.set_g(nidx, next_g, cur_idx as u32);
-                let f = next_g.saturating_add(octile_heuristic(ux, uy, goal.0, goal.1));
-                scratch.heap.push(Reverse((f, next_g, nidx)));
-            }
-        }
-    }
-
-    None
-}
-
-fn stamp_road_blueprint(map: &mut MapGrid, path: &[(usize, usize)]) {
-    for &(px, py) in path {
-        if !map.in_bounds(px as i32, py as i32) {
-            continue;
-        }
-        let Some(rid) = map.cell(px, py).region_id else {
-            continue;
-        };
-        let is_capital = map.regions[rid as usize].kind == RegionKind::Capital;
-        let cell = map.cell_mut(px, py);
-        if cell.is_passable() && cell.overlay != Some(TileOverlay::Bridge) {
-            cell.road_blueprint = true;
-            if is_capital && cell.overlay.is_none() {
-                cell.overlay = Some(TileOverlay::Road);
-            }
-        }
-    }
-}
-
-fn build_road_network(map: &mut MapGrid, rng: &mut SimpleRng) {
-    if map.regions.is_empty() {
-        return;
-    }
-
-    // 1. Spanning tree over land neighbors per landmass.
-    let mut visited = vec![false; map.regions.len()];
-    let mut selected: BTreeSet<(RegionId, RegionId)> = BTreeSet::new();
-    let mut queue = VecDeque::new();
-
-    for start_rid in 0..map.regions.len() {
-        if visited[start_rid] {
-            continue;
-        }
-        visited[start_rid] = true;
-        queue.push_back(start_rid as RegionId);
-        while let Some(curr) = queue.pop_front() {
-            let neighbors: Vec<RegionId> = map.land_neighbors(curr).collect();
-            for n in neighbors {
-                if !visited[n as usize] {
-                    visited[n as usize] = true;
-                    let edge = if curr < n { (curr, n) } else { (n, curr) };
-                    selected.insert(edge);
-                    queue.push_back(n);
-                }
-            }
-        }
-    }
-
-    // 2. Collect candidate extra land edges (~25%), preferring bridges and Capital/Mine links.
-    let mut candidates: Vec<(i32, (RegionId, RegionId))> = Vec::new();
-    for r in &map.regions {
-        for n in map.land_neighbors(r.id) {
-            if r.id >= n {
-                continue;
-            }
-            let key = (r.id, n);
-            if selected.contains(&key) {
-                continue;
-            }
-            let mut priority = rng.gen_range(0, 10);
-            let nr = &map.regions[n as usize];
-            if r.kind != RegionKind::Standard || nr.kind != RegionKind::Standard {
-                priority += 20;
-            }
-            if map
-                .edges
-                .iter()
-                .any(|e| ((e.a == r.id && e.b == n) || (e.a == n && e.b == r.id)) && e.has_bridge)
-            {
-                priority += 15;
-            }
-            candidates.push((priority, key));
-        }
-    }
-    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let extra_count = (candidates.len() as f32 * ROAD_EXTRA_EDGE_SHARE).round() as usize;
-    for &(_, key) in candidates.iter().take(extra_count) {
-        selected.insert(key);
-    }
-
-    // 3. Stamp 1-cell road blueprints along 8-neighbor A* land paths.
-    let mut astar_scratch = AStarScratch::new(map.width * map.height);
-    for (a, b) in selected {
-        let a_center = map.regions[a as usize].center_cell;
-        let b_center = map.regions[b as usize].center_cell;
-        let bridge_mid = map
-            .edges
-            .iter()
-            .find(|e| ((e.a == a && e.b == b) || (e.a == b && e.b == a)) && e.has_bridge)
-            .and_then(|e| e.bridge_center)
-            .filter(|&(bx, by)| map.cell(bx, by).is_passable());
-
-        let path_opt = if let Some(mid) = bridge_mid {
-            match (
-                shortest_passable_path(map, a_center, mid, &mut astar_scratch),
-                shortest_passable_path(map, mid, b_center, &mut astar_scratch),
-            ) {
-                (Some(mut p1), Some(p2)) => {
-                    if let Some((_, rest)) = p2.split_first() {
-                        p1.extend_from_slice(rest);
-                    }
-                    Some(p1)
-                }
-                _ => None,
-            }
-        } else {
-            shortest_passable_path(map, a_center, b_center, &mut astar_scratch)
-        };
-
-        if let Some(path) = path_opt {
-            stamp_road_blueprint(map, &path);
-            let all_built = path.iter().all(|&(x, y)| {
-                let cell = map.cell(x, y);
-                !cell.road_blueprint || cell.overlay.is_some()
-            });
-            map.road_segments.push(RoadSegment {
-                a,
-                b,
-                cells: path,
-                built: all_built,
-            });
-        }
-    }
-}
-
 type PortCandidate = ((usize, usize), (usize, usize), f32);
 
 /// Finds a passable land cell in `rid` that is 4-adjacent to water in `wid`,
@@ -1801,7 +1538,15 @@ pub fn generate_map_from(settings: &MatchSettings) -> MapGrid {
         Terrain::Hills,
         HILLS_BLOB_COUNT,
     );
-    build_road_network(&mut map, &mut rng);
+    let capital_ids: Vec<RegionId> = map
+        .regions
+        .iter()
+        .filter(|r| r.kind == RegionKind::Capital)
+        .map(|r| r.id)
+        .collect();
+    for cap_id in capital_ids {
+        map.build_roads_for_region(cap_id);
+    }
 
     map.recompute_supply();
     map.recompute_wall_adj();
@@ -2264,8 +2009,18 @@ mod tests {
             "starter roads should only be paved inside Capital regions"
         );
         assert!(
-            map.road_segments.iter().any(|s| !s.built),
-            "expected unbuilt road blueprint segments for player paving"
+            map.regions
+                .iter()
+                .filter(|r| r.kind == RegionKind::Capital)
+                .all(|r| r.has_road),
+            "every capital must start with a free road"
+        );
+        assert!(
+            map.regions
+                .iter()
+                .filter(|r| r.kind != RegionKind::Capital)
+                .all(|r| !r.has_road),
+            "non-capital regions must start without roads"
         );
         assert!(
             map.cells

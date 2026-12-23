@@ -1,4 +1,5 @@
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 
 use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
 
@@ -178,7 +179,6 @@ impl RegionKind {
 pub struct Cell {
     pub terrain: Terrain,
     pub overlay: Option<TileOverlay>,
-    pub road_blueprint: bool,
     pub region_id: Option<RegionId>,
 }
 
@@ -203,6 +203,7 @@ pub struct Region {
     pub owner: Option<FactionId>,
     pub supplied: bool,
     pub fort: bool,
+    pub has_road: bool,
     pub stronghold_hp: f32,
     pub stronghold_max_hp: f32,
     pub mine_ramp: f32,
@@ -229,7 +230,6 @@ pub struct RoadSegment {
     pub a: RegionId,
     pub b: RegionId,
     pub cells: Vec<(usize, usize)>,
-    pub built: bool,
 }
 
 pub struct MapGrid {
@@ -262,7 +262,6 @@ impl MapGrid {
                 Cell {
                     terrain: Terrain::Plains,
                     overlay: None,
-                    road_blueprint: false,
                     region_id: None,
                 };
                 total
@@ -696,75 +695,227 @@ impl MapGrid {
             .all(|r| visited[self.idx(r.center_cell.0, r.center_cell.1)])
     }
 
-    /// Returns true if `region_id` is owned by `faction`, supplied, and has unbuilt road blueprints.
+    /// Returns true if `region_id` is owned by `faction`, supplied, and does not yet have a Road.
     pub fn is_road_buildable(&self, region_id: RegionId, faction: FactionId) -> bool {
         let reg = self.region(region_id);
-        reg.owner == Some(faction) && reg.supplied && self.has_unbuilt_road(region_id)
+        reg.owner == Some(faction) && reg.supplied && !reg.has_road
     }
 
-    /// Returns true if `region_id` contains any passable road blueprint cell that is not yet paved.
+    /// Returns true if `region_id` does not yet have a built Road.
     pub fn has_unbuilt_road(&self, region_id: RegionId) -> bool {
-        self.road_segments
-            .iter()
-            .filter(|seg| seg.a == region_id || seg.b == region_id)
-            .flat_map(|seg| seg.cells.iter())
-            .any(|&(x, y)| {
-                if !self.in_bounds(x as i32, y as i32) {
-                    return false;
-                }
-                let cell = self.cell(x, y);
-                cell.region_id == Some(region_id)
-                    && cell.road_blueprint
-                    && cell.is_passable()
-                    && cell.overlay.is_none()
-            })
+        !self.region(region_id).has_road
     }
 
-    /// Stamps `TileOverlay::Road` on unbuilt road blueprint cells strictly inside `region_id`
-    /// (without overwriting bridges or spilling into neighboring regions).
-    /// Marks any `RoadSegment` as `built` once all of its passable blueprint cells are paved.
-    /// Returns the number of newly paved cells.
-    pub fn build_roads_for_region(&mut self, region_id: RegionId) -> usize {
-        let mut to_stamp = Vec::new();
-        for seg in &self.road_segments {
-            if seg.a == region_id || seg.b == region_id {
-                to_stamp.extend_from_slice(&seg.cells);
-            }
+    #[inline]
+    fn octile_road_heuristic(ax: usize, ay: usize, bx: usize, by: usize) -> u32 {
+        let dx = ax.abs_diff(bx) as u32;
+        let dy = ay.abs_diff(by) as u32;
+        8 * (dx + dy) - 4 * dx.min(dy)
+    }
+
+    fn find_road_path(
+        &self,
+        start: (usize, usize),
+        goal: (usize, usize),
+        allowed_regions: Option<(RegionId, RegionId)>,
+    ) -> Option<Vec<(usize, usize)>> {
+        if !self.in_bounds(start.0 as i32, start.1 as i32)
+            || !self.in_bounds(goal.0 as i32, goal.1 as i32)
+        {
+            return None;
         }
-        let mut paved_cells = 0usize;
-        for (x, y) in to_stamp {
-            if self.in_bounds(x as i32, y as i32) {
-                let cell = self.cell_mut(x, y);
-                if cell.region_id == Some(region_id)
-                    && cell.road_blueprint
-                    && cell.is_passable()
-                    && cell.overlay.is_none()
-                {
-                    cell.overlay = Some(TileOverlay::Road);
-                    paved_cells += 1;
+        let can_step = |ux: usize, uy: usize| -> bool {
+            let cell = self.cell(ux, uy);
+            if !cell.is_passable() {
+                return false;
+            }
+            let Some(rid) = cell.region_id else {
+                return false;
+            };
+            match allowed_regions {
+                Some((a, b)) => rid == a || rid == b,
+                None => true,
+            }
+        };
+        if !can_step(start.0, start.1) || !can_step(goal.0, goal.1) {
+            return None;
+        }
+        if start == goal {
+            return Some(vec![start]);
+        }
+
+        let total = self.width * self.height;
+        let mut g_score = vec![u32::MAX; total];
+        let mut parent = vec![usize::MAX; total];
+        let mut heap: BinaryHeap<Reverse<(u32, u32, usize)>> = BinaryHeap::new();
+
+        let start_idx = self.idx(start.0, start.1);
+        let goal_idx = self.idx(goal.0, goal.1);
+        g_score[start_idx] = 0;
+        let h0 = Self::octile_road_heuristic(start.0, start.1, goal.0, goal.1);
+        heap.push(Reverse((h0, 0, start_idx)));
+
+        const DIRS_8: [(i32, i32, u32); 8] = [
+            (-1, 0, 10),
+            (1, 0, 10),
+            (0, -1, 10),
+            (0, 1, 10),
+            (-1, -1, 14),
+            (1, -1, 14),
+            (-1, 1, 14),
+            (1, 1, 14),
+        ];
+
+        while let Some(Reverse((_f, g, cur_idx))) = heap.pop() {
+            if g > g_score[cur_idx] {
+                continue;
+            }
+            if cur_idx == goal_idx {
+                let mut path = Vec::new();
+                let mut trace = goal_idx;
+                loop {
+                    let px = trace % self.width;
+                    let py = trace / self.width;
+                    path.push((px, py));
+                    if trace == start_idx {
+                        break;
+                    }
+                    trace = parent[trace];
+                }
+                path.reverse();
+                return Some(path);
+            }
+
+            let x = cur_idx % self.width;
+            let y = cur_idx / self.width;
+            for &(dx, dy, base_cost) in &DIRS_8 {
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if !self.in_bounds(nx, ny) {
+                    continue;
+                }
+                let (ux, uy) = (nx as usize, ny as usize);
+                if !can_step(ux, uy) {
+                    continue;
+                }
+                if dx != 0 && dy != 0 && (!can_step(ux, y) || !can_step(x, uy)) {
+                    continue;
+                }
+                let nidx = self.idx(ux, uy);
+                let step_cost = match self.cells[nidx].overlay {
+                    Some(TileOverlay::Road | TileOverlay::Bridge) => base_cost - 2,
+                    None => base_cost,
+                };
+                let next_g = g.saturating_add(step_cost);
+                if next_g < g_score[nidx] {
+                    g_score[nidx] = next_g;
+                    parent[nidx] = cur_idx;
+                    let f = next_g.saturating_add(Self::octile_road_heuristic(
+                        ux, uy, goal.0, goal.1,
+                    ));
+                    heap.push(Reverse((f, next_g, nidx)));
                 }
             }
         }
 
-        // Update each touching segment's `built` flag based on actual cell state.
-        let mut updates = Vec::new();
-        for (idx, seg) in self.road_segments.iter().enumerate() {
-            if seg.a == region_id || seg.b == region_id {
-                let all_built = seg.cells.iter().all(|&(x, y)| {
-                    if !self.in_bounds(x as i32, y as i32) {
-                        return true;
+        None
+    }
+
+    fn carve_road_between(&self, a: RegionId, b: RegionId) -> Option<Vec<(usize, usize)>> {
+        let a_center = self.region(a).center_cell;
+        let b_center = self.region(b).center_cell;
+        let bridge_mid = self
+            .edges
+            .iter()
+            .find(|e| ((e.a == a && e.b == b) || (e.a == b && e.b == a)) && e.has_bridge)
+            .and_then(|e| e.bridge_center)
+            .filter(|&(bx, by)| self.in_bounds(bx as i32, by as i32) && self.cell(bx, by).is_passable());
+
+        let route = |start: (usize, usize), goal: (usize, usize)| {
+            self.find_road_path(start, goal, Some((a, b)))
+                .or_else(|| self.find_road_path(start, goal, None))
+        };
+
+        if let Some(mid) = bridge_mid {
+            match (route(a_center, mid), route(mid, b_center)) {
+                (Some(mut p1), Some(p2)) => {
+                    if let Some((_, rest)) = p2.split_first() {
+                        p1.extend_from_slice(rest);
                     }
-                    let cell = self.cell(x, y);
-                    !cell.road_blueprint || cell.overlay.is_some()
-                });
-                updates.push((idx, all_built));
+                    Some(p1)
+                }
+                _ => route(a_center, b_center),
+            }
+        } else {
+            route(a_center, b_center)
+        }
+    }
+
+    /// Marks `region_id` as having a built Road, stamps a small paved hub at its center,
+    /// and dynamically carves A* road paths connecting directly to every adjacent
+    /// land/bridge neighbor that already has a built Road (regardless of owner).
+    /// Returns `0` if already built, or the count of newly paved cells (minimum `1` when newly built).
+    pub fn build_roads_for_region(&mut self, region_id: RegionId) -> usize {
+        if self.regions[region_id as usize].has_road {
+            return 0;
+        }
+        self.regions[region_id as usize].has_road = true;
+
+        let mut paved_cells = 0usize;
+        let (cx, cy) = self.regions[region_id as usize].center_cell;
+        const HUB_OFFSETS: [(i32, i32); 9] = [
+            (0, 0),
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-2, 0),
+            (2, 0),
+            (0, -2),
+            (0, 2),
+        ];
+        for (dx, dy) in HUB_OFFSETS {
+            let nx = cx as i32 + dx;
+            let ny = cy as i32 + dy;
+            if !self.in_bounds(nx, ny) {
+                continue;
+            }
+            let cell = self.cell_mut(nx as usize, ny as usize);
+            if cell.region_id == Some(region_id) && cell.is_passable() && cell.overlay.is_none() {
+                cell.overlay = Some(TileOverlay::Road);
+                paved_cells += 1;
             }
         }
-        for (idx, all_built) in updates {
-            self.road_segments[idx].built = all_built;
+
+        let roaded_neighbors: Vec<RegionId> = self
+            .land_neighbors(region_id)
+            .filter(|&n| self.region(n).has_road)
+            .collect();
+
+        for neighbor in roaded_neighbors {
+            let (a, b) = if region_id < neighbor {
+                (region_id, neighbor)
+            } else {
+                (neighbor, region_id)
+            };
+            if self.road_segments.iter().any(|s| s.a == a && s.b == b) {
+                continue;
+            }
+            if let Some(path) = self.carve_road_between(a, b) {
+                for &(px, py) in &path {
+                    if self.in_bounds(px as i32, py as i32) {
+                        let cell = self.cell_mut(px, py);
+                        if cell.is_passable() && cell.overlay.is_none() {
+                            cell.overlay = Some(TileOverlay::Road);
+                            paved_cells += 1;
+                        }
+                    }
+                }
+                self.road_segments.push(RoadSegment { a, b, cells: path });
+            }
         }
 
-        paved_cells
+        paved_cells.max(1)
     }
 
     /// Recomputes `supplied` flags on all regions using BFS rooted at each surviving Capital.
@@ -843,6 +994,7 @@ mod tests {
                 owner: Some(FactionId(0)),
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: 100.0,
                 stronghold_max_hp: 100.0,
                 mine_ramp: 1.0,
@@ -904,52 +1056,91 @@ mod tests {
     }
 
     #[test]
-    fn test_build_roads_for_region_stamps_blueprint_and_preserves_bridge() {
+    fn test_civ_roads_link_adjacent_roaded_regions_across_bridges_and_owners() {
         let mut map = make_chain_map();
-        // Assign cells (0,0) and (1,0) to region 0, and (2,0) and (3,0) to region 1.
         map.cell_mut(0, 0).region_id = Some(0);
         map.cell_mut(1, 0).region_id = Some(0);
         map.cell_mut(2, 0).region_id = Some(1);
         map.cell_mut(3, 0).region_id = Some(1);
+        map.cell_mut(4, 0).region_id = Some(2);
+        map.cell_mut(5, 0).region_id = Some(2);
+        map.regions[0].center_cell = (0, 0);
+        map.regions[1].center_cell = (3, 0);
+        map.regions[2].center_cell = (5, 0);
+        map.regions[0].owner = Some(FactionId(0));
+        map.regions[1].owner = Some(FactionId(1));
 
-        map.cell_mut(0, 0).road_blueprint = true;
         map.cell_mut(1, 0).terrain = Terrain::River;
         map.cell_mut(1, 0).overlay = Some(TileOverlay::Bridge);
-        map.cell_mut(2, 0).road_blueprint = true;
-        map.cell_mut(3, 0).road_blueprint = true;
-        map.road_segments.push(RoadSegment {
+        map.edges.push(BorderEdge {
             a: 0,
             b: 1,
-            cells: vec![(0, 0), (1, 0), (2, 0), (3, 0)],
-            built: false,
+            is_barrier: true,
+            has_bridge: true,
+            bridge_center: Some((1, 0)),
         });
 
-        // Paving region 1 only paves cells inside region 1 (does not spill into region 0).
+        // Paving isolated region 1 stamps a center hub without linking unroaded neighbors.
         assert!(map.has_unbuilt_road(0));
         assert!(map.has_unbuilt_road(1));
-        assert_eq!(map.build_roads_for_region(1), 2);
+        assert!(map.build_roads_for_region(1) > 0);
         assert!(!map.has_unbuilt_road(1));
-        assert!(
-            map.has_unbuilt_road(0),
-            "region 0 blueprint should remain unbuilt"
-        );
-        assert_eq!(
-            map.cell(0, 0).overlay,
-            None,
-            "paving region 1 must not spill into region 0"
-        );
-        assert_eq!(map.cell(1, 0).overlay, Some(TileOverlay::Bridge));
-        assert_eq!(map.cell(2, 0).overlay, Some(TileOverlay::Road));
+        assert!(map.has_unbuilt_road(0));
+        assert!(map.road_segments.is_empty());
         assert_eq!(map.cell(3, 0).overlay, Some(TileOverlay::Road));
-        assert!(!map.road_segments[0].built);
+        assert_eq!(map.cell(0, 0).overlay, None);
+        assert_eq!(map.cell(1, 0).overlay, Some(TileOverlay::Bridge));
 
-        // Now paving region 0 completes the shared segment.
-        assert_eq!(map.build_roads_for_region(0), 1);
+        // Paving region 0 (even owned by a different faction across a Bridge) dynamically links (0, 1).
+        assert!(map.build_roads_for_region(0) > 0);
         assert!(!map.has_unbuilt_road(0));
         assert_eq!(map.cell(0, 0).overlay, Some(TileOverlay::Road));
         assert_eq!(map.cell(1, 0).overlay, Some(TileOverlay::Bridge));
-        assert!(map.road_segments[0].built);
+        assert_eq!(map.cell(2, 0).overlay, Some(TileOverlay::Road));
+        assert_eq!(map.cell(3, 0).overlay, Some(TileOverlay::Road));
+        assert_eq!(map.cell(4, 0).overlay, None);
+        assert_eq!(map.cell(5, 0).overlay, None);
+        assert_eq!(map.road_segments.len(), 1);
+        assert_eq!(map.road_segments[0].a, 0);
+        assert_eq!(map.road_segments[0].b, 1);
         assert_eq!(map.build_roads_for_region(1), 0);
+    }
+
+    #[test]
+    fn test_civ_roads_connect_capital_directly_to_all_adjacent_regions_on_generated_map() {
+        use crate::map::r#gen::generate_map;
+
+        let mut map = generate_map(1337);
+        for reg in &map.regions {
+            if reg.kind == RegionKind::Capital {
+                assert!(reg.has_road, "capital R{} must start with a free road", reg.id);
+            } else {
+                assert!(!reg.has_road, "non-capital R{} must start without a road", reg.id);
+            }
+        }
+
+        let cap = map
+            .regions
+            .iter()
+            .find(|r| r.kind == RegionKind::Capital)
+            .expect("generated map has a capital")
+            .id;
+        let neighbors: Vec<RegionId> = map.land_neighbors(cap).collect();
+        assert!(!neighbors.is_empty());
+
+        for &n in &neighbors {
+            assert!(map.build_roads_for_region(n) > 0);
+            let (a, b) = if cap < n { (cap, n) } else { (n, cap) };
+            let seg = map
+                .road_segments
+                .iter()
+                .find(|s| s.a == a && s.b == b)
+                .expect("adjacent roaded province must link directly to capital");
+            assert!(seg.cells.iter().all(|&(x, y)| {
+                let c = map.cell(x, y);
+                c.is_passable() && matches!(c.overlay, Some(TileOverlay::Road | TileOverlay::Bridge))
+            }));
+        }
     }
 
     #[test]
@@ -1085,6 +1276,7 @@ mod tests {
                 owner: Some(FactionId(0)),
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: 150.0,
                 stronghold_max_hp: 150.0,
                 mine_ramp: 0.0,

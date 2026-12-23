@@ -392,7 +392,7 @@ pub fn draw_province_panel(
         (
             "Paved".to_string(),
             false,
-            "All road blueprints in this province are already paved.".to_string(),
+            "Roads in this province are already paved.".to_string(),
         )
     } else if !reg.supplied {
         (
@@ -410,7 +410,7 @@ pub fn draw_province_panel(
             format!("{:.0}g", ROAD_BUILD_COST),
             road_buildable,
             format!(
-                "Build roads touching R{} ({:.0}g, {:.0}s). {}",
+                "Build a road in R{} and connect directly to adjacent roaded provinces ({:.0}g, {:.0}s). {}",
                 reg.id, ROAD_BUILD_COST, ROAD_BUILD_TIME_SEC, train_note
             ),
         )
@@ -419,7 +419,7 @@ pub fn draw_province_panel(
             format!("Q {:.0}g", ROAD_BUILD_COST),
             road_buildable,
             format!(
-                "Queue Road on R{} ({:.0}g, {:.0}s). Pauses training while saving Gold; slows training while building.",
+                "Queue Road on R{} to connect adjacent roaded provinces ({:.0}g, {:.0}s). Pauses training while saving Gold; slows training while building.",
                 reg.id, ROAD_BUILD_COST, ROAD_BUILD_TIME_SEC
             ),
         )

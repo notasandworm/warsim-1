@@ -1,22 +1,14 @@
 //! Developer debug overlay (`[F3]`) drawn in world space.
 //!
 //! Displays:
-//! - Unbuilt `RoadSegment` blueprints as dashed tracks.
-//! - Enemy Army target arrows (live soldier centroid -> `banner_world`).
+//! - Enemy Army target arrows (live soldier centroid to `banner_world`).
 //! - Enemy Army Order and dominant unit `CombatState` tags above each Banner pin.
 
 use coffeebean::toolkit::prelude::*;
 
-use crate::map::grid::{FactionId, MapGrid, accent_color};
+use crate::map::grid::{FactionId, accent_color};
 use crate::sim::army::{AiState, Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
-
-const BLUEPRINT_LINE_COLOR: Color = Color {
-    r: 0.92,
-    g: 0.82,
-    b: 0.55,
-    a: 0.65,
-};
 
 #[derive(Clone, Copy, Default)]
 struct ArmyDebugStats {
@@ -149,34 +141,10 @@ fn draw_arrow(from: Vec2, to: Vec2, color: Color) {
     draw_line(to.x, to.y, to.x + wing2.x, to.y + wing2.y, 2.5, color);
 }
 
-/// Draws unbuilt road blueprints and enemy Army target arrows in world space.
+/// Draws enemy Army target arrows in world space.
 /// Enemy Order/State tags are rendered in screen space by `world_labels::draw_world_labels`.
-pub fn draw_debug_overlay(
-    map: &MapGrid,
-    nations: &[NationState],
-    pools: &UnitPools,
-    player_faction: usize,
-) {
-    // 1. Unbuilt road blueprint cells as dashed world-space paths.
-    for seg in &map.road_segments {
-        for (i, pair) in seg.cells.windows(2).enumerate() {
-            if !i.is_multiple_of(2) {
-                continue;
-            }
-            let c0 = map.cell(pair[0].0, pair[0].1);
-            let c1 = map.cell(pair[1].0, pair[1].1);
-            let unbuilt0 = c0.road_blueprint && c0.overlay.is_none();
-            let unbuilt1 = c1.road_blueprint && c1.overlay.is_none();
-            if !unbuilt0 && !unbuilt1 {
-                continue;
-            }
-            let a = map.cell_to_world_center(pair[0].0, pair[0].1);
-            let b = map.cell_to_world_center(pair[1].0, pair[1].1);
-            draw_line(a.x, a.y, b.x, b.y, 2.0, BLUEPRINT_LINE_COLOR);
-        }
-    }
-
-    // 2. Aggregate enemy Army centroids in a single pass.
+pub fn draw_debug_overlay(nations: &[NationState], pools: &UnitPools, player_faction: usize) {
+    // 1. Aggregate enemy Army centroids in a single pass.
     let mut stats_by_nation: Vec<Vec<ArmyDebugStats>> = nations
         .iter()
         .map(|n| vec![ArmyDebugStats::default(); n.armies.len()])
@@ -200,7 +168,7 @@ pub fn draw_debug_overlay(
         }
     }
 
-    // 3. Enemy Army target arrows.
+    // 2. Enemy Army target arrows.
     for (fi, nation) in nations.iter().enumerate() {
         if !nation.alive || fi == player_faction {
             continue;

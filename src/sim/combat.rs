@@ -1468,6 +1468,7 @@ mod tests {
             train_cooldown: 0.0,
             active_build: None,
             build_queue: std::collections::VecDeque::new(),
+            ai_state: None,
         });
 
         let mut pools = UnitPools::new();

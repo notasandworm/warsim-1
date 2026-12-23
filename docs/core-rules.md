@@ -114,7 +114,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Changing the ratio **immediately reassigns** excess live Soldiers from the over-allocated Army to the other Army, prioritizing non-fighting soldiers closest to the receiving Army's Banner (as long as the receiving Army is supplied).
   * Auto-training continuously spawns Roman Maniples (`4` Soldiers per simulated Maniple every `0.45s`, rendered with a **3x** visual multiplier as ranked `4x3` blocks) at the supplied Capital or Frontier Fort closest to the receiving Army's Banner. Battered nearby Maniples of the same Army periodically merge to keep entity counts bounded.
 * **Unsupplied Army Penalties & Two-Stage Encirclement:**
-  * An Army is **supplied** only if **both** its Banner region and its **dominant live unit region** are in an owned supplied region, or in a neutral/enemy region adjacent to at least one owned supplied region. Cutting off the region a marching Army physically occupies immediately marks it **Cut Off**.
+  * An Army with live soldiers on land is **supplied** iff its **dominant live unit region** is in an owned supplied region, or in a neutral/enemy region adjacent to at least one owned supplied region (when empty or wholly embarked at sea, supply checks `banner_region`). That way marching armies can be ordered onto deep targets without cutting themselves off at home, while physically crossing beyond 1-hop supply immediately marks them **Cut Off**.
   * Each Army carries **`8.0s`** of **Supply Reserve** (refilling at `2.0x` rate while supplied).
   * **Stage 1 (`Cut Off`, reserve > `0s`):** Deals **-25% combat damage** (`0.75x`), **-50% siege DPS** (`0.50x`), and receives **no reinforcements** (neither from Capital auto-training nor from Force Split transfers).
   * **Stage 2 (`Starving`, reserve == `0s`):** Suffers **-40% combat damage** (`0.60x`), **-25% move speed** (`0.75x`), **-75% siege DPS** (`0.25x`), and lethal **2.0 HP/s** attrition down to `0 HP`.
@@ -144,18 +144,21 @@ All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage p
 
 ## 6. Macro AI (Nation Brains in `src/sim/ai/`)
 
-AI behavior is consolidated in `src/sim/ai/` (`macro_ai.rs`, `orders.rs`, `micro.rs`), with match elimination/capitulation rules separated into `src/sim/rules.rs`. Rival nations run lightweight **Utility Scoring** over the Region Graph every **1.55 to 2.00 seconds** (staggered across nations):
+AI behavior is consolidated in `src/sim/ai/` (`macro_ai.rs`, `orders.rs`, `micro.rs`), with match elimination/capitulation rules separated into `src/sim/rules.rs`. Rival nations run a lightweight **4-state Macro AI (`AiState`: `Expand`, `Attack`, `Defend`, `Regroup`)** paired with **Utility Scoring** over the Region Graph every **1.55 to 2.00 seconds** (staggered across nations; active state shown as `EXP` / `ATK` / `DEF` / `REG` in `[F3]` debug tags):
 
-* **Region Scoring & Supply-Cutoff Pressure:**
-  * *Defense (owned border regions):* Weighted by enemy presence, Mine value, Capital proximity/value, and supply chokepoint importance.
-  * *Offense (neighbor regions):* Weighted by neutral Mines, undefended enemy Mines, an opportunism bonus if that enemy is fighting a third nation, and a **supply-cutoff bonus** (up to `+28.0`) when capturing an enemy chokepoint severs supply to enemy regions/Mines from their Capital, minus an enemy strength penalty.
-* **Land-First Amphibious Expansion & Ports:** Prefers `land_neighbors` on the current landmass for primary targets and regrouping. When no attractive land targets remain (or an enemy coastal region across a shared `WaterBodyId` is weak/undefended), scores overseas coastal regions for opportunistic amphibious invasions. Units crossing open water (`region_at_world == None`) are attributed to their Army's `banner_region`. AI automatically queues `BuildOrder::Port` on both shores to establish Port-to-Port overseas Supply.
-* **Target Stability & Siege Commitment:** Preserves existing Army-to-target matching (with distance tie-breaking) so `Army 1` and `Army 2` never swap back and forth between equal targets. Current targets receive a **`+14.0`** commitment hysteresis bonus, plus **`+16.0`** when the target Stronghold is below **95% HP**, so armies finish active sieges instead of oscillating.
+* **Macro `AiState` Priorities:**
+  * `Defend`: Triggered when the Capital, an owned Mine/Fort, or sufficient homeland territory is threatened (`AI_DEFEND_TRIGGER_ENEMIES`). Boosts defensive weights (`1.35x`) and concentrates Force Split (`100/0` on Capital threat, `75/25` otherwise).
+  * `Expand`: Active whenever adjacent neutral land regions remain on the current landmass; runs a balanced `50/50` split to claim Mines and territory quickly.
+  * `Regroup`: Entered only when battered below `20%` pop cap (min `20` soldiers) facing a stronger defended enemy border with no open neutrals. Rallies at the safest supplied Fort, border, or Capital and exits back to `Attack` once rebuilt to `35%` pop cap (min `36` soldiers).
+  * `Attack`: Default offensive state once neutral expansion ends and strength is healthy.
+* **Region Scoring, Force Ratio & Supply-Cutoff Pressure:**
+  * *Defense (owned border regions):* Weighted by enemy presence, Mine/Fort value, Capital proximity/value, and border priority (unthreatened interior Capitals are skipped).
+  * *Offense (neighbor regions):* Evaluates neutral Mines, enemy targets by **force ratio** (comparing available nation force against local defenders so strong empires punch through defended borders instead of camping at home), an opportunism bonus if that enemy is fighting a third nation, and a **supply-cutoff bonus** (up to `+28.0`) when capturing an enemy chokepoint severs enemy supply lines.
+* **Land-First Amphibious Staging & Starving Recall:** Prefers `land_neighbors` on the current landmass and blocks overseas amphibious targets while land expansion remains. Once only overseas targets remain, stages at the safest coastal shore/Port until reaching at least `32` soldiers before sailing. Starving AI Armies drop target commitment hysteresis and recall to safety unless finishing a low-HP (`<= 35%`) Stronghold capture.
+* **Target Stability & Siege Commitment:** Preserves existing Army-to-target matching (with distance tie-breaking) so `Army 1` and `Army 2` never swap back and forth between equal targets. Supplied, non-starving targets receive a **`+14.0`** commitment hysteresis bonus, plus **`+16.0`** when the target Stronghold is below **95% HP**.
 * **Outnumbered Regrouping (Unit-Position-Aware):** Evaluates each AI Army's dominant live unit region; if a small force (`< 6` units) is heavily outnumbered (`> 2x`) away from its Capital, moves its Banner to the safest adjacent owned region (or Capital) with the standard `2.0s` disengage window.
-* **Army Assignment:** `Army 1` and `Army 2` take the top two distinct frontline/raid targets without swapping assignments unnecessarily.
-* **Force Split Adjustment:** Shifts between `100/0` (single-target focus), `75/25` (Capital defense or heavy frontline threat), and `50/50` (balanced two-front push).
+* **Frontier Forts & Ports:** AI automatically queues `BuildOrder::Port` on both shores for overseas supply, and queues `BuildOrder::Fort` when pushing far from its Capital/Forts (`>= 3` hops) with spare Gold (`>= 180g`).
 * **Personalities:** Differentiate nations cheaply with 3 float multipliers: `aggression`, `greed`, and `opportunism`.
-* **Deferred (AI Threat Alert):** Alert and recall AI armies when enemy forces are visibly marching or massing toward owned territory (especially the Capital), rather than allowing armies to head away toward distant targets while the homeland is threatened.
 
 ---
 

@@ -22,6 +22,25 @@ pub enum ArmyStance {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiState {
+    Expand,
+    Attack,
+    Defend,
+    Regroup,
+}
+
+impl AiState {
+    pub const fn short_tag(self) -> &'static str {
+        match self {
+            AiState::Expand => "EXP",
+            AiState::Attack => "ATK",
+            AiState::Defend => "DEF",
+            AiState::Regroup => "REG",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmyOrder {
     Region(RegionId),
     Intercept {
@@ -107,6 +126,7 @@ pub struct NationState {
     pub train_cooldown: f32,
     pub active_build: Option<ActiveBuild>,
     pub build_queue: VecDeque<BuildOrder>,
+    pub ai_state: Option<AiState>,
 }
 
 impl NationState {
@@ -218,6 +238,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             train_cooldown: 0.0,
             active_build: None,
             build_queue: VecDeque::new(),
+            ai_state: None,
         });
     }
     nations
@@ -278,8 +299,9 @@ pub fn is_army_supplied(map: &MapGrid, faction: FactionId, banner_region: Region
 }
 
 /// Refreshes `army.supplied` for every Army belonging to an alive nation.
-/// An Army is supplied only if both its Banner region and its dominant live land-unit
-/// region (if any live soldiers are on land) are supplied or 1-hop adjacent to owned supplied land.
+/// An Army with live soldiers on land is supplied iff its dominant live land-unit
+/// region is supplied or 1-hop adjacent to owned supplied land; when empty or wholly
+/// embarked at sea (`dominant_region.is_none()`), supply falls back to `banner_region`.
 pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: &UnitPools) {
     let region_count = map.regions.len();
     let max_armies = nations.iter().map(|n| n.armies.len()).max().unwrap_or(0);
@@ -342,8 +364,10 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: 
                     }
                 }
             }
-            let units_ok = dominant_region.is_none_or(|rid| is_army_supplied(map, faction, rid));
-            army.supplied = banner_ok && units_ok;
+            army.supplied = match dominant_region {
+                Some(rid) => is_army_supplied(map, faction, rid),
+                None => banner_ok,
+            };
         }
     }
 }
@@ -791,5 +815,47 @@ mod tests {
         assert_eq!(nations[0].armies[0].current, 8);
         assert_eq!(nations[0].armies[1].current, 6);
         assert_eq!(nations[0].pop_used, 14);
+    }
+
+    #[test]
+    fn test_physical_army_supply_stays_supplied_while_units_are_on_home_land_even_with_distant_banner() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        let cap = nations[0].capital_region;
+        let cap_neighbors: Vec<_> = map.navigable_neighbors(cap).collect();
+        let distant_reg = map
+            .regions
+            .iter()
+            .find(|r| r.id != cap && !cap_neighbors.contains(&r.id) && r.owner.is_none())
+            .expect("map has a region beyond 1-hop supply from capital")
+            .id;
+        map.recompute_supply();
+
+        // Army 0 orders its Banner to a distant unsupplied target while its live Maniples
+        // still stand in Capital -> Army 0 must stay supplied until units actually cross out of supply.
+        move_banner(&mut nations[0], 0, distant_reg, &map);
+        let m = pools.spawn_maniple(
+            FactionId(0),
+            map.region(cap).center_world,
+            ArmyLink::Army(0),
+            4,
+        );
+        recompute_army_supply(&map, &mut nations, &pools);
+        assert!(
+            nations[0].armies[0].supplied,
+            "army whose live units remain inside home supply must stay supplied despite distant banner"
+        );
+
+        // Once the Maniple physically moves into distant_reg outside 1-hop supply, it becomes Cut Off.
+        pools
+            .positions
+            .insert(m, map.region(distant_reg).center_world);
+        recompute_army_supply(&map, &mut nations, &pools);
+        assert!(
+            !nations[0].armies[0].supplied,
+            "army whose dominant live units cross beyond 1-hop supply must be marked Cut Off"
+        );
     }
 }

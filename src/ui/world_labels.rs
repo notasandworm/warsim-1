@@ -226,7 +226,7 @@ pub fn draw_world_labels(
 
             if debug_overlay && !is_player {
                 let state_label = dominant_combat_state_label(pools, nation.faction, army.id);
-                let tag = format_army_debug_tag(army, state_label);
+                let tag = format_army_debug_tag(army, state_label, nation.ai_state);
                 let tag_screen = badge_screen - vec2(0.0, ui.px(22.0));
                 draw_hover_nameplate(
                     &tag,

@@ -369,7 +369,8 @@ mod tests {
         assert!((nations[0].last_upkeep_per_sec - expected_upkeep).abs() < 0.05);
         assert!((nations[0].last_income_per_sec - (expected_gross - expected_upkeep)).abs() < 0.1);
 
-        // Move both Armies to an unreachable (unsupplied) neutral/enemy region -> recruits go to Reserve.
+        // Moving both Banners to an isolated region keeps Army 0 supplied while its live Maniple
+        // still stands in Capital; moving its live units out of supply sends new recruits to Reserve.
         let cap = nations[0].capital_region;
         let cap_neighbors: Vec<_> = map.navigable_neighbors(cap).collect();
         let isolated = map
@@ -385,6 +386,16 @@ mod tests {
             .id;
         move_banner(&mut nations[0], 0, isolated, &map);
         move_banner(&mut nations[0], 1, isolated, &map);
+        recompute_army_supply(&map, &mut nations, &pools);
+        assert!(
+            nations[0].armies[0].supplied,
+            "Army 0 should remain supplied while its live Maniple still stands in Capital"
+        );
+        let iso_center = map.region(isolated).center_world;
+        let unit_ids: Vec<_> = pools.units.iter().map(|(id, _)| id).collect();
+        for id in unit_ids {
+            pools.positions.insert(id, iso_center);
+        }
         nations[0].train_cooldown = 0.0;
         let reserve_before = nations[0].reserve;
         update_economy(0.016, &mut map, &mut nations, &mut pools, &mut rng);

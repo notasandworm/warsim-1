@@ -8,7 +8,7 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{FactionId, MapGrid, accent_color};
-use crate::sim::army::{Army, ArmyOrder, NationState};
+use crate::sim::army::{AiState, Army, ArmyOrder, NationState};
 use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
 const BLUEPRINT_LINE_COLOR: Color = Color {
@@ -80,9 +80,9 @@ pub fn dominant_combat_state_label(
     stats.dominant_label()
 }
 
-/// Formats an Army's `ArmyOrder` paired with its dominant `CombatState` label.
-pub fn format_army_debug_tag(army: &Army, state_label: &str) -> String {
-    match army.order {
+/// Formats an Army's `AiState` (for AI nations), `ArmyOrder`, and dominant `CombatState`.
+pub fn format_army_debug_tag(army: &Army, state_label: &str, ai_state: Option<AiState>) -> String {
+    let order_part = match army.order {
         ArmyOrder::Region(rid) => format!("R{} | {}", rid, state_label),
         ArmyOrder::Intercept {
             target_faction,
@@ -93,6 +93,10 @@ pub fn format_army_debug_tag(army: &Army, state_label: &str) -> String {
             target_army + 1,
             state_label
         ),
+    };
+    match ai_state {
+        Some(s) => format!("{} | {}", s.short_tag(), order_part),
+        None => order_part,
     }
 }
 
@@ -256,12 +260,19 @@ mod tests {
         let army = &mut nations[1].armies[0];
 
         army.order = ArmyOrder::Region(17);
-        assert_eq!(format_army_debug_tag(army, "March"), "R17 | March");
+        assert_eq!(format_army_debug_tag(army, "March", None), "R17 | March");
+        assert_eq!(
+            format_army_debug_tag(army, "March", Some(AiState::Attack)),
+            "ATK | R17 | March"
+        );
 
         army.order = ArmyOrder::Intercept {
             target_faction: FactionId(0),
             target_army: 1,
         };
-        assert_eq!(format_army_debug_tag(army, "Fight"), "INT Azure A2 | Fight");
+        assert_eq!(
+            format_army_debug_tag(army, "Fight", Some(AiState::Defend)),
+            "DEF | INT Azure A2 | Fight"
+        );
     }
 }

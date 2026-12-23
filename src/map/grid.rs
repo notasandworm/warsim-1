@@ -3,7 +3,9 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
 
 pub use crate::balance::BRIDGE_WIDTH_CELLS;
-use crate::balance::MINE_RATIO;
+use crate::balance::{
+    FORT_MAX_PER_NATION, FORT_MIN_HOP_DISTANCE, FORT_STRONGHOLD_MAX_HP, MINE_RATIO,
+};
 use crate::config::{FACTION_STYLES, MapSize, MatchSettings};
 pub use crate::map::types_terrain::{
     PORT_BUILD_COST, ROAD_BUILD_COST, Terrain, TerrainProps, TileOverlay, effective_props,
@@ -200,6 +202,7 @@ pub struct Region {
     pub kind: RegionKind,
     pub owner: Option<FactionId>,
     pub supplied: bool,
+    pub fort: bool,
     pub stronghold_hp: f32,
     pub stronghold_max_hp: f32,
     pub mine_ramp: f32,
@@ -324,6 +327,125 @@ impl MapGrid {
         port.built = true;
         self.recompute_supply();
         1
+    }
+
+    /// Counts how many Frontier Forts `faction` currently owns.
+    pub fn owned_fort_count(&self, faction: FactionId) -> usize {
+        self.regions
+            .iter()
+            .filter(|r| r.owner == Some(faction) && r.fort)
+            .count()
+    }
+
+    /// Returns true if `region_id` is within `FORT_MIN_HOP_DISTANCE - 1` land/bridge hops
+    /// of another owned Capital or Fort belonging to `faction`.
+    pub fn is_fort_too_close_to_hub(&self, region_id: RegionId, faction: FactionId) -> bool {
+        let max_hops = FORT_MIN_HOP_DISTANCE.saturating_sub(1);
+        if max_hops == 0 {
+            return false;
+        }
+        let mut visited = vec![false; self.regions.len()];
+        let mut queue = VecDeque::new();
+        visited[region_id as usize] = true;
+        queue.push_back((region_id, 0u32));
+
+        while let Some((curr, depth)) = queue.pop_front() {
+            if depth >= max_hops {
+                continue;
+            }
+            for n in self.land_neighbors(curr) {
+                if visited[n as usize] {
+                    continue;
+                }
+                visited[n as usize] = true;
+                let nr = self.region(n);
+                if nr.owner == Some(faction) && (nr.kind == RegionKind::Capital || nr.fort) {
+                    return true;
+                }
+                queue.push_back((n, depth + 1));
+            }
+        }
+        false
+    }
+
+    /// Returns true if `region_id` can construct a Frontier Fort for `faction`.
+    pub fn is_fort_buildable(&self, region_id: RegionId, faction: FactionId) -> bool {
+        let reg = self.region(region_id);
+        reg.owner == Some(faction)
+            && reg.supplied
+            && reg.kind != RegionKind::Capital
+            && !reg.fort
+            && self.owned_fort_count(faction) < FORT_MAX_PER_NATION
+            && !self.is_fort_too_close_to_hub(region_id, faction)
+    }
+
+    /// Constructs a Frontier Fort in `region_id`, raising Stronghold max HP to
+    /// `FORT_STRONGHOLD_MAX_HP` and granting the bonus HP immediately.
+    pub fn build_fort_for_region(&mut self, region_id: RegionId) -> usize {
+        let reg = &mut self.regions[region_id as usize];
+        if reg.fort || reg.kind == RegionKind::Capital {
+            return 0;
+        }
+        reg.fort = true;
+        let bonus = (FORT_STRONGHOLD_MAX_HP - reg.stronghold_max_hp).max(0.0);
+        reg.stronghold_max_hp = FORT_STRONGHOLD_MAX_HP;
+        reg.stronghold_hp = (reg.stronghold_hp + bonus).min(FORT_STRONGHOLD_MAX_HP);
+        1
+    }
+
+    /// Picks the supplied spawn hub (owned supplied Capital or Fort) nearest to `target_region`
+    /// by land/bridge hops, breaking ties by world distance. Falls back to `capital_region`.
+    pub fn nearest_supplied_spawn_region(
+        &self,
+        faction: FactionId,
+        capital_region: RegionId,
+        target_region: RegionId,
+    ) -> RegionId {
+        let mut hubs: Vec<RegionId> = self
+            .regions
+            .iter()
+            .filter(|r| {
+                r.owner == Some(faction) && r.supplied && (r.fort || r.id == capital_region)
+            })
+            .map(|r| r.id)
+            .collect();
+        if hubs.is_empty() {
+            return capital_region;
+        }
+        if hubs.len() == 1 {
+            return hubs[0];
+        }
+
+        let mut dist = vec![u32::MAX; self.regions.len()];
+        let mut queue = VecDeque::new();
+        dist[target_region as usize] = 0;
+        queue.push_back(target_region);
+
+        while let Some(curr) = queue.pop_front() {
+            let d = dist[curr as usize];
+            for n in self.navigable_neighbors(curr) {
+                if dist[n as usize] == u32::MAX {
+                    dist[n as usize] = d + 1;
+                    queue.push_back(n);
+                }
+            }
+        }
+
+        let target_pos = self.region(target_region).center_world;
+        hubs.sort_by(|&a, &b| {
+            let da = dist[a as usize];
+            let db = dist[b as usize];
+            (da == u32::MAX)
+                .cmp(&(db == u32::MAX))
+                .then_with(|| da.cmp(&db))
+                .then_with(|| {
+                    let wa = self.region(a).center_world.distance_squared(target_pos);
+                    let wb = self.region(b).center_world.distance_squared(target_pos);
+                    wa.total_cmp(&wb)
+                })
+                .then_with(|| a.cmp(&b))
+        });
+        hubs[0]
     }
 
     /// Verifies that every region within each `Landmass` is reachable on foot via passable cells.
@@ -720,6 +842,7 @@ mod tests {
                 },
                 owner: Some(FactionId(0)),
                 supplied: false,
+                fort: false,
                 stronghold_hp: 100.0,
                 stronghold_max_hp: 100.0,
                 mine_ramp: 1.0,
@@ -931,5 +1054,77 @@ mod tests {
         map.region_mut(port_b).owner = Some(FactionId(2));
         map.recompute_supply();
         assert!(!map.region(overseas_inland).supplied);
+    }
+
+    #[test]
+    fn test_fort_buildable_spacing_cap_supply_and_nearest_spawn_hub() {
+        let mut map = MapGrid::new(20, 4);
+        for id in 0..8u16 {
+            let mut conns = Vec::new();
+            if id > 0 {
+                conns.push(RegionConnection {
+                    neighbor: id - 1,
+                    kind: ConnectionKind::Land,
+                });
+            }
+            if id + 1 < 8 {
+                conns.push(RegionConnection {
+                    neighbor: id + 1,
+                    kind: ConnectionKind::Land,
+                });
+            }
+            map.regions.push(Region {
+                id,
+                center_cell: (id as usize * 2, 1),
+                center_world: map.cell_to_world_center(id as usize * 2, 1),
+                kind: if id == 0 {
+                    RegionKind::Capital
+                } else {
+                    RegionKind::Standard
+                },
+                owner: Some(FactionId(0)),
+                supplied: false,
+                fort: false,
+                stronghold_hp: 150.0,
+                stronghold_max_hp: 150.0,
+                mine_ramp: 0.0,
+                cell_count: 4,
+                landmass_id: 0,
+                is_coastal: false,
+                coastal_water_bodies: Vec::new(),
+                port: None,
+                connections: conns,
+            });
+        }
+        map.recompute_supply();
+
+        // Capital and adjacent R1 are ineligible; R2 (>= 2 hops) is buildable.
+        assert!(!map.is_fort_buildable(0, FactionId(0)));
+        assert!(!map.is_fort_buildable(1, FactionId(0)));
+        assert!(map.is_fort_buildable(2, FactionId(0)));
+
+        // Cut-off region cannot build a Fort.
+        map.region_mut(2).supplied = false;
+        assert!(!map.is_fort_buildable(2, FactionId(0)));
+        map.region_mut(2).supplied = true;
+
+        // Build Fort on R2 -> boosts max HP and blocks adjacent R3.
+        assert_eq!(map.build_fort_for_region(2), 1);
+        assert_eq!(map.region(2).stronghold_max_hp, FORT_STRONGHOLD_MAX_HP);
+        assert!(!map.is_fort_buildable(3, FactionId(0)));
+        assert!(map.is_fort_buildable(4, FactionId(0)));
+
+        // Nearest supplied spawn hub for target R7 prefers Fort R2 over Capital R0.
+        assert_eq!(map.nearest_supplied_spawn_region(FactionId(0), 0, 7), 2);
+        // When Fort R2 loses supply, spawn hub falls back to Capital R0.
+        map.region_mut(2).supplied = false;
+        assert_eq!(map.nearest_supplied_spawn_region(FactionId(0), 0, 7), 0);
+        map.region_mut(2).supplied = true;
+
+        // Reach FORT_MAX_PER_NATION (3 Forts: R2, R4, R6) -> R7 (or any further slot) is blocked.
+        assert_eq!(map.build_fort_for_region(4), 1);
+        assert_eq!(map.build_fort_for_region(6), 1);
+        assert_eq!(map.owned_fort_count(FactionId(0)), FORT_MAX_PER_NATION);
+        assert!(!map.is_fort_buildable(7, FactionId(0)));
     }
 }

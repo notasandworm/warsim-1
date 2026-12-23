@@ -5,14 +5,15 @@ use coffeebean::toolkit::prelude::Timer;
 use crate::balance::{
     AI_AMPHIBIOUS_PENALTY, AI_BASE_PERSONALITIES, AI_DEFEND_BORDER_BASE,
     AI_DEFEND_BORDER_MINE_BONUS, AI_DEFEND_CAPITAL_BONUS, AI_DEFEND_ENEMY_UNIT_WEIGHT,
-    AI_DEFEND_MINE_BONUS, AI_DEFEND_THREAT_BASE, AI_ENEMY_CAPITAL_SCORE,
+    AI_DEFEND_FORT_BONUS, AI_DEFEND_MINE_BONUS, AI_DEFEND_THREAT_BASE, AI_ENEMY_CAPITAL_SCORE,
     AI_ENEMY_MINE_AGGRO_WEIGHT, AI_ENEMY_MINE_GREED_WEIGHT, AI_ENEMY_STANDARD_SCORE,
-    AI_FALLBACK_MAX_UNITS, AI_FALLBACK_OUTNUMBER_RATIO, AI_HOP_DISTANCE_WEIGHT,
-    AI_NEUTRAL_CAPITAL_SCORE, AI_NEUTRAL_MINE_SCORE, AI_NEUTRAL_STANDARD_SCORE,
-    AI_OFFENSE_ENEMY_PENALTY, AI_OFFENSE_FRIENDLY_BONUS, AI_OPPORTUNISM_BONUS,
-    AI_PERSONALITY_JITTER, AI_PERSONALITY_MIN, AI_SIEGE_COMMIT_BONUS, AI_SIEGE_COMMIT_HP_RATIO,
-    AI_SPLIT_HEAVY_THREAT_ENEMIES, AI_SUPPLY_CUTOFF_MAX_BONUS, AI_SUPPLY_CUTOFF_MINE_BONUS,
-    AI_SUPPLY_CUTOFF_REGION_BONUS, AI_TARGET_COMMIT_BONUS, AI_TICK_INTERVALS, AI_UNREACHABLE_HOPS,
+    AI_FALLBACK_MAX_UNITS, AI_FALLBACK_OUTNUMBER_RATIO, AI_FORT_GOLD_RESERVE,
+    AI_FORT_MIN_FRONT_HOPS, AI_HOP_DISTANCE_WEIGHT, AI_NEUTRAL_CAPITAL_SCORE,
+    AI_NEUTRAL_MINE_SCORE, AI_NEUTRAL_STANDARD_SCORE, AI_OFFENSE_ENEMY_PENALTY,
+    AI_OFFENSE_FRIENDLY_BONUS, AI_OPPORTUNISM_BONUS, AI_PERSONALITY_JITTER, AI_PERSONALITY_MIN,
+    AI_SIEGE_COMMIT_BONUS, AI_SIEGE_COMMIT_HP_RATIO, AI_SPLIT_HEAVY_THREAT_ENEMIES,
+    AI_SUPPLY_CUTOFF_MAX_BONUS, AI_SUPPLY_CUTOFF_MINE_BONUS, AI_SUPPLY_CUTOFF_REGION_BONUS,
+    AI_TARGET_COMMIT_BONUS, AI_TICK_INTERVALS, AI_UNREACHABLE_HOPS, FORT_MAX_PER_NATION,
     MOVE_DISENGAGE_DURATION,
 };
 use crate::config::MAX_FACTIONS;
@@ -233,13 +234,17 @@ pub fn update_macro_ai(
             if ufi >= active_factions {
                 continue;
             }
+            let soldiers = pools.alive_soldiers(id);
+            if soldiers == 0 {
+                continue;
+            }
             let land_rid = map.region_at_world(pos);
             if unit.faction == brain.faction
                 && let Some(rid) = land_rid
                 && let Some(ArmyLink::Army(a_idx)) = pools.army_links.get(id).copied()
                 && let Some(counts) = army_region_counts.get_mut(a_idx)
             {
-                counts[rid as usize] = counts[rid as usize].saturating_add(1);
+                counts[rid as usize] = counts[rid as usize].saturating_add(soldiers);
             }
 
             // If a unit is crossing a Sea Lane (`region_at_world == None`), attribute it to its
@@ -259,7 +264,7 @@ pub fn update_macro_ai(
                 continue;
             };
             units_in_region[rid as usize][ufi] =
-                units_in_region[rid as usize][ufi].saturating_add(1);
+                units_in_region[rid as usize][ufi].saturating_add(soldiers);
         }
 
         // Detect which enemy nations are currently fighting a third nation.
@@ -337,6 +342,9 @@ pub fn update_macro_ai(
                         score += AI_DEFEND_CAPITAL_BONUS;
                     } else if region.kind == RegionKind::Mine {
                         score += AI_DEFEND_MINE_BONUS * p.greed;
+                    }
+                    if region.fort {
+                        score += AI_DEFEND_FORT_BONUS;
                     }
                 } else if is_border {
                     score += AI_DEFEND_BORDER_BASE;
@@ -583,6 +591,63 @@ pub fn update_macro_ai(
 
             if let Some(port_rid) = unsupplied_beachhead_port.or(home_port) {
                 nation.build_queue.push_back(BuildOrder::Port(port_rid));
+            } else if nation.gold >= AI_FORT_GOLD_RESERVE
+                && map.owned_fort_count(brain.faction) < FORT_MAX_PER_NATION
+            {
+                let mut dist_from_hubs = vec![u32::MAX; region_count];
+                let mut hub_q = VecDeque::new();
+                for r in &map.regions {
+                    if r.owner == Some(brain.faction) && r.supplied && (r.id == my_cap || r.fort) {
+                        dist_from_hubs[r.id as usize] = 0;
+                        hub_q.push_back(r.id);
+                    }
+                }
+                while let Some(curr) = hub_q.pop_front() {
+                    let d = dist_from_hubs[curr as usize];
+                    for n in map.navigable_neighbors(curr) {
+                        if dist_from_hubs[n as usize] == u32::MAX {
+                            dist_from_hubs[n as usize] = d + 1;
+                            hub_q.push_back(n);
+                        }
+                    }
+                }
+
+                let far_target = [army1_target, army2_target]
+                    .into_iter()
+                    .filter(|&t| dist_from_hubs[t as usize] >= AI_FORT_MIN_FRONT_HOPS)
+                    .max_by_key(|&t| dist_from_hubs[t as usize]);
+
+                if let Some(front_rid) = far_target {
+                    let dist_to_front = graph_distances_from(map, front_rid);
+                    let front_pos = map.region(front_rid).center_world;
+                    let best_fort = map
+                        .regions
+                        .iter()
+                        .filter(|r| map.is_fort_buildable(r.id, brain.faction))
+                        .filter(|r| {
+                            let enemy_here: u16 = (0..active_factions)
+                                .filter(|&f| f != fi)
+                                .map(|f| units_in_region[r.id as usize][f])
+                                .sum();
+                            enemy_here == 0
+                        })
+                        .min_by(|a, b| {
+                            let da = dist_to_front[a.id as usize];
+                            let db = dist_to_front[b.id as usize];
+                            (da == u32::MAX)
+                                .cmp(&(db == u32::MAX))
+                                .then_with(|| da.cmp(&db))
+                                .then_with(|| {
+                                    let wa = a.center_world.distance_squared(front_pos);
+                                    let wb = b.center_world.distance_squared(front_pos);
+                                    wa.total_cmp(&wb)
+                                })
+                        })
+                        .map(|r| r.id);
+                    if let Some(fort_rid) = best_fort {
+                        nation.build_queue.push_back(BuildOrder::Fort(fort_rid));
+                    }
+                }
             }
         }
     }
@@ -928,6 +993,7 @@ mod tests {
                 kind,
                 owner,
                 supplied: false,
+                fort: false,
                 stronghold_hp: 100.0,
                 stronghold_max_hp: 100.0,
                 mine_ramp: 0.0,
@@ -1052,5 +1118,69 @@ mod tests {
             "fallback disengage should clear chase tracking sparse sets"
         );
         pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_macro_ai_queues_frontier_fort_when_front_is_far_and_gold_available() {
+        use crate::balance::AI_FORT_GOLD_RESERVE;
+        use crate::map::grid::{ConnectionKind, Region, RegionConnection};
+
+        let mut map = MapGrid::new(60, 12);
+        let mk_region = |id: RegionId,
+                         cell: (usize, usize),
+                         kind: RegionKind,
+                         owner: Option<FactionId>,
+                         neighbors: &[RegionId]| {
+            Region {
+                id,
+                center_cell: cell,
+                center_world: map.cell_to_world_center(cell.0, cell.1),
+                kind,
+                owner,
+                supplied: false,
+                fort: false,
+                stronghold_hp: 150.0,
+                stronghold_max_hp: 150.0,
+                mine_ramp: 0.0,
+                cell_count: 16,
+                landmass_id: 0,
+                is_coastal: false,
+                coastal_water_bodies: Vec::new(),
+                port: None,
+                connections: neighbors
+                    .iter()
+                    .map(|&neighbor| RegionConnection {
+                        neighbor,
+                        kind: ConnectionKind::Land,
+                    })
+                    .collect(),
+            }
+        };
+
+        // Chain: R0 (F0 Cap) - R1 (F0) - R2 (F0) - R3 (F0) - R4 (F1 Mine, 4 hops) - R5 (F1 Cap).
+        map.regions = vec![
+            mk_region(0, (4, 6), RegionKind::Capital, Some(FactionId(0)), &[1]),
+            mk_region(1, (14, 6), RegionKind::Standard, Some(FactionId(0)), &[0, 2]),
+            mk_region(2, (24, 6), RegionKind::Standard, Some(FactionId(0)), &[1, 3]),
+            mk_region(3, (34, 6), RegionKind::Standard, Some(FactionId(0)), &[2, 4]),
+            mk_region(4, (44, 6), RegionKind::Mine, Some(FactionId(1)), &[3, 5]),
+            mk_region(5, (54, 6), RegionKind::Capital, Some(FactionId(1)), &[4]),
+        ];
+        map.nation_count = 2;
+        map.recompute_supply();
+
+        let mut nations = init_nations(&map);
+        nations[0].gold = AI_FORT_GOLD_RESERVE + 40.0;
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, 2, 1);
+        ai.brains[0].enabled = true;
+        ai.brains[1].enabled = false;
+
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(
+            nations[0].build_queue.front().copied(),
+            Some(BuildOrder::Fort(3)),
+            "AI with spare gold pushing 4 hops from Capital should queue a forward Fort on safe border R3"
+        );
     }
 }

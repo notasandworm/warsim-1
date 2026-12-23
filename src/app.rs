@@ -19,6 +19,7 @@ pub enum GameAction {
     ToggleStance,
     BuildRoad,
     BuildPort,
+    BuildFort,
     CamLeft,
     CamRight,
     CamUp,
@@ -45,6 +46,7 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     input.bind(GameAction::ToggleStance, KeyCode::H);
     input.bind(GameAction::BuildRoad, KeyCode::B);
     input.bind(GameAction::BuildPort, KeyCode::P);
+    input.bind(GameAction::BuildFort, KeyCode::F);
     // Arrow keys keep camera pan separate from army hotkeys.
     input.bind(GameAction::CamLeft, KeyCode::Left);
     input.bind(GameAction::CamRight, KeyCode::Right);

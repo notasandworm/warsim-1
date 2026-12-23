@@ -7,9 +7,9 @@ use crate::sim::army::{
 use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SQUAD_SIZE, UnitPools};
 
 pub use crate::balance::{
-    BASE_CAPITAL_GOLD_PER_SEC, BUILD_ACTIVE_TRAIN_SPEED_MULT, MINE_MAX_GOLD_PER_SEC,
-    MINE_RAMP_DURATION_SEC, POP_CAP_BASE, POP_CAP_PER_REGION, POP_CAP_SOFT_MAX,
-    SOLDIER_UPKEEP_PER_SEC, TRAIN_INTERVAL_SEC,
+    BASE_CAPITAL_GOLD_PER_SEC, BUILD_ACTIVE_TRAIN_SPEED_MULT, FORT_UPKEEP_PER_SEC,
+    MINE_MAX_GOLD_PER_SEC, MINE_RAMP_DURATION_SEC, POP_CAP_BASE, POP_CAP_PER_REGION,
+    POP_CAP_SOFT_MAX, SOLDIER_UPKEEP_PER_SEC, TRAIN_INTERVAL_SEC,
 };
 
 fn pick_passable_spawn_pos(map: &MapGrid, center: Vec2, rng: &mut SimpleRng) -> Vec2 {
@@ -73,6 +73,7 @@ fn is_order_valid(map: &MapGrid, faction: crate::map::grid::FactionId, order: Bu
     match order {
         BuildOrder::Road(rid) => map.is_road_buildable(rid, faction),
         BuildOrder::Port(rid) => map.is_port_buildable(rid, faction),
+        BuildOrder::Fort(rid) => map.is_fort_buildable(rid, faction),
     }
 }
 
@@ -97,8 +98,9 @@ pub fn update_economy(
         }
     }
 
-    // 2. Tally owned regions and income rate per nation.
+    // 2. Tally owned regions, forts, and income rate per nation.
     let mut owned_counts = vec![0usize; nations.len()];
+    let mut fort_counts = vec![0usize; nations.len()];
     let mut income_per_sec = vec![0.0f32; nations.len()];
 
     for region in &map.regions {
@@ -110,6 +112,9 @@ pub fn update_economy(
             continue;
         }
         owned_counts[fi] += 1;
+        if region.fort {
+            fort_counts[fi] += 1;
+        }
         if region.kind == RegionKind::Capital {
             income_per_sec[fi] += BASE_CAPITAL_GOLD_PER_SEC;
         } else if region.kind == RegionKind::Mine && region.supplied {
@@ -127,7 +132,8 @@ pub fn update_economy(
             continue;
         }
         let gross = income_per_sec[fi];
-        let upkeep = nation.pop_used as f32 * SOLDIER_UPKEEP_PER_SEC;
+        let upkeep = nation.pop_used as f32 * SOLDIER_UPKEEP_PER_SEC
+            + fort_counts[fi] as f32 * FORT_UPKEEP_PER_SEC;
         let net = gross - upkeep;
         nation.pop_cap =
             (POP_CAP_BASE + POP_CAP_PER_REGION * owned_counts[fi]).min(POP_CAP_SOFT_MAX);
@@ -207,6 +213,11 @@ pub fn update_economy(
                             any_port_built = true;
                         }
                     }
+                    BuildOrder::Fort(rid) => {
+                        if map.build_fort_for_region(rid) > 0 {
+                            any_built = true;
+                        }
+                    }
                 }
             } else {
                 break;
@@ -233,10 +244,12 @@ pub fn update_economy(
                 })
                 .collect();
             for id in ids {
+                let soldiers = pools.alive_soldiers(id);
                 pools.army_links.insert(id, ArmyLink::Army(a_idx));
                 pools.combat_states.insert(id, CombatState::Marching);
-                nation.reserve = nation.reserve.saturating_sub(1);
-                nation.armies[a_idx].current = nation.armies[a_idx].current.saturating_add(1);
+                nation.reserve = nation.reserve.saturating_sub(soldiers);
+                nation.armies[a_idx].current =
+                    nation.armies[a_idx].current.saturating_add(soldiers);
             }
         }
 
@@ -270,19 +283,26 @@ pub fn update_economy(
             continue;
         }
 
-        let cap_world = map.region(nation.capital_region).center_world;
+        let spawn_region = match target_link {
+            ArmyLink::Army(a_idx) => map.nearest_supplied_spawn_region(
+                nation.faction,
+                nation.capital_region,
+                nation.armies[a_idx].banner_region,
+            ),
+            ArmyLink::Reserve => nation.capital_region,
+        };
+        let spawn_world = map.region(spawn_region).center_world;
         nation.gold -= spawn_count as f32 * SOLDIER_COST;
-        for _ in 0..spawn_count {
-            let pos = pick_passable_spawn_pos(map, cap_world, rng);
-            pools.spawn_unit(nation.faction, pos, target_link);
-            nation.pop_used += 1;
-            match target_link {
-                ArmyLink::Army(a_idx) => {
-                    nation.armies[a_idx].current = nation.armies[a_idx].current.saturating_add(1);
-                }
-                ArmyLink::Reserve => {
-                    nation.reserve = nation.reserve.saturating_add(1);
-                }
+        let pos = pick_passable_spawn_pos(map, spawn_world, rng);
+        pools.spawn_maniple(nation.faction, pos, target_link, spawn_count as u16);
+        nation.pop_used += spawn_count;
+        match target_link {
+            ArmyLink::Army(a_idx) => {
+                nation.armies[a_idx].current =
+                    nation.armies[a_idx].current.saturating_add(spawn_count as u16);
+            }
+            ArmyLink::Reserve => {
+                nation.reserve = nation.reserve.saturating_add(spawn_count as u16);
             }
         }
         nation.train_cooldown = TRAIN_INTERVAL_SEC;
@@ -773,5 +793,76 @@ mod tests {
         assert!(map.region(port_rid).port.is_some_and(|p| p.built));
         assert!(!nations[0].has_pending_builds());
         assert!(nations[0].armies[0].flow_dirty);
+    }
+
+    #[test]
+    fn test_fort_build_timer_upkeep_and_forward_maniple_spawning() {
+        use crate::balance::{
+            FORT_BUILD_COST, FORT_BUILD_TIME_SEC, FORT_STRONGHOLD_MAX_HP, FORT_UPKEEP_PER_SEC,
+        };
+
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut rng = SimpleRng::new(17);
+
+        let cap = nations[0].capital_region;
+        let hop1 = map.land_neighbors(cap).next().expect("cap has neighbor");
+        let fort_rid = map
+            .land_neighbors(hop1)
+            .find(|&n| n != cap && !map.has_neighbor(n, cap) && map.region(n).kind != RegionKind::Capital)
+            .expect("map has a non-capital region 2 hops from capital");
+        let front_rid = map
+            .land_neighbors(fort_rid)
+            .find(|&n| n != hop1 && n != cap)
+            .unwrap_or(fort_rid);
+
+        map.region_mut(hop1).owner = Some(FactionId(0));
+        map.region_mut(fort_rid).owner = Some(FactionId(0));
+        map.recompute_supply();
+        assert!(map.is_fort_buildable(fort_rid, FactionId(0)));
+
+        nations[0].gold = FORT_BUILD_COST + 100.0;
+        assert!(nations[0].toggle_fort_queue(fort_rid));
+
+        // Build completes after FORT_BUILD_TIME_SEC -> Fort active, Stronghold 300 HP.
+        assert!(update_economy(
+            FORT_BUILD_TIME_SEC + 0.1,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng
+        ));
+        assert!(map.region(fort_rid).fort);
+        assert_eq!(map.region(fort_rid).stronghold_max_hp, FORT_STRONGHOLD_MAX_HP);
+
+        // Move Army 0 Banner forward past the Fort and drain train cooldown so next Maniple spawns.
+        move_banner(&mut nations[0], 0, front_rid, &map);
+        let before_entities = pools.units.len();
+        nations[0].train_cooldown = 0.0;
+        update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+
+        assert!(
+            nations[0].last_upkeep_per_sec >= FORT_UPKEEP_PER_SEC,
+            "upkeep should include active Frontier Fort cost"
+        );
+        assert_eq!(
+            pools.units.len(),
+            before_entities + 1,
+            "auto-training should spawn 1 Maniple entity"
+        );
+
+        let fort_world = map.region(fort_rid).center_world;
+        let cap_world = map.region(cap).center_world;
+        let newest = pools
+            .positions
+            .iter()
+            .map(|(_, &p)| p)
+            .min_by(|a, b| a.distance_squared(fort_world).total_cmp(&b.distance_squared(fort_world)))
+            .expect("spawned maniple position exists");
+        assert!(
+            newest.distance(fort_world) < newest.distance(cap_world),
+            "new Maniple should spawn at forward Fort R{fort_rid}, not rear Capital R{cap}"
+        );
     }
 }

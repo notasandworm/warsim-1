@@ -31,6 +31,7 @@ fn eliminate_nation(
         if region.owner == Some(faction) {
             region.owner = None;
             region.supplied = false;
+            region.fort = false;
             region.mine_ramp = 0.0;
             region.stronghold_max_hp = NEUTRAL_STRONGHOLD_HP;
             region.stronghold_hp = NEUTRAL_STRONGHOLD_HP;

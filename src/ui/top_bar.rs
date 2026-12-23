@@ -1,6 +1,8 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::balance::{BUILD_ACTIVE_TRAIN_SPEED_MULT, PORT_BUILD_COST, ROAD_BUILD_COST};
+use crate::balance::{
+    BUILD_ACTIVE_TRAIN_SPEED_MULT, FORT_BUILD_COST, PORT_BUILD_COST, ROAD_BUILD_COST,
+};
 use crate::map::grid::{MapGrid, RegionKind};
 use crate::sim::army::{BuildOrder, NationState};
 use crate::sim::economy::POP_CAP_PER_REGION;
@@ -106,13 +108,14 @@ pub fn draw_top_bar(
                 "Gold & Income",
                 theme.accent,
                 format!(
-                    "Current: {:.0}g ({:+.1}/s net | +{:.1}/s income, -{:.1}/s upkeep).\nAuto-trains soldiers at your Capital and funds Roads ({:.0}g) and Ports ({:.0}g).",
+                    "Current: {:.0}g ({:+.1}/s net | +{:.1}/s income, -{:.1}/s upkeep).\nAuto-trains soldiers and funds Roads ({:.0}g), Ports ({:.0}g), and Forts ({:.0}g).",
                     player.gold,
                     player.last_income_per_sec,
                     player.last_gross_income_per_sec,
                     player.last_upkeep_per_sec,
                     ROAD_BUILD_COST,
-                    PORT_BUILD_COST
+                    PORT_BUILD_COST,
+                    FORT_BUILD_COST
                 ),
             ),
             input,
@@ -315,6 +318,7 @@ pub fn draw_top_bar(
         let (kind_str, icon_id) = match front {
             BuildOrder::Road(_) => ("Road", IconId::Road),
             BuildOrder::Port(_) => ("Port", IconId::Port),
+            BuildOrder::Fort(_) => ("Fort", IconId::StanceHold),
         };
         let status_part = if let Some(rem) = remaining_opt {
             format!("BUILD: {} R{} ({:.1}s)", kind_str, front.region_id(), rem.max(0.0))

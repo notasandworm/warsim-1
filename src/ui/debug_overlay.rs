@@ -67,10 +67,14 @@ pub fn dominant_combat_state_label(
         if pools.army_links.get(id) != Some(&ArmyLink::Army(army_idx)) {
             continue;
         }
+        let soldiers = pools.alive_soldiers(id) as usize;
+        if soldiers == 0 {
+            continue;
+        }
         match pools.combat_states.get(id).copied() {
-            Some(CombatState::Marching) | None => stats.marching += 1,
-            Some(CombatState::Engaging(_)) => stats.engaging += 1,
-            Some(CombatState::Fighting(_)) => stats.fighting += 1,
+            Some(CombatState::Marching) | None => stats.marching += soldiers,
+            Some(CombatState::Engaging(_)) => stats.engaging += soldiers,
+            Some(CombatState::Fighting(_)) => stats.fighting += soldiers,
         }
     }
     stats.dominant_label()
@@ -104,8 +108,9 @@ pub fn army_centroid(pools: &UnitPools, faction: FactionId, army_idx: usize) -> 
             continue;
         }
         if let Some(&pos) = pools.positions.get(id) {
-            stats.pos_sum += pos;
-            stats.pos_count += 1;
+            let soldiers = pools.alive_soldiers(id).max(1) as u32;
+            stats.pos_sum += pos * soldiers as f32;
+            stats.pos_count += soldiers;
         }
     }
     stats.centroid()
@@ -185,8 +190,9 @@ pub fn draw_debug_overlay(
             continue;
         };
         if let Some(&pos) = pools.positions.get(id) {
-            entry.pos_sum += pos;
-            entry.pos_count += 1;
+            let soldiers = pools.alive_soldiers(id).max(1) as u32;
+            entry.pos_sum += pos * soldiers as f32;
+            entry.pos_count += soldiers;
         }
     }
 

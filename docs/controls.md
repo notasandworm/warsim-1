@@ -17,7 +17,8 @@
 | **`Q`, `E`** *(or Army panel Force Split buttons)* | Shift Force Split Ratio | Steps the Army 1 / Army 2 Force Split across `100/0`, `75/25`, `50/50`, `25/75`, `0/100`. **`Q`** shifts weight toward Army 1; **`E`** shifts weight toward Army 2. |
 | **`H`** *(or Army panel Stance button)* | Toggle Army Stance | Toggles the active friendly Army between **`Hold`** (default; tight march self-defense and Banner perimeter leash) and **`Chase`** (wide aggro with bounded pursuit leash). |
 | **`B`** *(or Province panel `Road` button)* | Pave / Queue Road | Targets the inspected Province first, then the hovered Province, then the active Army's region. Paves all unbuilt road blueprints touching that owned, supplied region for `40 Gold`. Queues it (pausing Soldier auto-training until `40g`) if funds are short or another order is queued; pressing again cancels. |
-| **`P`** *(or Province panel `Port` button)* | Build / Queue Port | Targets the inspected Province first, then the hovered Province, then the active Army's region. Builds a Port on that owned coastal region (even when unsupplied) for `60 Gold`, linking Port-to-Port overseas Supply across a shared water body and clearing the disembark debuff. Shares the FIFO build queue with Roads; pressing again cancels. |
+| **`P`** *(or Province panel `Port` button)* | Build / Queue Port | Targets the inspected Province first, then the hovered Province, then the active Army's region. Builds a Port on that owned coastal region (even when unsupplied) for `150 Gold`, linking Port-to-Port overseas Supply across a shared water body and clearing the disembark debuff. Shares the FIFO build queue with Roads and Forts; pressing again cancels. |
+| **`F`** *(or Province panel `Fort` button)* | Build / Queue Fort | Targets the inspected Province first, then the hovered Province, then the active Army's region. Builds a Frontier Fort (`180 Gold`, `28.0s`, `1.5 Gold/s` upkeep, max `3`, min `2` hops from Capital/other Forts) on that owned, supplied non-Capital region, raising Stronghold HP to `300` and acting as a forward reinforcement spawn hub (razed if captured). Shares the FIFO build queue; pressing again cancels. |
 | **`Left-Click` HUD** | Top Bar, Nations, Inspector & Army Deck | Click the Top Bar Pause button or `QUEUE` pill to pause or cancel the front build order; click `? [F1]` for Controls; click any alive row in the right-side Nations standings to center the camera on that nation's Capital (or `v`/`<` to collapse). |
 | **Mouse Wheel / Middle-Drag / Arrow Keys** | Camera Pan & Zoom | Controls `PanZoomCamera` zoom and panning across the war-room map. |
 | **`F1`** | Toggle Controls & Guide | Opens or closes the two-column Controls & War Room Guide overlay. |
@@ -50,6 +51,7 @@ pub enum GameAction {
     ToggleStance,
     BuildRoad,
     BuildPort,
+    BuildFort,
     CamLeft,
     CamRight,
     CamUp,
@@ -78,6 +80,7 @@ pub enum GameAction {
 | `ToggleStance` | `Bind::Key(KeyCode::H)` | Toggles the active Army between `Hold` and `Chase` stance. |
 | `BuildRoad` | `Bind::Key(KeyCode::B)` | Paves, queues (pausing auto-training), or cancels road paving on the target owned, supplied region. |
 | `BuildPort` | `Bind::Key(KeyCode::P)` | Builds, queues (pausing auto-training), or cancels a coastal Port site on the target owned coastal region (even when unsupplied). |
+| `BuildFort` | `Bind::Key(KeyCode::F)` | Builds, queues (pausing/slowing auto-training), or cancels a Frontier Fort on the target owned, supplied non-Capital region. |
 | `CamLeft / Right / Up / Down` | Arrow keys | Keeps camera pan separate from Army hotkeys. |
 | `RegenerateMap` | `Bind::Key(KeyCode::F5)` | Generates a fresh map seed. |
 | `CycleArchetype` | `Bind::Key(KeyCode::F6)` | Cycles map archetype (`Inland Sea` / `Twin Continents` / `Classic`) keeping the current seed. |

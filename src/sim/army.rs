@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use coffeebean::toolkit::prelude::{EntityId, Vec2};
 
+use crate::config::MAX_FACTIONS;
 use crate::map::flow_field::FlowField;
 use crate::map::grid::{
     FactionId, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, RegionKind,
@@ -9,9 +10,9 @@ use crate::map::grid::{
 use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
 pub use crate::balance::{
-    MOVE_DISENGAGE_DURATION, POP_CAP_BASE, POP_CAP_PER_REGION, PORT_BUILD_TIME_SEC,
-    ROAD_BUILD_TIME_SEC, SPLIT_PRESETS, STARTING_ARMIES, STARTING_GOLD, STRONGHOLD_SNAP_RADIUS,
-    SUPPLY_RESERVE_MAX_SEC,
+    FORT_BUILD_COST, FORT_BUILD_TIME_SEC, MOVE_DISENGAGE_DURATION, POP_CAP_BASE,
+    POP_CAP_PER_REGION, PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC, SPLIT_PRESETS, STARTING_ARMIES,
+    STARTING_GOLD, STRONGHOLD_SNAP_RADIUS, SUPPLY_RESERVE_MAX_SEC,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +57,7 @@ impl Army {
 pub enum BuildOrder {
     Road(RegionId),
     Port(RegionId),
+    Fort(RegionId),
 }
 
 impl BuildOrder {
@@ -63,6 +65,7 @@ impl BuildOrder {
         match self {
             BuildOrder::Road(_) => ROAD_BUILD_COST,
             BuildOrder::Port(_) => PORT_BUILD_COST,
+            BuildOrder::Fort(_) => FORT_BUILD_COST,
         }
     }
 
@@ -70,12 +73,13 @@ impl BuildOrder {
         match self {
             BuildOrder::Road(_) => ROAD_BUILD_TIME_SEC,
             BuildOrder::Port(_) => PORT_BUILD_TIME_SEC,
+            BuildOrder::Fort(_) => FORT_BUILD_TIME_SEC,
         }
     }
 
     pub const fn region_id(self) -> RegionId {
         match self {
-            BuildOrder::Road(rid) | BuildOrder::Port(rid) => rid,
+            BuildOrder::Road(rid) | BuildOrder::Port(rid) | BuildOrder::Fort(rid) => rid,
         }
     }
 }
@@ -156,6 +160,14 @@ impl NationState {
     pub fn toggle_port_queue(&mut self, region_id: RegionId) -> bool {
         self.toggle_build_order(BuildOrder::Port(region_id))
     }
+
+    pub fn is_fort_queued(&self, region_id: RegionId) -> bool {
+        self.is_order_queued(BuildOrder::Fort(region_id))
+    }
+
+    pub fn toggle_fort_queue(&mut self, region_id: RegionId) -> bool {
+        self.toggle_build_order(BuildOrder::Fort(region_id))
+    }
 }
 
 /// Initializes `map.nation_count` nations anchored at their starting Capitals, each with 2 Armies.
@@ -226,8 +238,12 @@ pub fn recount_rosters(nations: &mut [NationState], pools: &UnitPools) {
         if fi >= nations.len() {
             continue;
         }
+        let soldiers = pools.alive_soldiers(id);
+        if soldiers == 0 {
+            continue;
+        }
         let nation = &mut nations[fi];
-        nation.pop_used += 1;
+        nation.pop_used += soldiers as usize;
         match pools
             .army_links
             .get(id)
@@ -235,13 +251,13 @@ pub fn recount_rosters(nations: &mut [NationState], pools: &UnitPools) {
             .unwrap_or(ArmyLink::Reserve)
         {
             ArmyLink::Reserve => {
-                nation.reserve = nation.reserve.saturating_add(1);
+                nation.reserve = nation.reserve.saturating_add(soldiers);
             }
             ArmyLink::Army(a_idx) => {
                 if let Some(army) = nation.armies.get_mut(a_idx) {
-                    army.current = army.current.saturating_add(1);
+                    army.current = army.current.saturating_add(soldiers);
                 } else {
-                    nation.reserve = nation.reserve.saturating_add(1);
+                    nation.reserve = nation.reserve.saturating_add(soldiers);
                 }
             }
         }
@@ -274,11 +290,21 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: 
     };
 
     if !region_counts.is_empty() {
+        let mut faction_to_slice = [None; MAX_FACTIONS];
+        for (slice_idx, nation) in nations.iter().enumerate() {
+            let fi = nation.faction.index();
+            if fi < MAX_FACTIONS && nation.alive {
+                faction_to_slice[fi] = Some(slice_idx);
+            }
+        }
+
         for (id, unit) in pools.units.iter() {
-            let Some(slice_idx) = nations.iter().position(|n| n.faction == unit.faction) else {
+            let fi = unit.faction.index();
+            let Some(slice_idx) = (fi < MAX_FACTIONS).then(|| faction_to_slice[fi]).flatten() else {
                 continue;
             };
-            if !nations[slice_idx].alive {
+            let soldiers = pools.alive_soldiers(id);
+            if soldiers == 0 {
                 continue;
             }
             let Some(ArmyLink::Army(a_idx)) = pools.army_links.get(id).copied() else {
@@ -294,7 +320,7 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: 
                 continue;
             };
             let idx = (slice_idx * max_armies + a_idx) * region_count + rid as usize;
-            region_counts[idx] = region_counts[idx].saturating_add(1);
+            region_counts[idx] = region_counts[idx].saturating_add(soldiers);
         }
     }
 
@@ -352,20 +378,24 @@ pub fn rebalance_armies(nation: &mut NationState, pools: &mut UnitPools) {
     }
 
     let dst_pos = nation.armies[dst_idx].banner_world;
-    let mut candidates: Vec<(EntityId, bool, f32)> = pools
+    let mut candidates: Vec<(EntityId, bool, f32, u16)> = pools
         .units
         .iter()
         .filter_map(|(id, unit)| {
             if unit.faction == nation.faction
                 && pools.army_links.get(id) == Some(&ArmyLink::Army(src_idx))
             {
+                let soldiers = pools.alive_soldiers(id);
+                if soldiers == 0 {
+                    return None;
+                }
                 let is_fighting =
                     matches!(pools.combat_states.get(id), Some(CombatState::Fighting(_)));
                 let dist_sq = pools
                     .positions
                     .get(id)
                     .map_or(f32::INFINITY, |p| p.distance_squared(dst_pos));
-                Some((id, is_fighting, dist_sq))
+                Some((id, is_fighting, dist_sq, soldiers))
             } else {
                 None
             }
@@ -373,13 +403,24 @@ pub fn rebalance_armies(nation: &mut NationState, pools: &mut UnitPools) {
         .collect();
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
 
-    for (id, _, _) in candidates.into_iter().take(move_count) {
+    let mut moved = 0usize;
+    for (id, _, _, soldiers) in candidates {
+        if moved >= move_count {
+            break;
+        }
+        let s = soldiers as usize;
+        if ((moved + s) as isize - move_count as isize).abs()
+            >= (move_count as isize - moved as isize).abs()
+        {
+            continue;
+        }
         pools.army_links.insert(id, ArmyLink::Army(dst_idx));
         pools.combat_states.insert(id, CombatState::Marching);
         pools.engage_origins.remove(id);
         pools.engage_timers.remove(id);
-        nation.armies[src_idx].current = nation.armies[src_idx].current.saturating_sub(1);
-        nation.armies[dst_idx].current = nation.armies[dst_idx].current.saturating_add(1);
+        nation.armies[src_idx].current = nation.armies[src_idx].current.saturating_sub(soldiers);
+        nation.armies[dst_idx].current = nation.armies[dst_idx].current.saturating_add(soldiers);
+        moved += s;
     }
 }
 
@@ -714,5 +755,41 @@ mod tests {
         map.region_mut(cutoff_reg).supplied = true;
         recompute_army_supply(&map, &mut nations, &pools);
         assert!(nations[0].armies[0].supplied);
+    }
+
+    #[test]
+    fn test_maniple_roster_recount_and_force_split_moves_whole_maniples() {
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        nations[0].armies[0].banner_world = vec2(100.0, 100.0);
+        nations[0].armies[1].banner_world = vec2(500.0, 100.0);
+        nations[0].armies[1].supplied = true;
+
+        // Three 4-soldier Maniples + one 2-soldier Maniple = 14 total soldiers in Army 0.
+        let m_far = pools.spawn_maniple(FactionId(0), vec2(110.0, 100.0), ArmyLink::Army(0), 4);
+        let m_mid = pools.spawn_maniple(FactionId(0), vec2(250.0, 100.0), ArmyLink::Army(0), 4);
+        let m_near_4 =
+            pools.spawn_maniple(FactionId(0), vec2(440.0, 100.0), ArmyLink::Army(0), 4);
+        let m_near_2 =
+            pools.spawn_maniple(FactionId(0), vec2(470.0, 100.0), ArmyLink::Army(0), 2);
+
+        recount_rosters(&mut nations, &pools);
+        assert_eq!(nations[0].pop_used, 14);
+        assert_eq!(nations[0].armies[0].current, 14);
+
+        // 50/50 of 14 = 7 target per Army -> moves closest maniples (2 + 4 = 6, since adding
+        // m_mid(+4) -> 10 would overshoot 7 further than 6).
+        set_force_split(&mut nations[0], 50, &mut pools);
+        recount_rosters(&mut nations, &pools);
+
+        assert_eq!(pools.army_links.get(m_near_2), Some(&ArmyLink::Army(1)));
+        assert_eq!(pools.army_links.get(m_near_4), Some(&ArmyLink::Army(1)));
+        assert_eq!(pools.army_links.get(m_mid), Some(&ArmyLink::Army(0)));
+        assert_eq!(pools.army_links.get(m_far), Some(&ArmyLink::Army(0)));
+        assert_eq!(nations[0].armies[0].current, 8);
+        assert_eq!(nations[0].armies[1].current, 6);
+        assert_eq!(nations[0].pop_used, 14);
     }
 }

@@ -1,8 +1,12 @@
 use coffeebean::toolkit::prelude::*;
 
+use crate::balance::{
+    MANIPLE_COL_SPACING, MANIPLE_FRONT_COLS, MANIPLE_ROW_SPACING, MANIPLE_SOLDIER_SIZE,
+    SOLDIER_MAX_HP, VISUAL_SOLDIERS_PER_POP,
+};
 use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
-use crate::sim::ecs::{ArmyLink, UnitPools};
+use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 use crate::ui::debug_overlay::army_centroid;
 use crate::ui::icons::IconAtlas;
 use crate::ui::selection::{HudSelection, OrderPulse};
@@ -188,10 +192,14 @@ pub fn select_army_in_rect(
         if a_idx >= counts.len() {
             continue;
         }
+        let soldiers = pools.alive_soldiers(id) as usize;
+        if soldiers == 0 {
+            continue;
+        }
         if let Some(&pos) = pools.positions.get(id)
             && world_rect.contains(pos)
         {
-            counts[a_idx] += 1;
+            counts[a_idx] += soldiers;
         }
     }
 
@@ -203,10 +211,8 @@ pub fn select_army_in_rect(
         .map(|(i, _)| i)
 }
 
-/// Draws Soldiers as solid faction-colored squares on land, or compact transport boats
-/// when embarked on `ShallowWater`/`DeepWater`. Flashes briefly white when hit, shows a
-/// subtle cyan outline during the post-landing disembark debuff, and adds a 1px cream
-/// outline around units in the selected player Army.
+/// Draws Roman Maniples as staggered, facing-aligned ranked formations on land,
+/// or compact transport galleys when embarked on `ShallowWater`/`DeepWater`.
 pub fn draw_units(
     map: &MapGrid,
     pools: &UnitPools,
@@ -217,16 +223,31 @@ pub fn draw_units(
     let flash_color = Color::from_rgba(255, 252, 235, 255);
     let hull_color = Color::from_rgba(44, 34, 24, 245);
     let wet_outline_color = Color::from_rgba(120, 215, 245, 220);
+    let time = get_time() as f32;
+    let visual_per_pop = VISUAL_SOLDIERS_PER_POP.max(1) as f32;
+    let dot_sz = MANIPLE_SOLDIER_SIZE;
+    let dot_half = dot_sz * 0.5;
+
     for (id, unit) in pools.units.iter() {
         let Some(&pos) = pools.positions.get(id) else {
             continue;
         };
-        let flashing = pools.hit_flashes.get(id).copied().unwrap_or(0.0) > 0.0;
-        let color = if flashing {
-            flash_color
-        } else {
-            accent_color(Some(unit.faction))
+        let Some(hp) = pools.health.get(id) else {
+            continue;
         };
+        if hp.hp <= 0.0 {
+            continue;
+        }
+
+        let max_visual =
+            ((hp.max_hp / SOLDIER_MAX_HP).round().max(1.0) * visual_per_pop).max(1.0) as u16;
+        let visual_alive =
+            ((hp.hp / SOLDIER_MAX_HP) * visual_per_pop)
+                .ceil()
+                .clamp(1.0, max_visual as f32) as u16;
+
+        let flashing = pools.hit_flashes.get(id).copied().unwrap_or(0.0) > 0.0;
+        let base_color = accent_color(Some(unit.faction));
         let embarked = map
             .world_to_cell(pos)
             .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
@@ -236,24 +257,99 @@ pub fn draw_units(
                 .is_some_and(|sel| pools.army_links.get(id) == Some(&ArmyLink::Army(sel)));
 
         if embarked {
-            // Compact transport boat: dark hull + faction sail pennant.
-            draw_rectangle(pos.x - 4.0, pos.y - 1.0, 8.0, 3.0, hull_color);
+            let color = if flashing { flash_color } else { base_color };
+            let scale = if visual_alive > 4 { 1.15 } else { 0.95 };
+            let hull_w = 10.0 * scale;
+            let hull_h = 3.5 * scale;
+            let sail_h = 4.5 * scale;
+            let sail_half = 3.2 * scale;
+            draw_rectangle(
+                pos.x - hull_w * 0.5,
+                pos.y - hull_h * 0.3,
+                hull_w,
+                hull_h,
+                hull_color,
+            );
             draw_triangle(
-                vec2(pos.x, pos.y - 5.0),
-                vec2(pos.x - 3.0, pos.y - 1.0),
-                vec2(pos.x + 3.0, pos.y - 1.0),
+                vec2(pos.x, pos.y - hull_h * 0.3 - sail_h),
+                vec2(pos.x - sail_half, pos.y - hull_h * 0.3),
+                vec2(pos.x + sail_half, pos.y - hull_h * 0.3),
                 color,
             );
             if selected {
-                draw_rectangle_lines(pos.x - 4.5, pos.y - 5.5, 9.0, 8.0, 1.0, outline_color);
+                draw_rectangle_lines(
+                    pos.x - hull_w * 0.5 - 1.0,
+                    pos.y - hull_h * 0.3 - sail_h - 1.0,
+                    hull_w + 2.0,
+                    hull_h + sail_h + 2.0,
+                    1.0,
+                    outline_color,
+                );
             }
+            continue;
+        }
+
+        let raw_facing = pools.facings.get(id).copied().unwrap_or(Vec2::X);
+        let forward = if raw_facing.length_squared() > 0.001 {
+            raw_facing.normalize()
         } else {
-            draw_rectangle(pos.x - 2.5, pos.y - 2.5, 5.0, 5.0, color);
-            if disembarking {
-                draw_rectangle_lines(pos.x - 3.5, pos.y - 3.5, 7.0, 7.0, 1.0, wet_outline_color);
-            } else if selected {
-                draw_rectangle_lines(pos.x - 3.0, pos.y - 3.0, 6.0, 6.0, 1.0, outline_color);
+            Vec2::X
+        };
+        let right = vec2(-forward.y, forward.x);
+
+        let cols = MANIPLE_FRONT_COLS.min(max_visual).max(1);
+        let active_rows = visual_alive.div_ceil(cols);
+
+        if disembarking || selected {
+            let frame_color = if disembarking {
+                wet_outline_color
+            } else {
+                outline_color
+            };
+            let hw = ((cols - 1) as f32 * MANIPLE_COL_SPACING + dot_sz) * 0.5 + 1.5;
+            let hd = ((active_rows - 1) as f32 * MANIPLE_ROW_SPACING + dot_sz) * 0.5 + 1.5;
+            let c0 = pos + forward * hd - right * hw;
+            let c1 = pos + forward * hd + right * hw;
+            let c2 = pos - forward * hd + right * hw;
+            let c3 = pos - forward * hd - right * hw;
+            draw_line(c0.x, c0.y, c1.x, c1.y, 1.0, frame_color);
+            draw_line(c1.x, c1.y, c2.x, c2.y, 1.0, frame_color);
+            draw_line(c2.x, c2.y, c3.x, c3.y, 1.0, frame_color);
+            draw_line(c3.x, c3.y, c0.x, c0.y, 1.0, frame_color);
+        }
+
+        let is_fighting = matches!(pools.combat_states.get(id), Some(CombatState::Fighting(_)));
+        let vel_len_sq = pools.velocities.get(id).map_or(0.0, |v| v.length_squared());
+
+        for s in 0..visual_alive {
+            let row = s / cols;
+            let col = s % cols;
+            let row_cols = if row + 1 == active_rows {
+                visual_alive - row * cols
+            } else {
+                cols
+            };
+            let mut col_off = (col as f32 - (row_cols - 1) as f32 * 0.5) * MANIPLE_COL_SPACING;
+            let mut row_off =
+                ((active_rows - 1) as f32 * 0.5 - row as f32) * MANIPLE_ROW_SPACING;
+            let h = (id.index.wrapping_mul(31) ^ (s as u32).wrapping_mul(17)) as f32;
+            if is_fighting {
+                row_off += (time * 16.0 + h).sin() * 0.85;
+                col_off += (time * 11.0 + h * 0.7).cos() * 0.45;
+            } else if vel_len_sq > 9.0 {
+                row_off += (time * 9.0 + h).sin() * 0.35;
             }
+
+            let s_pos = pos + right * col_off + forward * row_off;
+            let sub_flash = flashing && (row == 0 || ((s + id.index as u16) & 1 == 0));
+            let s_color = if sub_flash { flash_color } else { base_color };
+            draw_rectangle(
+                s_pos.x - dot_half,
+                s_pos.y - dot_half,
+                dot_sz,
+                dot_sz,
+                s_color,
+            );
         }
     }
 }

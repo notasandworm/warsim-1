@@ -3,7 +3,7 @@ use coffeebean::toolkit::prelude::{Rect, Vec2, vec2};
 use crate::balance::{
     BANNER_HOLD_RADIUS, BANNER_SETTLE_RADIUS, BANNER_SETTLE_SPEED_MULT, CHASE_ENGAGE_TIMEOUT,
     CHASE_ORIGIN_LEASH, HOLD_DEFEND_AGGRO_RADIUS, HOLD_DEFEND_LEASH_RADIUS,
-    HOLD_MARCH_AGGRO_RADIUS, HOLD_MARCH_DROP_RADIUS, MAX_CHASE_DISTANCE,
+    HOLD_MARCH_AGGRO_RADIUS, HOLD_MARCH_DROP_RADIUS, MANIPLE_FACING_TURN_RATE, MAX_CHASE_DISTANCE,
     MELEE_DISENGAGE_RANGE_MULT, SEPARATION_DIAMETER, SEPARATION_PUSH_STRENGTH,
     STARVING_DAMAGE_MULTIPLIER, STARVING_MOVE_SPEED_MULT, TARGET_ACQUIRE_STRIDE_TICKS,
     UNSUPPLIED_DAMAGE_MULTIPLIER,
@@ -324,7 +324,9 @@ pub fn step_micro_ai(
                             .unwrap_or_else(|| (Terrain::Plains, Terrain::Plains.props()));
                         let target_disembarking = !target_terrain.is_water()
                             && pools.disembark_debuff.get(target).is_some();
+                        let strength = pools.alive_soldiers(id).max(1) as f32;
                         let mut dmg = SOLDIER_ATTACK_DAMAGE
+                            * strength
                             * unit_props.damage_dealt_mult
                             * target_props.damage_taken_mult;
                         if unit_disembarking {
@@ -379,6 +381,34 @@ pub fn step_micro_ai(
         }
 
         let vel = desired_vel + sep;
+        let target_dir = match state {
+            CombatState::Engaging(t) | CombatState::Fighting(t) => pools
+                .positions
+                .get(t)
+                .map(|&tpos| (tpos - pos).normalize_or_zero())
+                .unwrap_or(Vec2::ZERO),
+            CombatState::Marching => {
+                if desired_vel.length_squared() > 4.0 {
+                    desired_vel.normalize()
+                } else if vel.length_squared() > 9.0 {
+                    vel.normalize()
+                } else {
+                    Vec2::ZERO
+                }
+            }
+        };
+        if target_dir.length_squared() > 0.01 {
+            let cur = pools.facings.get(id).copied().unwrap_or(Vec2::X);
+            let blend = (MANIPLE_FACING_TURN_RATE * dt).clamp(0.0, 1.0);
+            let next = cur.lerp(target_dir, blend);
+            let facing = if next.length_squared() > 0.001 {
+                next.normalize()
+            } else {
+                target_dir
+            };
+            pools.facings.insert(id, facing);
+        }
+
         let new_pos = slide_move(map, pos, vel * dt);
         combat.next_positions.push((id, new_pos, vel));
         combat.next_states.push((id, state));
@@ -418,6 +448,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(0)),
             supplied: true,
+            fort: false,
             stronghold_hp: 200.0,
             stronghold_max_hp: 200.0,
             mine_ramp: 0.0,
@@ -435,6 +466,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(1)),
             supplied: true,
+            fort: false,
             stronghold_hp: 200.0,
             stronghold_max_hp: 200.0,
             mine_ramp: 0.0,

@@ -1,6 +1,9 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::balance::{BUILD_ACTIVE_TRAIN_SPEED_MULT, PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC};
+use crate::balance::{
+    BUILD_ACTIVE_TRAIN_SPEED_MULT, FORT_BUILD_COST, FORT_BUILD_TIME_SEC, FORT_MAX_PER_NATION,
+    FORT_MIN_HOP_DISTANCE, FORT_UPKEEP_PER_SEC, PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC,
+};
 use crate::map::grid::{
     MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, RegionKind, accent_color,
 };
@@ -254,14 +257,15 @@ pub fn draw_province_panel(
     } else {
         0.0
     };
-    let hp_label = if reg.owner.is_some() && reg.stronghold_hp < reg.stronghold_max_hp - 0.5 {
-        format!(
-            "HP {:.0}/{:.0} (Regen)",
-            reg.stronghold_hp, reg.stronghold_max_hp
-        )
-    } else {
-        format!("HP {:.0}/{:.0}", reg.stronghold_hp, reg.stronghold_max_hp)
-    };
+    let hp_label =
+        if reg.owner.is_some() && reg.supplied && reg.stronghold_hp < reg.stronghold_max_hp - 0.5 {
+            format!(
+                "HP {:.0}/{:.0} (Regen)",
+                reg.stronghold_hp, reg.stronghold_max_hp
+            )
+        } else {
+            format!("HP {:.0}/{:.0}", reg.stronghold_hp, reg.stronghold_max_hp)
+        };
     let hp_text_w = ui.px(116.0).min(info_w * 0.55);
     draw_ui_text_in_rect(
         &hp_label,
@@ -354,7 +358,8 @@ pub fn draw_province_panel(
         Some(_) => "Port Site",
         None => "Inland",
     };
-    let infra_text = format!("Roads: {}  |  {}", road_status, port_status);
+    let fort_status = if reg.fort { "  |  Fort" } else { "" };
+    let infra_text = format!("Roads: {}  |  {}{}", road_status, port_status, fort_status);
     draw_ui_text_in_rect(
         &infra_text,
         Rect::new(inner_x, infra_y, info_w, ui.px(18.0)),
@@ -364,10 +369,10 @@ pub fn draw_province_panel(
         Some(fonts),
     );
 
-    // Right column: vertically stacked Road & Port icon buttons.
+    // Right column: vertically stacked Road, Port, and Fort icon buttons.
     let btn_x = inner_x + inner_w - actions_w;
-    let btn_h = ui.px(32.0);
-    let btn_gap = ui.px(8.0);
+    let btn_h = ui.px(28.0);
+    let btn_gap = ui.px(5.0);
 
     let road_queued = player.is_road_queued(region_id);
     let road_buildable = player.alive && map.is_road_buildable(region_id, player.faction);
@@ -529,5 +534,108 @@ pub fn draw_province_panel(
     }
     if port_rect.contains(input.mouse_pos) {
         tooltip.show(TooltipContent::titled("Build Port", theme.accent, port_tip), input);
+    }
+
+    let fort_rect = Rect::new(btn_x, body_y + (btn_h + btn_gap) * 2.0, actions_w, btn_h);
+    let fort_queued = player.is_fort_queued(region_id);
+    let fort_buildable = player.alive && map.is_fort_buildable(region_id, player.faction);
+    let (fort_label, fort_enabled, fort_tip) = if !is_owned {
+        (
+            "Fort".to_string(),
+            false,
+            "Capture this province to build a Frontier Fort.".to_string(),
+        )
+    } else if fort_queued {
+        (
+            "Cancel".to_string(),
+            player.alive,
+            "Fort queued. Click or press [F] to cancel.".to_string(),
+        )
+    } else if reg.kind == RegionKind::Capital {
+        (
+            "Capital".to_string(),
+            false,
+            "Your Capital already serves as a primary reinforcement hub.".to_string(),
+        )
+    } else if reg.fort {
+        (
+            "Built".to_string(),
+            false,
+            format!(
+                "Frontier Fort built ({:.1}g/s upkeep): spawns reinforcements nearer the front and fortifies Stronghold HP.",
+                FORT_UPKEEP_PER_SEC
+            ),
+        )
+    } else if !reg.supplied {
+        (
+            "No Supply".to_string(),
+            false,
+            "Requires a supplied province connected to your Capital or a linked Port.".to_string(),
+        )
+    } else if map.owned_fort_count(player.faction) >= FORT_MAX_PER_NATION {
+        (
+            "Max Forts".to_string(),
+            false,
+            format!(
+                "Maximum of {} Frontier Forts per nation reached.",
+                FORT_MAX_PER_NATION
+            ),
+        )
+    } else if map.is_fort_too_close_to_hub(region_id, player.faction) {
+        (
+            "Too Close".to_string(),
+            false,
+            format!(
+                "Too close to your Capital or another Fort (must be at least {} regions away).",
+                FORT_MIN_HOP_DISTANCE
+            ),
+        )
+    } else if !player.has_pending_builds() && player.gold >= FORT_BUILD_COST {
+        let train_note = if BUILD_ACTIVE_TRAIN_SPEED_MULT <= 0.0 {
+            "Pauses soldier auto-training until completed."
+        } else {
+            "Slows soldier auto-training while building."
+        };
+        (
+            format!("{:.0}g", FORT_BUILD_COST),
+            fort_buildable,
+            format!(
+                "Build Frontier Fort on R{} ({:.0}g, {:.0}s, {:.1}g/s upkeep): forward spawn hub & 300 Stronghold HP. Razed if captured. {}",
+                reg.id, FORT_BUILD_COST, FORT_BUILD_TIME_SEC, FORT_UPKEEP_PER_SEC, train_note
+            ),
+        )
+    } else {
+        (
+            format!("Q {:.0}g", FORT_BUILD_COST),
+            fort_buildable,
+            format!(
+                "Queue Frontier Fort on R{} ({:.0}g, {:.0}s, {:.1}g/s upkeep). Pauses training while saving Gold; slows training while building.",
+                reg.id, FORT_BUILD_COST, FORT_BUILD_TIME_SEC, FORT_UPKEEP_PER_SEC
+            ),
+        )
+    };
+    let fort_style = if fort_queued {
+        &theme.button_primary
+    } else {
+        &theme.button
+    };
+    let fort_resp = draw_action_icon_button(
+        fort_rect,
+        IconId::StanceHold,
+        &fort_label,
+        "[F]",
+        fort_style,
+        fort_enabled,
+        input,
+        ui,
+        icons,
+        fonts,
+        theme,
+    );
+    if fort_resp.clicked {
+        commands.push(HudCommand::BuildFort { region_id });
+    }
+    if fort_rect.contains(input.mouse_pos) {
+        tooltip.show(TooltipContent::titled("Build Fort", theme.accent, fort_tip), input);
     }
 }

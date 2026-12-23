@@ -56,10 +56,11 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Armies can cross `ShallowWater` and `DeepWater` freely as transport boats (no Port required to launch an invasion). High water path costs (`26` / `36` vs. `Plains: 10`) naturally prefer land detours around small bays and cross open water when shorter overall.
   * Stepping from water onto land applies a **`3.5s` `disembark_debuff`** (tracked via sparse set `UnitPools::disembark_debuff`): **`0.75x` move speed**, **`0.75x` damage dealt**, and **`1.35x` damage taken** while landing.
   * Landing on land inside a **friendly region with a built Port** immediately clears `disembark_debuff`.
-* **Ports (`150 Gold`, `60.0s`, `[P]`) & Unified FIFO Build Queue:**
+* **Ports (`150 Gold`, `24.0s`, `[P]`), Frontier Forts (`180 Gold`, `28.0s`, `[F]`) & Unified FIFO Build Queue:**
   * Every coastal region receives an orthogonal `PortSite` (independent of `RegionKind`, so Capitals and Mines can also have Ports).
   * A Port can be built on **any owned coastal region, even when unsupplied**, so players can build home and beachhead Ports in either order to establish Port-to-Port overseas Supply across a shared `WaterBodyId`.
-  * `Pave Road` (`40 Gold`, `5.0s`, `[B]`) and `Build Port` (`150 Gold`, `60.0s`, `[P]`) share a unified FIFO `BuildOrder` queue. Soldier auto-training pauses 100% while saving Gold for a queued order; once Gold covers the front order, Gold is deducted upfront, its construction timer ticks down, and Soldier auto-training runs at **0.35x** speed (`BUILD_ACTIVE_TRAIN_SPEED_MULT`) until built. Repeating the hotkey or clicking cancel refunds 100% Gold for an active build; orders that lose ownership or become unbuildable are pruned and any paid Gold for an active build is forfeited.
+  * A **Frontier Fort** can be built on any **owned, supplied, non-Capital** region at least **2 regions away** from your Capital or another Fort (max **3** Forts per nation). It raises that province's Stronghold max HP to **300**, acts as a **forward spawn hub** (reinforcements spawn at whichever supplied Capital or Fort is nearest to the target Army's Banner), costs **1.5 Gold/s** in upkeep, and is **razed if captured**.
+  * `Pave Road` (`40 Gold`, `5.0s`, `[B]`), `Build Port` (`150 Gold`, `24.0s`, `[P]`), and `Build Fort` (`180 Gold`, `28.0s`, `[F]`) share a unified FIFO `BuildOrder` queue. Soldier auto-training pauses 100% while saving Gold for a queued order; once Gold covers the front order, Gold is deducted upfront, its construction timer ticks down, and Soldier auto-training runs at **0.35x** speed (`BUILD_ACTIVE_TRAIN_SPEED_MULT`) until built. Repeating the hotkey or clicking cancel refunds 100% Gold for an active build; orders that lose ownership or become unbuildable are pruned and any paid Gold for an active build is forfeited.
 * **Road Blueprints (`40 Gold`, `5.0s`, `[B]`):**
   * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. At match start, only blueprint cells strictly inside Capital regions begin paved; neighboring regions stay unpaved until claimed and paved individually.
   * Paving a region only stamps `TileOverlay::Road` on blueprint cells inside that region (stopping cleanly at the border, and granting road speed/pathing bonuses only on paved cells). Unbuilt blueprint cells are hidden in normal gameplay and viewable via the `[F3]` debug overlay.
@@ -111,7 +112,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Instead of managing per-unit-type counts, your two Armies share a **Force Split Ratio** (`100/0`, `75/25`, `50/50`, `25/75`, `0/100`).
   * Matches start at **`100/0`** so all initial recruits reinforce Army 1 and march directly to its rally point instead of idling at the Capital. Deploying the idle second Army out of the Capital automatically switches a `100/0` or `0/100` split to **`50/50`**.
   * Changing the ratio **immediately reassigns** excess live Soldiers from the over-allocated Army to the other Army, prioritizing non-fighting soldiers closest to the receiving Army's Banner (as long as the receiving Army is supplied).
-  * Capital auto-training continuously spawns small squads (`4` Soldiers every `0.45s`) and routes them to whichever supplied Army is below its target share.
+  * Auto-training continuously spawns Roman Maniples (`4` Soldiers per simulated Maniple every `0.45s`, rendered with a **3x** visual multiplier as ranked `4x3` blocks) at the supplied Capital or Frontier Fort closest to the receiving Army's Banner. Battered nearby Maniples of the same Army periodically merge to keep entity counts bounded.
 * **Unsupplied Army Penalties & Two-Stage Encirclement:**
   * An Army is **supplied** only if **both** its Banner region and its **dominant live unit region** are in an owned supplied region, or in a neutral/enemy region adjacent to at least one owned supplied region. Cutting off the region a marching Army physically occupies immediately marks it **Cut Off**.
   * Each Army carries **`8.0s`** of **Supply Reserve** (refilling at `2.0x` rate while supplied).
@@ -130,8 +131,8 @@ All tuning constants live in `src/map/types_terrain.rs`:
 
 ## 5. Combat Unit & Micro AI
 
-### Single Universal Unit: Soldier
-All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage, `50` move speed, `12` attack range, `0.80s` cooldown, `76` max aggro radius, `6` Gold per unit). Tactical depth comes from positioning, force split, bridge chokepoints, and supply cutoffs rather than rock-paper-scissors unit counters.
+### Single Universal Unit: Soldier (Simulated as Roman Maniples)
+All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage per soldier, `50` move speed, `16` maniple attack range, `0.80s` cooldown, `76` max aggro radius, `6` Gold per soldier). Every `4` trained soldiers form 1 simulated **Roman Maniple** entity whose damage, siege power, upkeep, pop count, and visual rank size scale with live soldier HP. Tactical depth comes from positioning, force split, bridge chokepoints, Frontier Forts, and supply cutoffs rather than rock-paper-scissors unit counters.
 
 ### Micro AI (3-State Native Rust `enum` FSM in `src/sim/ai/micro.rs`)
 * **`Marching`:** Follow the assigned Army Banner's flow field toward the target cell (skipping aggro scans while the Army's `2.0s` move-order disengage timer is active).

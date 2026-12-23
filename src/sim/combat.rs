@@ -1,7 +1,8 @@
 use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2};
 
 use crate::balance::{
-    CAPITAL_MAX_HP, DEFAULT_STRONGHOLD_MAX_HP, SIEGE_DPS_CAP, SIEGE_DPS_PER_UNIT, SIEGE_RADIUS,
+    CAPITAL_MAX_HP, DEFAULT_STRONGHOLD_MAX_HP, MANIPLE_MERGE_RADIUS, MANIPLE_MERGE_STRIDE_TICKS,
+    SIEGE_DPS_CAP, SIEGE_DPS_PER_UNIT, SIEGE_RADIUS, SOLDIER_MAX_HP,
     STARVING_ATTRITION_HP_PER_SEC, STARVING_SIEGE_MULTIPLIER, STRONGHOLD_CAPTURE_HP_RATIO,
     STRONGHOLD_REGEN_DURATION, SUPPLY_RESERVE_MAX_SEC, SUPPLY_RESERVE_REFILL_RATE,
     UNSUPPLIED_SIEGE_MULTIPLIER, UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT,
@@ -12,10 +13,10 @@ use crate::map::grid::{FactionId, MapGrid, RegionKind};
 use crate::map::types_terrain::DISEMBARK_DEBUFF_DURATION;
 use crate::sim::ai::{resolve_intercept_orders, step_micro_ai};
 use crate::sim::army::{NationState, recompute_army_supply};
-use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
+use crate::sim::ecs::{ArmyLink, CombatState, UnitPools, alive_soldiers_from_hp};
 use crate::sim::events::GameEvent;
 
-const SEP_GRID_CELL: f32 = 12.0;
+const SEP_GRID_CELL: f32 = 16.0;
 const TARGET_GRID_CELL: f32 = 96.0;
 const HIT_FLASH_DURATION: f32 = 0.09;
 
@@ -126,7 +127,7 @@ pub fn step_combat(
         let Some(&unit) = pools.units.get(id) else {
             continue;
         };
-        let aabb = Rect::new(pos.x - 4.0, pos.y - 4.0, 8.0, 8.0);
+        let aabb = Rect::new(pos.x - 6.0, pos.y - 6.0, 12.0, 12.0);
         combat.sep_grid.insert(id, aabb);
         let fi = unit.faction.index();
         if fi < MAX_FACTIONS {
@@ -187,7 +188,8 @@ pub fn step_combat(
                 .and_then(|n| n.armies.get(a_idx))
                 .is_some_and(|a| a.is_starving());
             if starving && let Some(hp) = pools.health.get_mut(id) {
-                hp.hp -= attrition;
+                let alive = alive_soldiers_from_hp(hp.hp).max(1) as f32;
+                hp.hp -= attrition * alive;
                 if hp.hp <= 0.0 {
                     pools.queue_despawn(id);
                 }
@@ -195,6 +197,11 @@ pub fn step_combat(
         }
     }
     pools.flush_despawns();
+
+    // 4b. Periodically merge battered nearby Maniples of the same Army to cap straggler bloat.
+    if combat.tick.is_multiple_of(MANIPLE_MERGE_STRIDE_TICKS) {
+        merge_wounded_maniples(pools, combat);
+    }
 
     // 5. Stronghold siege, capture (30% HP reset), and 20s regen when supplied and clear.
     let region_count = map.regions.len();
@@ -209,6 +216,10 @@ pub fn step_combat(
         let Some(&pos) = pools.positions.get(id) else {
             continue;
         };
+        let soldiers = pools.alive_soldiers(id);
+        if soldiers == 0 {
+            continue;
+        }
         let Some(rid) = map.region_at_world(pos) else {
             continue;
         };
@@ -241,8 +252,8 @@ pub fn step_combat(
                         _ => 1.0,
                     };
                     combat.besiegers[rid as usize][fi] =
-                        combat.besiegers[rid as usize][fi].saturating_add(1);
-                    combat.besieger_weight[rid as usize][fi] += siege_mult;
+                        combat.besiegers[rid as usize][fi].saturating_add(soldiers);
+                    combat.besieger_weight[rid as usize][fi] += soldiers as f32 * siege_mult;
                 }
             }
         }
@@ -277,6 +288,7 @@ pub fn step_combat(
                     DEFAULT_STRONGHOLD_MAX_HP
                 };
                 reg.owner = Some(new_owner);
+                reg.fort = false;
                 reg.stronghold_max_hp = max_hp;
                 reg.stronghold_hp = max_hp * STRONGHOLD_CAPTURE_HP_RATIO;
                 reg.mine_ramp = 0.0;
@@ -309,6 +321,100 @@ pub fn step_combat(
         recompute_army_supply(map, nations, pools);
         events.send(GameEvent::SupplyUpdated);
     }
+}
+
+pub(crate) fn merge_wounded_maniples(pools: &mut UnitPools, combat: &mut CombatWorld) {
+    let radius_sq = MANIPLE_MERGE_RADIUS * MANIPLE_MERGE_RADIUS;
+    for i in 0..combat.live_ids.len() {
+        let a = combat.live_ids[i];
+        if !pools.allocator.is_alive(a) {
+            continue;
+        }
+        let Some(hp_a) = pools.health.get(a).copied() else {
+            continue;
+        };
+        if hp_a.max_hp <= SOLDIER_MAX_HP + 1.0
+            || hp_a.hp <= 0.0
+            || hp_a.hp >= hp_a.max_hp - 0.5
+        {
+            continue;
+        }
+        if pools.combat_states.get(a) != Some(&CombatState::Marching) {
+            continue;
+        }
+        let Some(unit_a) = pools.units.get(a).copied() else {
+            continue;
+        };
+        let fi = unit_a.faction.index();
+        if fi >= MAX_FACTIONS {
+            continue;
+        }
+        let Some(link_a) = pools.army_links.get(a).copied() else {
+            continue;
+        };
+        let Some(pos_a) = pools.positions.get(a).copied() else {
+            continue;
+        };
+
+        combat.query_buf.clear();
+        let search = Rect::new(
+            pos_a.x - MANIPLE_MERGE_RADIUS,
+            pos_a.y - MANIPLE_MERGE_RADIUS,
+            MANIPLE_MERGE_RADIUS * 2.0,
+            MANIPLE_MERGE_RADIUS * 2.0,
+        );
+        combat.target_grids[fi].query_aabb(search, &mut combat.query_buf);
+
+        let mut merged_hp = hp_a.hp;
+        for &b in &combat.query_buf {
+            if b == a || !pools.allocator.is_alive(b) {
+                continue;
+            }
+            if pools.army_links.get(b) != Some(&link_a)
+                || pools.combat_states.get(b) != Some(&CombatState::Marching)
+            {
+                continue;
+            }
+            let Some(hp_b) = pools.health.get(b).copied() else {
+                continue;
+            };
+            if hp_b.max_hp <= SOLDIER_MAX_HP + 1.0
+                || hp_b.hp <= 0.0
+                || hp_b.hp >= hp_b.max_hp - 0.5
+            {
+                continue;
+            }
+            if merged_hp + hp_b.hp > hp_a.max_hp + 0.01 {
+                continue;
+            }
+            let Some(pos_b) = pools.positions.get(b).copied() else {
+                continue;
+            };
+            if pos_a.distance_squared(pos_b) > radius_sq {
+                continue;
+            }
+
+            merged_hp = (merged_hp + hp_b.hp).min(hp_a.max_hp);
+            if let Some(hp_mut) = pools.health.get_mut(b) {
+                hp_mut.hp = 0.0;
+            }
+            if let Some(&debuff_b) = pools.disembark_debuff.get(b) {
+                let cur = pools.disembark_debuff.get(a).copied().unwrap_or(0.0);
+                pools.disembark_debuff.insert(a, cur.max(debuff_b));
+            }
+            pools.queue_despawn(b);
+            if merged_hp >= hp_a.max_hp - 0.5 {
+                break;
+            }
+        }
+
+        if merged_hp > hp_a.hp
+            && let Some(hp_mut) = pools.health.get_mut(a)
+        {
+            hp_mut.hp = merged_hp;
+        }
+    }
+    pools.flush_despawns();
 }
 
 #[cfg(test)]
@@ -635,6 +741,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(0)),
             supplied: true,
+            fort: false,
             stronghold_hp: 200.0,
             stronghold_max_hp: 200.0,
             mine_ramp: 0.0,
@@ -808,6 +915,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(0)),
             supplied: true,
+            fort: false,
             stronghold_hp: 200.0,
             stronghold_max_hp: 200.0,
             mine_ramp: 0.0,
@@ -825,6 +933,7 @@ mod tests {
             kind: RegionKind::Standard,
             owner: None,
             supplied: false,
+            fort: false,
             stronghold_hp: 60.0,
             stronghold_max_hp: 60.0,
             mine_ramp: 0.0,
@@ -1055,6 +1164,7 @@ mod tests {
             kind: RegionKind::Standard,
             owner: Some(FactionId(0)),
             supplied: true,
+            fort: false,
             stronghold_hp: 100.0,
             stronghold_max_hp: 100.0,
             mine_ramp: 0.0,
@@ -1294,5 +1404,232 @@ mod tests {
         assert!(!pools.allocator.is_alive(u1));
         pools.audit_no_leaks();
         flat_pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_maniple_combat_dps_scales_with_alive_soldiers_and_starvation_drains_per_soldier() {
+        let (mut map, mut nations) = make_flat_combat_map(20, 12);
+        // Add an adjacent Faction 1 Capital region connected to R0 so Faction 1 is 1-hop supplied in R0.
+        map.regions.push(crate::map::grid::Region {
+            id: 1,
+            center_cell: (18, 6),
+            center_world: map.cell_to_world_center(18, 6),
+            kind: RegionKind::Capital,
+            owner: Some(FactionId(1)),
+            supplied: true,
+            fort: false,
+            stronghold_hp: 200.0,
+            stronghold_max_hp: 200.0,
+            mine_ramp: 0.0,
+            cell_count: 1,
+            landmass_id: 0,
+            is_coastal: false,
+            coastal_water_bodies: Vec::new(),
+            port: None,
+            connections: vec![crate::map::grid::RegionConnection {
+                neighbor: 0,
+                kind: crate::map::grid::ConnectionKind::Land,
+            }],
+        });
+        map.regions[0]
+            .connections
+            .push(crate::map::grid::RegionConnection {
+                neighbor: 1,
+                kind: crate::map::grid::ConnectionKind::Land,
+            });
+        map.nation_count = 2;
+        nations.push(NationState {
+            faction: FactionId(1),
+            alive: nations[0].alive,
+            capital_region: 1,
+            gold: 0.0,
+            last_gross_income_per_sec: 0.0,
+            last_upkeep_per_sec: 0.0,
+            last_income_per_sec: 0.0,
+            pop_cap: 40,
+            pop_used: 0,
+            armies: vec![crate::sim::army::Army {
+                id: 0,
+                order: crate::sim::army::ArmyOrder::Region(0),
+                stance: crate::sim::army::ArmyStance::Hold,
+                banner_region: 0,
+                banner_world: nations[0].armies[0].banner_world,
+                banner_cell: nations[0].armies[0].banner_cell,
+                current: 0,
+                supplied: true,
+                supply_reserve_sec: crate::balance::SUPPLY_RESERVE_MAX_SEC,
+                disengage_timer: 0.0,
+                intercept_repath_timer: 0.0,
+                flow_dirty: false,
+                flow_field: crate::map::flow_field::FlowField::empty(map.width, map.height, 0),
+            }],
+            split_a1_pct: 100,
+            reserve: 0,
+            train_cooldown: 0.0,
+            active_build: None,
+            build_queue: std::collections::VecDeque::new(),
+        });
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        let center = map.cell_to_world_center(10, 6);
+        let m4 = pools.spawn_maniple(FactionId(0), center - vec2(4.0, 0.0), ArmyLink::Army(0), 4);
+        let m2 = pools.spawn_maniple(FactionId(1), center + vec2(4.0, 0.0), ArmyLink::Army(0), 2);
+        pools.combat_states.insert(m4, CombatState::Fighting(m2));
+        pools.combat_states.insert(m2, CombatState::Fighting(m4));
+
+        step_combat(
+            0.05,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+
+        let m4_lost = 4.0 * SOLDIER_MAX_HP_REF - pools.health.get(m4).unwrap().hp;
+        let m2_lost = 2.0 * SOLDIER_MAX_HP_REF - pools.health.get(m2).unwrap().hp;
+        let atk = crate::sim::ecs::SOLDIER_ATTACK_DAMAGE;
+        assert!(
+            (m2_lost - 4.0 * atk).abs() < 0.05,
+            "4-soldier maniple should deal 4x attack damage (got {m2_lost})"
+        );
+        assert!(
+            (m4_lost - 2.0 * atk).abs() < 0.05,
+            "2-soldier maniple should deal 2x attack damage (got {m4_lost})"
+        );
+
+        // Starving 3-soldier maniple drains 3x per-soldier attrition per second.
+        let mut starve_pools = UnitPools::new();
+        let mut starve_combat = CombatWorld::new(map.world_width(), map.world_height());
+        map.region_mut(0).owner = Some(FactionId(1));
+        map.region_mut(0).supplied = false;
+        nations[0].armies[0].supplied = false;
+        nations[0].armies[0].supply_reserve_sec = 0.0;
+        let m3 = starve_pools.spawn_maniple(FactionId(0), center, ArmyLink::Army(0), 3);
+        let dt = 0.1;
+        step_combat(
+            dt,
+            &mut map,
+            &mut nations,
+            &mut starve_pools,
+            &mut starve_combat,
+            &mut events,
+        );
+        let expected_drain = 3.0 * crate::balance::STARVING_ATTRITION_HP_PER_SEC * dt;
+        let actual_drain = 3.0 * SOLDIER_MAX_HP_REF - starve_pools.health.get(m3).unwrap().hp;
+        assert!(
+            (actual_drain - expected_drain).abs() < 0.05,
+            "3-soldier starving maniple drain={actual_drain}, expected={expected_drain}"
+        );
+        starve_pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_wounded_maniples_merge_locally_preserving_hp_and_respecting_capacity() {
+        let (mut map, mut nations) = make_flat_combat_map(24, 16);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        let anchor = map.cell_to_world_center(12, 8);
+        nations[0].armies[0].banner_world = anchor;
+        nations[0].armies[0].banner_cell = (12, 8);
+
+        // Two 2/4 maniples of Army 0 within merge radius -> merge into one 4/4 maniple.
+        let a = pools.spawn_maniple(FactionId(0), anchor + vec2(-6.0, 0.0), ArmyLink::Army(0), 2);
+        let b = pools.spawn_maniple(FactionId(0), anchor + vec2(6.0, 0.0), ArmyLink::Army(0), 2);
+        // Third 3/4 maniple of Army 0 cannot fit cleanly into 4/4, and Army 1 stays separate.
+        let c = pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, 8.0), ArmyLink::Army(0), 3);
+        let other_army =
+            pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, -8.0), ArmyLink::Army(1), 2);
+
+        let before_pop: u16 = pools
+            .units
+            .iter()
+            .map(|(id, _)| pools.alive_soldiers(id))
+            .sum();
+        assert_eq!(before_pop, 9);
+        assert_eq!(pools.units.len(), 4);
+
+        for _ in 0..crate::balance::MANIPLE_MERGE_STRIDE_TICKS {
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+
+        let after_pop: u16 = pools
+            .units
+            .iter()
+            .map(|(id, _)| pools.alive_soldiers(id))
+            .sum();
+        assert_eq!(after_pop, 9, "merging must conserve total live soldiers");
+        assert_eq!(
+            pools.units.len(),
+            3,
+            "the two 2/4 Army 0 maniples must merge while leaving the 3/4 and Army 1 intact"
+        );
+        assert!(pools.allocator.is_alive(c));
+        assert!(pools.allocator.is_alive(other_army));
+        assert!(pools.allocator.is_alive(a) ^ pools.allocator.is_alive(b));
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_capturing_fort_razes_it_and_resets_stronghold_hp() {
+        let mut map = generate_map(19);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        let cap0 = nations[0].capital_region;
+        let target = map
+            .navigable_neighbors(cap0)
+            .find(|&n| map.region(n).owner.is_none() && map.region(n).kind != RegionKind::Capital)
+            .expect("capital has a non-capital neighbor");
+        map.region_mut(target).owner = Some(FactionId(1));
+        assert_eq!(map.build_fort_for_region(target), 1);
+        assert!(map.region(target).fort);
+        assert_eq!(
+            map.region(target).stronghold_max_hp,
+            crate::balance::FORT_STRONGHOLD_MAX_HP
+        );
+
+        let center = map.region(target).center_world;
+        move_banner(&mut nations[0], 0, target, &map);
+        pools.spawn_maniple(FactionId(0), center + vec2(-6.0, 0.0), ArmyLink::Army(0), 4);
+        pools.spawn_maniple(FactionId(0), center + vec2(6.0, 0.0), ArmyLink::Army(0), 4);
+
+        for _ in 0..800 {
+            if map.region(target).owner == Some(FactionId(0)) {
+                break;
+            }
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+
+        let reg = map.region(target);
+        assert_eq!(reg.owner, Some(FactionId(0)));
+        assert!(!reg.fort, "frontier fort must be razed when captured");
+        assert_eq!(reg.stronghold_max_hp, DEFAULT_STRONGHOLD_MAX_HP);
+        assert!(
+            (reg.stronghold_hp - DEFAULT_STRONGHOLD_MAX_HP * STRONGHOLD_CAPTURE_HP_RATIO).abs()
+                < 2.0
+        );
+        pools.audit_no_leaks();
     }
 }

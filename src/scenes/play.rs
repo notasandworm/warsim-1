@@ -8,7 +8,7 @@ use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, RmbOrderTarget, resolve_rmb_target, update_macro_ai};
 use crate::sim::army::{
     ArmyOrder, ArmyStance, NationState, auto_split_on_deploy, init_nations, move_banner_to_world,
-    order_intercept, recount_rosters, resolve_intercept_spot, set_faction_stance, set_force_split,
+    order_intercept, resolve_intercept_spot, set_faction_stance, set_force_split,
     shift_force_split, toggle_army_stance,
 };
 use crate::sim::combat::{CombatWorld, step_combat};
@@ -220,6 +220,9 @@ impl PlayScene {
                 HudCommand::BuildPort { region_id } => {
                     self.toggle_or_build_port(region_id);
                 }
+                HudCommand::BuildFort { region_id } => {
+                    self.toggle_or_build_fort(region_id);
+                }
                 HudCommand::CancelFrontBuildOrder => {
                     self.nations[PLAYER_FACTION].cancel_front_build_order();
                 }
@@ -283,6 +286,16 @@ impl PlayScene {
         )
     }
 
+    fn fort_target_region(&self) -> Option<RegionId> {
+        let player = &self.nations[PLAYER_FACTION];
+        resolve_build_target_region(
+            self.hud_state.selection,
+            self.hovered_region,
+            player,
+            |rid| self.map.is_fort_buildable(rid, player.faction),
+        )
+    }
+
     fn toggle_or_build_road(&mut self, region_id: RegionId) -> bool {
         let player = &mut self.nations[PLAYER_FACTION];
         if !player.alive {
@@ -311,6 +324,21 @@ impl PlayScene {
             return false;
         }
         player.toggle_port_queue(region_id)
+    }
+
+    fn toggle_or_build_fort(&mut self, region_id: RegionId) -> bool {
+        let player = &mut self.nations[PLAYER_FACTION];
+        if !player.alive {
+            return false;
+        }
+        if player.is_fort_queued(region_id) {
+            player.toggle_fort_queue(region_id);
+            return true;
+        }
+        if !self.map.is_fort_buildable(region_id, player.faction) {
+            return false;
+        }
+        player.toggle_fort_queue(region_id)
     }
 }
 
@@ -403,6 +431,12 @@ impl Scene<GameCtx> for PlayScene {
                 && let Some(region_id) = self.port_target_region()
             {
                 self.toggle_or_build_port(region_id);
+            }
+
+            if ctx.input.consume_pressed(GameAction::BuildFort)
+                && let Some(region_id) = self.fort_target_region()
+            {
+                self.toggle_or_build_fort(region_id);
             }
 
             if ctx.input.consume_pressed(GameAction::OrderBanner)
@@ -529,7 +563,6 @@ impl Scene<GameCtx> for PlayScene {
             return;
         }
 
-        recount_rosters(&mut self.nations, &self.pools);
         let any_built = update_economy(
             fixed_dt,
             &mut self.map,

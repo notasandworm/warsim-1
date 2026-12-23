@@ -20,7 +20,7 @@ const DECK_LOGICAL_H: f32 = 122.0;
 const DECK_GAP_LOGICAL: f32 = 2.0;
 
 const INSPECTOR_LOGICAL_W: f32 = 430.0;
-const INSPECTOR_LOGICAL_H: f32 = 136.0;
+const INSPECTOR_LOGICAL_H: f32 = 154.0;
 
 pub struct HudResult {
     pub commands: Vec<HudCommand>,

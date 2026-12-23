@@ -249,7 +249,7 @@ pub fn draw_world_labels(
         let is_selected = selection.province() == Some(region.id);
         let show = match region.kind {
             RegionKind::Capital | RegionKind::Mine => true,
-            RegionKind::Standard => is_hovered || is_selected || show_standard_labels,
+            RegionKind::Standard => region.fort || is_hovered || is_selected || show_standard_labels,
         };
         if !show {
             continue;
@@ -274,6 +274,12 @@ pub fn draw_world_labels(
                         ui.font(11.0),
                         Color::from_rgba(255, 168, 108, 255),
                     )
+                } else if region.fort {
+                    (
+                        format!("MINE {} [F]", region.id),
+                        ui.font(11.0),
+                        Color::from_rgba(246, 224, 150, 255),
+                    )
                 } else {
                     (
                         format!("MINE {}", region.id),
@@ -282,15 +288,33 @@ pub fn draw_world_labels(
                     )
                 }
             }
-            RegionKind::Standard => (
-                format!("R{}", region.id),
-                ui.font(11.0),
-                if is_selected {
-                    Color::from_rgba(255, 240, 175, 255)
+            RegionKind::Standard => {
+                if region.fort {
+                    if region.owner.is_some() && !region.supplied {
+                        (
+                            format!("FORT {} CUT", region.id),
+                            ui.font(11.0),
+                            Color::from_rgba(255, 168, 108, 255),
+                        )
+                    } else {
+                        (
+                            format!("FORT {}", region.id),
+                            ui.font(11.5),
+                            Color::from_rgba(232, 218, 168, 255),
+                        )
+                    }
                 } else {
-                    Color::from_rgba(240, 236, 224, 245)
-                },
-            ),
+                    (
+                        format!("R{}", region.id),
+                        ui.font(11.0),
+                        if is_selected {
+                            Color::from_rgba(255, 240, 175, 255)
+                        } else {
+                            Color::from_rgba(240, 236, 224, 245)
+                        },
+                    )
+                }
+            }
         };
 
         let dims = fonts.measure_text(&label, font_size);

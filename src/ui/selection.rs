@@ -189,6 +189,9 @@ pub enum HudCommand {
     BuildPort {
         region_id: RegionId,
     },
+    BuildFort {
+        region_id: RegionId,
+    },
     CancelFrontBuildOrder,
     PanCameraTo(Vec2),
     ToggleNationsCollapsed,
@@ -226,20 +229,24 @@ pub fn compute_army_breakdown(
         if pools.army_links.get(id) != Some(&ArmyLink::Army(army_idx)) {
             continue;
         }
+        let soldiers = pools.alive_soldiers(id) as usize;
+        if soldiers == 0 {
+            continue;
+        }
         let embarked = pools
             .positions
             .get(id)
             .and_then(|&pos| map.world_to_cell(pos))
             .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
         if embarked {
-            breakdown.embarked += 1;
+            breakdown.embarked += soldiers;
             continue;
         }
         match pools.combat_states.get(id).copied() {
             Some(CombatState::Engaging(_)) | Some(CombatState::Fighting(_)) => {
-                breakdown.fighting += 1;
+                breakdown.fighting += soldiers;
             }
-            Some(CombatState::Marching) | None => breakdown.marching += 1,
+            Some(CombatState::Marching) | None => breakdown.marching += soldiers,
         }
     }
     breakdown

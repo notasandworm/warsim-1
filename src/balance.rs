@@ -12,6 +12,11 @@ pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const ROAD_BUILD_TIME_SEC: f32 = 5.0;
 pub const PORT_BUILD_COST: f32 = 150.0;
 pub const PORT_BUILD_TIME_SEC: f32 = 24.0;
+pub const FORT_BUILD_COST: f32 = 180.0;
+pub const FORT_BUILD_TIME_SEC: f32 = 28.0;
+pub const FORT_UPKEEP_PER_SEC: f32 = 1.5;
+pub const FORT_MAX_PER_NATION: usize = 3;
+pub const FORT_MIN_HOP_DISTANCE: u32 = 2;
 /// Soldier auto-training speed multiplier while an active build timer is counting down.
 /// Saving Gold for a queued build still pauses training 100%; set to 0.0 for full pause during construction.
 pub const BUILD_ACTIVE_TRAIN_SPEED_MULT: f32 = 0.35;
@@ -37,11 +42,19 @@ pub const INTERCEPT_REPATH_COOLDOWN: f32 = 0.5;
 // --- Soldier & Micro Combat ---
 
 pub const SQUAD_SIZE: u16 = 4;
+pub const VISUAL_SOLDIERS_PER_POP: u16 = 3;
+pub const MANIPLE_FRONT_COLS: u16 = 4;
+pub const MANIPLE_SOLDIER_SIZE: f32 = 2.4;
+pub const MANIPLE_COL_SPACING: f32 = 3.2;
+pub const MANIPLE_ROW_SPACING: f32 = 3.0;
+pub const MANIPLE_FACING_TURN_RATE: f32 = 8.0;
+pub const MANIPLE_MERGE_RADIUS: f32 = 28.0;
+pub const MANIPLE_MERGE_STRIDE_TICKS: u64 = 30;
 pub const SOLDIER_COST: f32 = 6.0;
 pub const SOLDIER_MAX_HP: f32 = 45.0;
 pub const SOLDIER_MOVE_SPEED: f32 = 50.0;
 pub const SOLDIER_ATTACK_DAMAGE: f32 = 9.0;
-pub const SOLDIER_ATTACK_RANGE: f32 = 12.0;
+pub const SOLDIER_ATTACK_RANGE: f32 = 16.0;
 pub const SOLDIER_ATTACK_COOLDOWN: f32 = 0.80;
 pub const SOLDIER_AGGRO_RADIUS: f32 = 76.0;
 pub const UNSUPPLIED_DAMAGE_MULTIPLIER: f32 = 0.75;
@@ -59,8 +72,8 @@ pub const HOLD_DEFEND_AGGRO_RADIUS: f32 = 56.0;
 pub const HOLD_DEFEND_LEASH_RADIUS: f32 = 64.0;
 pub const CHASE_ENGAGE_TIMEOUT: f32 = 2.5;
 pub const CHASE_ORIGIN_LEASH: f32 = 110.0;
-pub const SEPARATION_DIAMETER: f32 = 7.0;
-pub const SEPARATION_PUSH_STRENGTH: f32 = 42.0;
+pub const SEPARATION_DIAMETER: f32 = 13.5;
+pub const SEPARATION_PUSH_STRENGTH: f32 = 46.0;
 pub const BANNER_HOLD_RADIUS: f32 = 42.0;
 pub const BANNER_SETTLE_RADIUS: f32 = 12.0;
 pub const BANNER_SETTLE_SPEED_MULT: f32 = 0.35;
@@ -76,6 +89,7 @@ pub const STRONGHOLD_REGEN_DURATION: f32 = 20.0;
 pub const STRONGHOLD_CAPTURE_HP_RATIO: f32 = 0.30;
 pub const NEUTRAL_STRONGHOLD_HP: f32 = 60.0;
 pub const DEFAULT_STRONGHOLD_MAX_HP: f32 = 150.0;
+pub const FORT_STRONGHOLD_MAX_HP: f32 = 300.0;
 pub const CAPITAL_MAX_HP: f32 = 450.0;
 pub const UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT: f32 = 1.50;
 pub const CAPITULATION_REGION_RATIO: f32 = 0.15;
@@ -149,6 +163,7 @@ pub const AI_DEFEND_THREAT_BASE: f32 = 35.0;
 pub const AI_DEFEND_ENEMY_UNIT_WEIGHT: f32 = 3.5;
 pub const AI_DEFEND_CAPITAL_BONUS: f32 = 65.0;
 pub const AI_DEFEND_MINE_BONUS: f32 = 30.0;
+pub const AI_DEFEND_FORT_BONUS: f32 = 25.0;
 pub const AI_DEFEND_BORDER_BASE: f32 = 8.0;
 pub const AI_DEFEND_BORDER_MINE_BONUS: f32 = 12.0;
 
@@ -166,6 +181,8 @@ pub const AI_OFFENSE_FRIENDLY_BONUS: f32 = 0.6;
 pub const AI_FALLBACK_MAX_UNITS: u16 = 6;
 pub const AI_FALLBACK_OUTNUMBER_RATIO: u16 = 2;
 pub const AI_SPLIT_HEAVY_THREAT_ENEMIES: u16 = 12;
+pub const AI_FORT_MIN_FRONT_HOPS: u32 = 3;
+pub const AI_FORT_GOLD_RESERVE: f32 = 180.0;
 
 // --- Map Generation ---
 

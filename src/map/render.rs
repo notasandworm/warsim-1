@@ -446,6 +446,39 @@ impl MapRenderer {
             let is_hovered = hovered_region == Some(region.id);
             let is_selected = selected_region == Some(region.id);
 
+            if region.fort {
+                let f_size = 44.0;
+                let f_half = f_size * 0.5;
+                let tower_sz = 8.0;
+                let tower_off = 20.0;
+                let frame_col = if region.supplied {
+                    Color::from_rgba(218, 198, 138, 245)
+                } else {
+                    Color::from_rgba(148, 126, 88, 225)
+                };
+                draw_rectangle(
+                    center.x - f_half,
+                    center.y - f_half,
+                    f_size,
+                    f_size,
+                    Color::from_rgba(30, 27, 24, 235),
+                );
+                draw_rectangle_lines(
+                    center.x - f_half,
+                    center.y - f_half,
+                    f_size,
+                    f_size,
+                    2.0,
+                    frame_col,
+                );
+                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    let tx = center.x + sx * tower_off - tower_sz * 0.5;
+                    let ty = center.y + sy * tower_off - tower_sz * 0.5;
+                    draw_rectangle(tx, ty, tower_sz, tower_sz, Color::from_rgba(34, 30, 26, 245));
+                    draw_rectangle_lines(tx, ty, tower_sz, tower_sz, 1.5, frame_col);
+                }
+            }
+
             match region.kind {
                 RegionKind::Capital => {
                     let size = 48.0;

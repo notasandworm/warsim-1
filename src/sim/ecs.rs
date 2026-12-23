@@ -33,12 +33,22 @@ pub struct Health {
     pub max_hp: f32,
 }
 
+#[inline]
+pub fn alive_soldiers_from_hp(hp: f32) -> u16 {
+    if hp <= 0.0 {
+        0
+    } else {
+        (hp / SOLDIER_MAX_HP).ceil() as u16
+    }
+}
+
 /// Decoupled `SparseSet<T>` component pools for disjoint Rust borrows without `RefCell`.
 pub struct UnitPools {
     pub allocator: EntityAllocator,
     pub despawns: DespawnQueue,
     pub positions: SparseSet<Vec2>,
     pub velocities: SparseSet<Vec2>,
+    pub facings: SparseSet<Vec2>,
     pub units: SparseSet<Unit>,
     pub health: SparseSet<Health>,
     pub combat_states: SparseSet<CombatState>,
@@ -61,6 +71,7 @@ impl UnitPools {
             despawns: DespawnQueue::default(),
             positions: SparseSet::new(),
             velocities: SparseSet::new(),
+            facings: SparseSet::new(),
             units: SparseSet::new(),
             health: SparseSet::new(),
             combat_states: SparseSet::new(),
@@ -73,10 +84,48 @@ impl UnitPools {
         }
     }
 
+    #[inline]
+    pub fn alive_soldiers(&self, id: EntityId) -> u16 {
+        self.health
+            .get(id)
+            .map_or(0, |h| alive_soldiers_from_hp(h.hp))
+    }
+
+    /// Spawns a Roman Maniple simulation entity representing `soldiers` individual soldiers.
+    pub fn spawn_maniple(
+        &mut self,
+        faction: FactionId,
+        pos: Vec2,
+        army_link: ArmyLink,
+        soldiers: u16,
+    ) -> EntityId {
+        let soldiers = soldiers.max(1);
+        let capacity = SQUAD_SIZE.max(soldiers);
+        let id = self.allocator.spawn();
+        self.positions.insert(id, pos);
+        self.velocities.insert(id, Vec2::ZERO);
+        self.facings.insert(id, Vec2::new(1.0, 0.0));
+        self.units.insert(id, Unit { faction });
+        self.health.insert(
+            id,
+            Health {
+                hp: soldiers as f32 * SOLDIER_MAX_HP,
+                max_hp: capacity as f32 * SOLDIER_MAX_HP,
+            },
+        );
+        self.combat_states.insert(id, CombatState::Marching);
+        self.army_links.insert(id, army_link);
+        self.attack_timers.insert(id, 0.0);
+        self.hit_flashes.insert(id, 0.0);
+        id
+    }
+
+    #[allow(dead_code)]
     pub fn spawn_unit(&mut self, faction: FactionId, pos: Vec2, army_link: ArmyLink) -> EntityId {
         let id = self.allocator.spawn();
         self.positions.insert(id, pos);
         self.velocities.insert(id, Vec2::ZERO);
+        self.facings.insert(id, Vec2::new(1.0, 0.0));
         self.units.insert(id, Unit { faction });
         self.health.insert(
             id,
@@ -99,6 +148,7 @@ impl UnitPools {
     pub fn flush_despawns(&mut self) {
         let positions = &mut self.positions;
         let velocities = &mut self.velocities;
+        let facings = &mut self.facings;
         let units = &mut self.units;
         let health = &mut self.health;
         let combat_states = &mut self.combat_states;
@@ -112,6 +162,7 @@ impl UnitPools {
         self.despawns.flush(&mut self.allocator, |id| {
             positions.remove(id);
             velocities.remove(id);
+            facings.remove(id);
             units.remove(id);
             health.remove(id);
             combat_states.remove(id);
@@ -128,6 +179,7 @@ impl UnitPools {
     pub fn audit_no_leaks(&self) {
         assert_no_leaks(&self.allocator, &self.positions, "positions");
         assert_no_leaks(&self.allocator, &self.velocities, "velocities");
+        assert_no_leaks(&self.allocator, &self.facings, "facings");
         assert_no_leaks(&self.allocator, &self.units, "units");
         assert_no_leaks(&self.allocator, &self.health, "health");
         assert_no_leaks(&self.allocator, &self.combat_states, "combat_states");

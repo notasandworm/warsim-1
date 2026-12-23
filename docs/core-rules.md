@@ -58,12 +58,13 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Landing on land inside a **friendly region with a built Port** immediately clears `disembark_debuff`.
 * **Ports (`150 Gold`, `24.0s`, `[P]`), Frontier Forts (`180 Gold`, `28.0s`, `[F]`) & Unified FIFO Build Queue:**
   * Every coastal region receives an orthogonal `PortSite` (independent of `RegionKind`, so Capitals and Mines can also have Ports).
-  * A Port can be built on **any owned coastal region, even when unsupplied**, so players can build home and beachhead Ports in either order to establish Port-to-Port overseas Supply across a shared `WaterBodyId`.
+  * A Port can be built on **any owned coastal region, even when unsupplied**, so players can build home and beachhead Ports in either order to establish Port-to-Port overseas Supply across a shared `WaterBodyId`. Captured or abandoned Ports are **razed** (`PORT_RAZED_ON_CAPTURE = true`), leaving the coastal `PortSite` rebuildable.
   * A **Frontier Fort** can be built on any **owned, supplied, non-Capital** region at least **2 regions away** from your Capital or another Fort (max **3** Forts per nation). It raises that province's Stronghold max HP to **300**, acts as a **forward spawn hub** (reinforcements spawn at whichever supplied Capital or Fort is nearest to the target Army's Banner), costs **1.5 Gold/s** in upkeep, and is **razed if captured**.
   * `Pave Road` (`40 Gold`, `5.0s`, `[B]`), `Build Port` (`150 Gold`, `24.0s`, `[P]`), and `Build Fort` (`180 Gold`, `28.0s`, `[F]`) share a unified FIFO `BuildOrder` queue. Soldier auto-training pauses 100% while saving Gold for a queued order; once Gold covers the front order, Gold is deducted upfront, its construction timer ticks down, and Soldier auto-training runs at **0.35x** speed (`BUILD_ACTIVE_TRAIN_SPEED_MULT`) until built. Repeating the hotkey or clicking cancel refunds 100% Gold for an active build; orders that lose ownership or become unbuildable are pruned and any paid Gold for an active build is forfeited.
-* **Road Blueprints (`40 Gold`, `5.0s`, `[B]`):**
-  * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. At match start, only blueprint cells strictly inside Capital regions begin paved; neighboring regions stay unpaved until claimed and paved individually.
-  * Paving a region only stamps `TileOverlay::Road` on blueprint cells inside that region (stopping cleanly at the border, and granting road speed/pathing bonuses only on paved cells). Unbuilt blueprint cells are hidden in normal gameplay and viewable via the `[F3]` debug overlay.
+* **Dynamic Region Roads (`40 Gold`, `5.0s`, `[B]`):**
+  * **Capitals start with a free Road** (`has_road = true`).
+  * Any owned, supplied region without a Road can build one (`40 Gold`, `5.0s`), stamping a center hub and dynamically carving A* `TileOverlay::Road` links directly to **every adjacent land or bridge neighbor that already has a Road**, regardless of faction owner. Building a Road next to your Capital immediately connects the two centers (routing across existing `Bridge` tiles without overwriting them).
+  * Roads are permanent map infrastructure and stay paved if a province changes hands. When surplus Gold and troops are available (`>= 80g`, `>= 24` soldiers) and no Port or Fort is pending, the Macro AI also extends roads outward from its road network toward Mines, Forts, Ports, and frontlines.
 * **Impassable Voronoi Shoreline Barriers:**
   * `River` and `Cliff` barrier edges along Voronoi cell faces remain the gameplay backbone for chokepoints and bridges. Coastal `River` and `Cliff` barriers extend all the way to the shoreline (no dry 1-cell land gap), so armies flanking around a coastal cliff tip must wade/boat through `ShallowWater` and incur both water crossing and `disembark_debuff` penalties.
 * **Deferred (Future):**
@@ -84,7 +85,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
 
 ## 3. Victory & Elimination
 
-* **Capital Capture = Immediate Defeat:** Capturing a nation's Capital eliminates that nation immediately. Its remaining owned regions turn neutral and its remaining units disband/rout.
+* **Capital Capture = Immediate Defeat & Downgrade:** Capturing a nation's Capital eliminates that nation immediately. Its remaining owned regions turn neutral (with any abandoned Frontier Forts and Ports razed), its remaining units disband/rout, and the fallen Capital (whether captured or capitulated) downgrades into a regular **Standard** Stronghold (`150 HP`, no extra Capital income or Supply root, Frontier Fort buildable, keeps its paved Road).
 * **Anti-Mop-Up Capitulation (AI Only):** If an AI nation holds **0 Mines** and drops below **~15% of the map** after opening expansion, it automatically capitulates so late-game cleanup never drags out. The human player is never auto-capitulated while holding their Capital.
 
 ---

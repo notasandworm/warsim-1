@@ -12,11 +12,13 @@ pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const ROAD_BUILD_TIME_SEC: f32 = 5.0;
 pub const PORT_BUILD_COST: f32 = 150.0;
 pub const PORT_BUILD_TIME_SEC: f32 = 24.0;
+pub const PORT_RAZED_ON_CAPTURE: bool = true;
 pub const FORT_BUILD_COST: f32 = 180.0;
 pub const FORT_BUILD_TIME_SEC: f32 = 28.0;
 pub const FORT_UPKEEP_PER_SEC: f32 = 1.5;
 pub const FORT_MAX_PER_NATION: usize = 3;
 pub const FORT_MIN_HOP_DISTANCE: u32 = 2;
+pub const FORT_RAZED_ON_CAPTURE: bool = true;
 /// Soldier auto-training speed multiplier while an active build timer is counting down.
 /// Saving Gold for a queued build still pauses training 100%; set to 0.0 for full pause during construction.
 pub const BUILD_ACTIVE_TRAIN_SPEED_MULT: f32 = 0.35;
@@ -197,6 +199,8 @@ pub const AI_FALLBACK_OUTNUMBER_RATIO: u16 = 2;
 pub const AI_SPLIT_HEAVY_THREAT_ENEMIES: u16 = 12;
 pub const AI_FORT_MIN_FRONT_HOPS: u32 = 3;
 pub const AI_FORT_GOLD_RESERVE: f32 = 180.0;
+pub const AI_ROAD_GOLD_RESERVE: f32 = 80.0;
+pub const AI_ROAD_MIN_SOLDIERS: u16 = 24;
 
 // --- Map Generation ---
 
@@ -204,5 +208,4 @@ pub const BARRIER_RATIO: f32 = 0.20;
 pub const RIVER_PROBABILITY: f32 = 0.70;
 pub const FOREST_BLOB_COUNT: usize = 20;
 pub const HILLS_BLOB_COUNT: usize = 14;
-pub const ROAD_EXTRA_EDGE_SHARE: f32 = 0.15;
 pub const MINE_RATIO: f32 = 0.28;

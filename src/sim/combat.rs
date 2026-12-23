@@ -1,11 +1,12 @@
 use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2};
 
 use crate::balance::{
-    CAPITAL_MAX_HP, DEFAULT_STRONGHOLD_MAX_HP, MANIPLE_MERGE_RADIUS, MANIPLE_MERGE_STRIDE_TICKS,
-    SIEGE_DPS_CAP, SIEGE_DPS_PER_UNIT, SIEGE_RADIUS, SOLDIER_MAX_HP,
-    STARVING_ATTRITION_HP_PER_SEC, STARVING_SIEGE_MULTIPLIER, STRONGHOLD_CAPTURE_HP_RATIO,
-    STRONGHOLD_REGEN_DURATION, SUPPLY_RESERVE_MAX_SEC, SUPPLY_RESERVE_REFILL_RATE,
-    UNSUPPLIED_SIEGE_MULTIPLIER, UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT,
+    DEFAULT_STRONGHOLD_MAX_HP, FORT_RAZED_ON_CAPTURE, FORT_STRONGHOLD_MAX_HP,
+    MANIPLE_MERGE_RADIUS, MANIPLE_MERGE_STRIDE_TICKS, PORT_RAZED_ON_CAPTURE, SIEGE_DPS_CAP,
+    SIEGE_DPS_PER_UNIT, SIEGE_RADIUS, SOLDIER_MAX_HP, STARVING_ATTRITION_HP_PER_SEC,
+    STARVING_SIEGE_MULTIPLIER, STRONGHOLD_CAPTURE_HP_RATIO, STRONGHOLD_REGEN_DURATION,
+    SUPPLY_RESERVE_MAX_SEC, SUPPLY_RESERVE_REFILL_RATE, UNSUPPLIED_SIEGE_MULTIPLIER,
+    UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::flow_field::FlowField;
@@ -282,13 +283,23 @@ pub fn step_combat(
             reg.stronghold_hp -= dmg;
             if reg.stronghold_hp <= 0.0 {
                 let old_owner = reg.owner;
-                let max_hp = if reg.kind == RegionKind::Capital {
-                    CAPITAL_MAX_HP
+                if reg.kind == RegionKind::Capital {
+                    reg.kind = RegionKind::Standard;
+                }
+                if FORT_RAZED_ON_CAPTURE {
+                    reg.fort = false;
+                }
+                if PORT_RAZED_ON_CAPTURE
+                    && let Some(ref mut port) = reg.port
+                {
+                    port.built = false;
+                }
+                let max_hp = if reg.fort {
+                    FORT_STRONGHOLD_MAX_HP
                 } else {
                     DEFAULT_STRONGHOLD_MAX_HP
                 };
                 reg.owner = Some(new_owner);
-                reg.fort = false;
                 reg.stronghold_max_hp = max_hp;
                 reg.stronghold_hp = max_hp * STRONGHOLD_CAPTURE_HP_RATIO;
                 reg.mine_ramp = 0.0;
@@ -742,6 +753,7 @@ mod tests {
             owner: Some(FactionId(0)),
             supplied: true,
             fort: false,
+            has_road: false,
             stronghold_hp: 200.0,
             stronghold_max_hp: 200.0,
             mine_ramp: 0.0,
@@ -916,6 +928,7 @@ mod tests {
             owner: Some(FactionId(0)),
             supplied: true,
             fort: false,
+            has_road: false,
             stronghold_hp: 200.0,
             stronghold_max_hp: 200.0,
             mine_ramp: 0.0,
@@ -934,6 +947,7 @@ mod tests {
             owner: None,
             supplied: false,
             fort: false,
+            has_road: false,
             stronghold_hp: 60.0,
             stronghold_max_hp: 60.0,
             mine_ramp: 0.0,
@@ -1165,6 +1179,7 @@ mod tests {
             owner: Some(FactionId(0)),
             supplied: true,
             fort: false,
+            has_road: false,
             stronghold_hp: 100.0,
             stronghold_max_hp: 100.0,
             mine_ramp: 0.0,
@@ -1418,6 +1433,7 @@ mod tests {
             owner: Some(FactionId(1)),
             supplied: true,
             fort: false,
+            has_road: false,
             stronghold_hp: 200.0,
             stronghold_max_hp: 200.0,
             mine_ramp: 0.0,
@@ -1631,6 +1647,165 @@ mod tests {
             (reg.stronghold_hp - DEFAULT_STRONGHOLD_MAX_HP * STRONGHOLD_CAPTURE_HP_RATIO).abs()
                 < 2.0
         );
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_capturing_capital_downgrades_to_standard_allows_fort_and_removes_supply_root() {
+        use crate::sim::rules::check_eliminations;
+
+        let mut map = generate_map(19);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        let cap0 = nations[0].capital_region;
+        let cap1 = nations[1].capital_region;
+        // Connect cap0 -> bridge_reg -> cap1 (>= 2 hops) so we can verify both cut-off and supplied Fort rules.
+        let (mid_reg, direct_neighbors) = if map.has_neighbor(cap0, cap1) {
+            (None, true)
+        } else {
+            let shared = map
+                .regions
+                .iter()
+                .find(|r| {
+                    r.id != cap0
+                        && r.id != cap1
+                        && r.kind != RegionKind::Capital
+                        && map.has_neighbor(cap0, r.id)
+                })
+                .map(|r| r.id);
+            (shared, false)
+        };
+        let _ = (mid_reg, direct_neighbors);
+
+        // Give cap1 1 HP so a brief siege captures it cleanly.
+        assert_eq!(map.region(cap1).kind, RegionKind::Capital);
+        assert!(map.region(cap1).has_road);
+        map.region_mut(cap1).stronghold_hp = 5.0;
+
+        let center = map.region(cap1).center_world;
+        move_banner(&mut nations[0], 0, cap1, &map);
+        pools.spawn_maniple(FactionId(0), center + vec2(-6.0, 0.0), ArmyLink::Army(0), 4);
+        pools.spawn_maniple(FactionId(0), center + vec2(6.0, 0.0), ArmyLink::Army(0), 4);
+
+        for _ in 0..120 {
+            if map.region(cap1).owner == Some(FactionId(0)) {
+                break;
+            }
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+
+        let captured = map.region(cap1);
+        assert_eq!(captured.owner, Some(FactionId(0)));
+        assert_eq!(
+            captured.kind,
+            RegionKind::Standard,
+            "captured capital must downgrade to Standard"
+        );
+        assert!(
+            captured.has_road,
+            "captured former capital should keep its paved Road"
+        );
+        assert_eq!(captured.stronghold_max_hp, DEFAULT_STRONGHOLD_MAX_HP);
+        assert!(
+            (captured.stronghold_hp - DEFAULT_STRONGHOLD_MAX_HP * STRONGHOLD_CAPTURE_HP_RATIO)
+                .abs()
+                < 2.0
+        );
+
+        // Elimination still triggers because Faction 1's capital_region owner != Faction 1.
+        check_eliminations(&mut map, &mut nations, &mut pools, &mut events, None);
+        assert!(!nations[1].alive);
+
+        // Ensure cap1 is isolated from cap0: downgraded capital must NOT supply itself.
+        for r in &mut map.regions {
+            if r.id != cap0 && r.id != cap1 && r.owner == Some(FactionId(0)) {
+                r.owner = None;
+            }
+        }
+        map.recompute_supply();
+        if !map.has_neighbor(cap0, cap1) {
+            assert!(
+                !map.region(cap1).supplied,
+                "downgraded former capital must not act as a second supply root"
+            );
+        }
+
+        // Now mark cap1 supplied via Faction 0's own network (and >= 2 hops from cap0) -> Fort is buildable!
+        map.region_mut(cap1).supplied = true;
+        if !map.has_neighbor(cap0, cap1) {
+            assert!(
+                map.is_fort_buildable(cap1, FactionId(0)),
+                "supplied former capital >= 2 hops away must allow building a Frontier Fort"
+            );
+        } else {
+            // Synthesize >= 2-hop separation by clearing neighbor link on cap1 to verify kind != Capital gate.
+            map.region_mut(cap1).connections.clear();
+            assert!(map.is_fort_buildable(cap1, FactionId(0)));
+        }
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_capturing_port_razes_it_and_keeps_rebuildable_site() {
+        let mut map = generate_map(19);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        let target = map
+            .regions
+            .iter()
+            .find(|r| r.kind != RegionKind::Capital && r.port.is_some())
+            .expect("map has a coastal non-capital port region")
+            .id;
+        map.region_mut(target).owner = Some(FactionId(1));
+        assert_eq!(map.build_port_for_region(target), 1);
+        assert!(map.region(target).port.unwrap().built);
+
+        let center = map.region(target).center_world;
+        move_banner(&mut nations[0], 0, target, &map);
+        pools.spawn_maniple(FactionId(0), center + vec2(-6.0, 0.0), ArmyLink::Army(0), 4);
+        pools.spawn_maniple(FactionId(0), center + vec2(6.0, 0.0), ArmyLink::Army(0), 4);
+
+        for _ in 0..800 {
+            if map.region(target).owner == Some(FactionId(0)) {
+                break;
+            }
+            step_combat(
+                1.0 / 60.0,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+
+        let reg = map.region(target);
+        assert_eq!(reg.owner, Some(FactionId(0)));
+        let port = reg.port.expect("coastal PortSite must still exist");
+        assert_eq!(
+            port.built,
+            !PORT_RAZED_ON_CAPTURE,
+            "captured built port must honor PORT_RAZED_ON_CAPTURE"
+        );
+        if PORT_RAZED_ON_CAPTURE {
+            assert!(
+                map.is_port_buildable(target, FactionId(0)),
+                "razed captured port site must be rebuildable by the conqueror"
+            );
+        }
         pools.audit_no_leaks();
     }
 }

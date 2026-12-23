@@ -16,13 +16,13 @@ use crate::balance::{
     AI_OFFENSE_OUTNUMBERED_PENALTY_CAP, AI_OFFENSE_RATIO_WEIGHT, AI_OPPORTUNISM_BONUS,
     AI_PERSONALITY_JITTER, AI_PERSONALITY_MIN, AI_REGROUP_ENTER_MIN_SOLDIERS,
     AI_REGROUP_ENTER_POP_RATIO, AI_REGROUP_EXIT_MIN_SOLDIERS, AI_REGROUP_EXIT_POP_RATIO,
-    AI_SIEGE_COMMIT_BONUS, AI_SIEGE_COMMIT_HP_RATIO, AI_SPLIT_HEAVY_THREAT_ENEMIES,
-    AI_STARVING_FINISH_SIEGE_HP_RATIO, AI_SUPPLY_CUTOFF_MAX_BONUS, AI_SUPPLY_CUTOFF_MINE_BONUS,
-    AI_SUPPLY_CUTOFF_REGION_BONUS, AI_TARGET_COMMIT_BONUS, AI_TICK_INTERVALS, AI_UNREACHABLE_HOPS,
-    FORT_MAX_PER_NATION, MOVE_DISENGAGE_DURATION,
+    AI_ROAD_GOLD_RESERVE, AI_ROAD_MIN_SOLDIERS, AI_SIEGE_COMMIT_BONUS, AI_SIEGE_COMMIT_HP_RATIO,
+    AI_SPLIT_HEAVY_THREAT_ENEMIES, AI_STARVING_FINISH_SIEGE_HP_RATIO, AI_SUPPLY_CUTOFF_MAX_BONUS,
+    AI_SUPPLY_CUTOFF_MINE_BONUS, AI_SUPPLY_CUTOFF_REGION_BONUS, AI_TARGET_COMMIT_BONUS,
+    AI_TICK_INTERVALS, AI_UNREACHABLE_HOPS, FORT_MAX_PER_NATION, MOVE_DISENGAGE_DURATION,
 };
 use crate::config::MAX_FACTIONS;
-use crate::map::grid::{FactionId, MapGrid, RegionId, RegionKind};
+use crate::map::grid::{ConnectionKind, FactionId, MapGrid, RegionId, RegionKind};
 pub use crate::sim::army::AiState;
 use crate::sim::army::{
     BuildOrder, NationState, move_banner, recompute_army_supply, recount_rosters, set_force_split,
@@ -803,7 +803,9 @@ pub fn update_macro_ai(
 
             if let Some(port_rid) = unsupplied_beachhead_port.or(home_port) {
                 nation.build_queue.push_back(BuildOrder::Port(port_rid));
-            } else if nation.gold >= AI_FORT_GOLD_RESERVE
+            }
+            if !nation.has_pending_builds()
+                && nation.gold >= AI_FORT_GOLD_RESERVE
                 && map.owned_fort_count(brain.faction) < FORT_MAX_PER_NATION
             {
                 let mut dist_from_hubs = vec![u32::MAX; region_count];
@@ -859,6 +861,60 @@ pub fn update_macro_ai(
                     if let Some(fort_rid) = best_fort {
                         nation.build_queue.push_back(BuildOrder::Fort(fort_rid));
                     }
+                }
+            }
+            if !nation.has_pending_builds()
+                && matches!(next_state, AiState::Expand | AiState::Attack)
+                && nation.gold >= AI_ROAD_GOLD_RESERVE
+                && total_my_soldiers >= AI_ROAD_MIN_SOLDIERS
+            {
+                let dist_to_a1 = graph_distances_from(map, army1_target);
+                let dist_to_a2 = graph_distances_from(map, army2_target);
+                let best_road = map
+                    .regions
+                    .iter()
+                    .filter(|r| map.is_road_buildable(r.id, brain.faction))
+                    .filter(|r| {
+                        let enemy_here: u16 = (0..active_factions)
+                            .filter(|&f| f != fi)
+                            .map(|f| units_in_region[r.id as usize][f])
+                            .sum();
+                        enemy_here == 0
+                            && map.land_neighbors(r.id).any(|n| {
+                                let nr = map.region(n);
+                                nr.owner == Some(brain.faction) && nr.has_road
+                            })
+                    })
+                    .max_by_key(|r| {
+                        let mut score = 0i32;
+                        if r.fort {
+                            score += 35;
+                        }
+                        if r.kind == RegionKind::Mine {
+                            score += 30;
+                        }
+                        if r.port.is_some_and(|p| p.built) {
+                            score += 25;
+                        }
+                        if map
+                            .land_neighbors(r.id)
+                            .any(|n| map.region(n).owner != Some(brain.faction))
+                        {
+                            score += 20;
+                        }
+                        if r.connections
+                            .iter()
+                            .any(|c| c.kind == ConnectionKind::Bridge)
+                        {
+                            score += 15;
+                        }
+                        let min_dist = dist_to_a1[r.id as usize].min(dist_to_a2[r.id as usize]);
+                        score += (10i32 - min_dist.min(10) as i32) * 3;
+                        (score, std::cmp::Reverse(r.id))
+                    })
+                    .map(|r| r.id);
+                if let Some(road_rid) = best_road {
+                    nation.build_queue.push_back(BuildOrder::Road(road_rid));
                 }
             }
         }
@@ -1206,6 +1262,7 @@ mod tests {
                 owner,
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: 100.0,
                 stronghold_max_hp: 100.0,
                 mine_ramp: 0.0,
@@ -1351,6 +1408,7 @@ mod tests {
                 owner,
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: 150.0,
                 stronghold_max_hp: 150.0,
                 mine_ramp: 0.0,
@@ -1430,6 +1488,7 @@ mod tests {
                 owner,
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: 150.0,
                 stronghold_max_hp: 150.0,
                 mine_ramp: 0.0,
@@ -1563,6 +1622,7 @@ mod tests {
                 owner,
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: 150.0,
                 stronghold_max_hp: 150.0,
                 mine_ramp: 0.0,
@@ -1646,6 +1706,7 @@ mod tests {
                 owner,
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: 150.0,
                 stronghold_max_hp: 150.0,
                 mine_ramp: 0.0,
@@ -1741,6 +1802,7 @@ mod tests {
                 owner,
                 supplied: false,
                 fort: false,
+                has_road: false,
                 stronghold_hp: hp,
                 stronghold_max_hp: 150.0,
                 mine_ramp: 0.0,
@@ -1813,5 +1875,115 @@ mod tests {
             "starving AI army should finish a low-HP (<=35%) stronghold capture instead of recalling"
         );
         assert_eq!(nations[0].armies[0].disengage_timer, 0.0);
+    }
+
+    #[test]
+    fn test_macro_ai_extends_road_network_from_capital_with_surplus_gold() {
+        use crate::balance::{AI_ROAD_GOLD_RESERVE, AI_ROAD_MIN_SOLDIERS};
+        use crate::map::grid::{ConnectionKind, Region, RegionConnection};
+
+        let mut map = MapGrid::new(50, 20);
+        let mk_region = |id: RegionId,
+                         cell: (usize, usize),
+                         kind: RegionKind,
+                         owner: Option<FactionId>,
+                         has_road: bool,
+                         neighbors: &[RegionId]| {
+            Region {
+                id,
+                center_cell: cell,
+                center_world: map.cell_to_world_center(cell.0, cell.1),
+                kind,
+                owner,
+                supplied: false,
+                fort: false,
+                has_road,
+                stronghold_hp: 150.0,
+                stronghold_max_hp: 150.0,
+                mine_ramp: 0.0,
+                cell_count: 25,
+                landmass_id: 0,
+                is_coastal: false,
+                coastal_water_bodies: Vec::new(),
+                port: None,
+                connections: neighbors
+                    .iter()
+                    .map(|&neighbor| RegionConnection {
+                        neighbor,
+                        kind: ConnectionKind::Land,
+                    })
+                    .collect(),
+            }
+        };
+
+        // R0 (F0 Cap, roaded) connects to:
+        // - R1 (F0 Standard dead-end leaf)
+        // - R2 (F0 Mine bordering neutral R3)
+        // - R4 (F1 Cap, disconnected, so FactionId(1) is an active nation in Defend test)
+        map.regions = vec![
+            mk_region(0, (14, 10), RegionKind::Capital, Some(FactionId(0)), true, &[1, 2]),
+            mk_region(1, (4, 10), RegionKind::Standard, Some(FactionId(0)), false, &[0]),
+            mk_region(2, (24, 10), RegionKind::Mine, Some(FactionId(0)), false, &[0, 3]),
+            mk_region(3, (34, 10), RegionKind::Standard, None, false, &[2]),
+            mk_region(4, (44, 10), RegionKind::Capital, Some(FactionId(1)), true, &[]),
+        ];
+        stamp_region_cells(&mut map);
+        map.nation_count = 2;
+        map.recompute_supply();
+
+        let mut nations = init_nations(&map);
+        nations[0].gold = AI_ROAD_GOLD_RESERVE + 10.0;
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, 2, 1);
+        ai.brains[0].enabled = true;
+        ai.brains[1].enabled = false;
+
+        // 1. Below AI_ROAD_MIN_SOLDIERS -> does NOT queue a Road yet.
+        let maniple_count = (AI_ROAD_MIN_SOLDIERS / 4).saturating_sub(1).max(1);
+        for _ in 0..maniple_count {
+            pools.spawn_maniple(
+                FactionId(0),
+                map.region(0).center_world,
+                ArmyLink::Army(0),
+                4,
+            );
+        }
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert!(
+            !nations[0].has_pending_builds(),
+            "AI below AI_ROAD_MIN_SOLDIERS must prioritize recruiting over roads"
+        );
+
+        // 2. Reach AI_ROAD_MIN_SOLDIERS in Expand state with surplus gold -> paves R2 (Mine + frontline) over R1.
+        for _ in 0..2 {
+            pools.spawn_maniple(
+                FactionId(0),
+                map.region(0).center_world,
+                ArmyLink::Army(0),
+                4,
+            );
+        }
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(ai.brains[0].state, AiState::Expand);
+        assert_eq!(
+            nations[0].build_queue.front().copied(),
+            Some(BuildOrder::Road(2)),
+            "AI in Expand with surplus gold should extend its road network toward frontline Mine R2"
+        );
+
+        // 3. In Defend state (enemy on Capital) -> does NOT queue a Road.
+        nations[0].build_queue.clear();
+        pools.spawn_maniple(
+            FactionId(1),
+            map.region(0).center_world,
+            ArmyLink::Army(0),
+            4,
+        );
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(ai.brains[0].state, AiState::Defend);
+        assert!(
+            !nations[0].has_pending_builds(),
+            "AI in Defend state must not spend surplus gold on roads"
+        );
     }
 }

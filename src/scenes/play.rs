@@ -751,7 +751,7 @@ impl Scene<GameCtx> for PlayScene {
             ctx.icons.as_ref(),
         );
         if self.debug_overlay {
-            draw_debug_overlay(&self.map, &self.nations, &self.pools, PLAYER_FACTION);
+            draw_debug_overlay(&self.nations, &self.pools, PLAYER_FACTION);
         }
 
         if let (Some(start), Some(curr)) = (self.lmb_drag_start, self.lmb_drag_current)

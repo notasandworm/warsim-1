@@ -18,7 +18,28 @@ pub enum CombatState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmyLink {
-    Army(usize),
+    Army { army: usize, card: usize },
+}
+
+impl ArmyLink {
+    #[inline]
+    pub const fn army_card(army: usize, card: usize) -> Self {
+        Self::Army { army, card }
+    }
+
+    #[inline]
+    pub const fn army_idx(self) -> usize {
+        match self {
+            Self::Army { army, .. } => army,
+        }
+    }
+
+    #[inline]
+    pub const fn card_idx(self) -> usize {
+        match self {
+            Self::Army { card, .. } => card,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,9 +260,9 @@ mod tests {
     #[test]
     fn test_ecs_despawn_no_leaks() {
         let mut pools = UnitPools::new();
-        let a = pools.spawn_unit(FactionId(0), vec2(10.0, 10.0), ArmyLink::Army(0));
-        let b = pools.spawn_unit(FactionId(0), vec2(20.0, 10.0), ArmyLink::Army(1));
-        let c = pools.spawn_unit(FactionId(1), vec2(30.0, 10.0), ArmyLink::Army(0));
+        let a = pools.spawn_unit(FactionId(0), vec2(10.0, 10.0), ArmyLink::army_card(0, 0));
+        let b = pools.spawn_unit(FactionId(0), vec2(20.0, 10.0), ArmyLink::army_card(1, 0));
+        let c = pools.spawn_unit(FactionId(1), vec2(30.0, 10.0), ArmyLink::army_card(0, 0));
 
         assert_eq!(pools.units.len(), 3);
         pools.queue_despawn(a);

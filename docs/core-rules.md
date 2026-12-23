@@ -91,30 +91,32 @@ All tuning constants live in `src/map/types_terrain.rs`:
 
 ---
 
-## 4. Armies, Banners, Force Split & Intercept
+## 4. Armies, Unit Cards, Split/Merge & Intercept
 
-* **Armies:** Each nation commands a list of **Armies** stored in `Vec<Army>`. The current 2x map starts with **2 Armies (`Army 1`, `Army 2`)**, with the structure ready to unlock `Army 3` on larger maps.
-* **Banner Pins:** Each Army is represented on the map by a floating **Banner** pin showing its live unit count (for example `A1: 24`, or `A1: 24 CUT` when unsupplied).
+* **Single-Army Start & Unit Cards:** Each nation commands a list of **Armies** stored in `Vec<Army>`. Every nation starts with **1 Army (`Army 1`)** anchored at its Capital (`STARTING_ARMIES = 1`, `MAX_ARMIES = 2`), fielding **1 Unit Card** (`Regular Infantry`, `current / cap`, scaling from `50` up to `280` soldiers as you capture territory).
+* **Equal Cap Share Across Armies:** When split into **2 Armies**, your nation's Population Cap divides equally across both Armies (`140 / 140` at `280` cap; Army 1 gets any odd `+1`). Each Army strictly stops reinforcing at its own Card Cap (no overflow into the other Army's half when one Army is in hostile or cut-off territory).
+* **Split & Merge Armies:**
+  * **Split Army (50/50 Locally):** Available in the bottom-center Army Details panel when under `MAX_ARMIES` (`2`) and the active Army has at least **8 soldiers** (`SPLIT_MIN_SOLDIERS`) across at least **2 squads**. Spawns `Army 2` in the same region using live units already there and selects `Army 2`.
+  * **Merge Armies:** Click **Merge Armies** when both Banners occupy the same region to combine immediately, or **Right-Click the other friendly Banner** from anywhere to march toward it and auto-merge once soldiers physically arrive in its region (cancellable anytime; cut-off units cannot teleport home).
+  * **Wiped Armies:** If one of two fielded Armies is wiped to `0` soldiers, its Banner dissolves immediately so the surviving Army regains full Population Cap (re-indexed to `Army 1`). If your sole remaining Army drops to `0` soldiers while your Capital still stands, its empty Banner relocates back to your Capital to rebuild.
+* **Banner Pins:** Each Army is represented on the map by a floating **Banner** pin showing its live unit count (for example `1` + pill `24`, or orange/red border when cut off).
 * **Selection & Highlighting (Minimal):**
-  * Select a friendly Army via `1`/`2`, HUD Army tabs, `Left-Click` on its Banner or Soldier, or `Left-Drag` box selection (prefers an overlapping friendly Banner, otherwise selects the friendly Army with the most Soldiers inside the box).
+  * Select a friendly Army via `1`/`2`, HUD Army dock rows, `Left-Click` on its Banner or Soldier, or `Left-Drag` box selection (prefers an overlapping friendly Banner, otherwise selects the friendly Army with the most Soldiers inside the box).
   * `Left-Click` on an enemy Banner pin or Soldier opens the read-only Enemy Army inspector. Enemy Banner pins stay visible as intel for inspection, and never hijack right-click orders.
-  * `Left-Click` on clear ground or `Left-Drag` an empty box deselects the active Army (ignoring RMB orders and disabling stance toggles until re-selected).
-  * When an Army is selected, every Soldier linked to that Army shows a subtle 1px cream outline around its square. Unselected friendlies are not dimmed, and no centroid-to-banner line is drawn.
-* **Orders (Stronghold-Priority Move + Live-Unit Intercept):**
+  * When an Army is selected, every Soldier linked to that Army shows a subtle 1px cream outline around its square. A subtle dashed order line connects its centroid to its Banner (or target Banner during a Merge march).
+* **Orders (Friendly Merge + Stronghold-Priority Move + Live-Unit Intercept):**
+  * **Merge Friendly Army (Right-Click Friendly Banner):** Right-clicking the other friendly Banner marches your active Army to track it and auto-merges on physical arrival (or merges immediately if already in the same region).
   * **Move / Attack Stronghold (Right-Click):**
     * Right-clicking within **36px** of any Stronghold, Mine, or Capital center always targets that Stronghold (ignoring any enemy Soldiers or enemy Banner pins positioned on it).
     * Outside Stronghold snap range, right-clicking walkable ground places the selected Army's Banner there (snapping to the nearest passable cell if clicking impassable river/cliff terrain).
-    * Cancels any active Intercept order, immediately resets `Engaging`/`Fighting` units back to `Marching` (clearing chase state), and starts a **2.0s disengage grace window** during which its units ignore aggro scans and obey the new flow field.
+    * Cancels any active Intercept or Merge order, immediately resets `Engaging`/`Fighting` units back to `Marching` (clearing chase state), and starts a **2.0s disengage grace window** during which its units ignore aggro scans and obey the new flow field.
   * **Intercept Order (Right-Click Open-Field Enemy Soldiers):**
     * Right-clicking enemy Soldiers outside Stronghold snap range orders an **Intercept** anchored at that clicked enemy cluster.
     * Dynamically tracks the target enemy Army's **live unit cluster nearest to the intercepting Banner** (`140px` cluster radius, `280px` break radius), ignoring distant enemy Banners and distant Capital reinforcement streams.
     * Flow-field rebuilds are throttled (`>= 40px` shift and `0.5s` cooldown). Draws a red target reticle directly on the tracked live cluster and highlights the intercepting Army's nameplate border and `INT` HUD tag.
     * Temporarily uses `Chase` engagement rules while `Intercept` is active, and restores the Army's saved `Hold`/`Chase` stance once cancelled, replaced by a move order, or once the local enemy cluster is wiped/leaves range (falling back to holding the last fought spot).
-* **Force Split Ratio:**
-  * Instead of managing per-unit-type counts, your two Armies share a **Force Split Ratio** (`100/0`, `75/25`, `50/50`, `25/75`, `0/100`).
-  * Matches start at **`100/0`** so all initial recruits reinforce Army 1 and march directly to its rally point instead of idling at the Capital. Deploying the idle second Army out of the Capital automatically switches a `100/0` or `0/100` split to **`50/50`**.
-  * Changing the ratio **immediately reassigns** excess live Soldiers from the over-allocated Army to the other Army, prioritizing non-fighting soldiers closest to the receiving Army's Banner (as long as the receiving Army is supplied).
-  * Auto-training reinforces eligible Armies **directly in the field at their Banner's region** (`SQUAD_SIZE = 4` Soldiers per tick, rendered with a **3x** visual multiplier as ranked `4x3` blocks), **topping up wounded non-fighting Maniples in that region first** before spawning a fresh Maniple. Battered nearby Maniples of the same Army periodically merge to keep entity counts bounded.
+* **In-Field Reinforcement & Lowest-Fill Routing:**
+  * Auto-training reinforces whichever eligible Army (in owned supplied territory with open Card Cap) currently has the lowest fill ratio (`SQUAD_SIZE = 4` Soldiers per tick, rendered with a **3x** visual multiplier as ranked `4x3` blocks), **topping up wounded non-fighting Maniples in that region first** before spawning a fresh Maniple. Battered nearby Maniples of the same Card and Army periodically merge to keep entity counts bounded.
 * **In-Field Reinforcement Tiers (`+` / `++` / `+++`) vs. Offensive Supply:**
   * **Reinforcement (Banner in owned supplied territory only):** Hostile or neutral territory (even 1 hop adjacent) gives **zero reinforcements** until captured or the Banner steps back onto owned supplied land. When an Army is actively reinforcing, a floating green heart badge (`+`, `++`, or `+++`) appears above its Banner:
     * **`+` (`0.60x` speed):** Base owned supplied province.
@@ -122,16 +124,14 @@ All tuning constants live in `src/map/types_terrain.rs`:
     * **`+++` (`1.15x` speed):** Owned supplied + **Connected Road** AND **Local Hub** (Capitals start roaded at `+++`).
     * **Contested non-Capital provinces:** If enemies are present inside a non-Capital owned province, its tier drops to `+` at `0.50x` speed (Capitals remain exempt at `+++`).
   * **Per-Maniple Offensive Supply & Two-Stage Encirclement:** Each Maniple tracks its own supply and **`8.0s` Supply Reserve** based on the region it physically stands in (owned supplied OR **1-hop adjacent** to owned supplied land). Moving a Banner back to home territory lets the Army immediately rebuild there without cancelling the honest starvation of distant trapped stragglers (marked with a crimson outline on the map).
-  * **Stage 1 (`Cut Off`, reserve > `0s`):** Maniple deals **-25% combat damage** (`0.75x`) and **-50% siege DPS** (`0.50x`). Cut-off Banners also block Force Split unit transfers.
+  * **Stage 1 (`Cut Off`, reserve > `0s`):** Maniple deals **-25% combat damage** (`0.75x`) and **-50% siege DPS** (`0.50x`).
   * **Stage 2 (`Starving`, reserve == `0s`):** Maniple suffers **-40% combat damage** (`0.60x`), **-25% move speed** (`0.75x`), **-75% siege DPS** (`0.25x`), and lethal **2.0 HP/s** attrition per live soldier down to `0 HP`.
-  * Under mixed splits (`75/25`, `50/50`, `25/75`), new recruits overflow to whichever Army is eligible to reinforce. When neither Army's Banner is on owned supplied territory, reinforcements pause and Gold stays saved in the treasury (no Capital Reserve backlog).
+  * When neither Army's Banner is on owned supplied territory (or both are at their Card Cap), reinforcements pause and Gold stays saved in the treasury.
 * **Stance Toggle (`Hold` / `Chase`, `[H]`):**
   * Human Armies default to **`Hold`** so marched columns stay on course instead of peeling off mid-march; AI Armies default to **`Chase`** so rival forces actively interdict flanks.
   * **`Hold`:** While marching (> `42px` from Banner), uses tight self-defense (`26px` contact aggro, drops at `30px` with zero off-route chase). Once stationed near the Banner, defends a `56px` perimeter leashed within `64px` of the Banner.
   * **`Chase`:** Uses full `76px` aggro while marching or stationed, bounded by a `2.5s` engage timeout and `110px` engagement-origin leash so units cannot be kited indefinitely.
-  * Active `Intercept` temporarily applies `Chase` rules while preserving the Army's saved `Hold`/`Chase` stance.
-* **Deferred (Depleted Army Alert):**
-  * Add a UI-directed blinking Army HUD card when a deployed Army is wiped out or severely depleted, rather than auto-recalling its Banner, so players keep full control over forward rally points.
+  * Active `Intercept` temporarily applies `Chase` rules while preserving the Army's saved `Hold`/`Chase` stance, and active `Merge` uses `Hold` so merging columns march directly to link up.
 
 ---
 
@@ -153,9 +153,9 @@ All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage p
 AI behavior is consolidated in `src/sim/ai/` (`macro_ai.rs`, `orders.rs`, `micro.rs`), with match elimination/capitulation rules separated into `src/sim/rules.rs`. Rival nations run a lightweight **4-state Macro AI (`AiState`: `Expand`, `Attack`, `Defend`, `Regroup`)** paired with **Utility Scoring** over the Region Graph every **1.55 to 2.00 seconds** (staggered across nations; active state shown as `EXP` / `ATK` / `DEF` / `REG` in `[F3]` debug tags):
 
 * **Macro `AiState` Priorities:**
-  * `Defend`: Triggered when the Capital, an owned Mine/Fort, or sufficient homeland territory is threatened (`AI_DEFEND_TRIGGER_ENEMIES`). Boosts defensive weights (`1.35x`) and concentrates Force Split (`100/0` on Capital threat, `75/25` otherwise).
-  * `Expand`: Active whenever adjacent neutral land regions remain on the current landmass; runs a balanced `50/50` split to claim Mines and territory quickly.
-  * `Regroup`: Entered only when battered below `20%` pop cap (min `20` soldiers) facing a stronger defended enemy border with no open neutrals. Rallies at the safest supplied Fort, border, or Capital and exits back to `Attack` once rebuilt to `35%` pop cap (min `36` soldiers).
+  * `Defend`: Triggered when the Capital, an owned Mine/Fort, or sufficient homeland territory is threatened (`AI_DEFEND_TRIGGER_ENEMIES`). Boosts defensive weights (`1.35x`) and merges back into 1 concentrated Army if the Capital is threatened.
+  * `Expand`: Active whenever adjacent neutral land regions remain on the current landmass; splits into 2 Armies once reaching `24` soldiers (`AI_MIN_SPLIT_SOLDIERS`) when two distinct targets are available.
+  * `Regroup`: Entered only when battered below `20%` pop cap (min `20` soldiers) facing a stronger defended enemy border with no open neutrals. Merges back into 1 Army, rallies at the safest supplied Fort, border, or Capital, and exits back to `Attack` once rebuilt to `35%` pop cap (min `36` soldiers).
   * `Attack`: Default offensive state once neutral expansion ends and strength is healthy.
 * **Region Scoring, Force Ratio & Supply-Cutoff Pressure:**
   * *Defense (owned border regions):* Weighted by enemy presence, Mine/Fort value, Capital proximity/value, and border priority (unthreatened interior Capitals are skipped).
@@ -171,6 +171,6 @@ AI behavior is consolidated in `src/sim/ai/` (`macro_ai.rs`, `orders.rs`, `micro
 ## 7. The 60-Second Core Loop
 
 1. **Scan (3s):** Read the war-room map. Spot an enemy overextending, leaving a supply-link region lightly guarded, or sending a raiding Banner toward your Mines.
-2. **Macro Call (5s):** Adjust the Force Split (`Q`/`E` or HUD buttons) and right-click regions or enemy Banners to reposition or intercept.
+2. **Macro Call (5s):** Split into 2 Armies or merge back together, toggle stance, and right-click regions or enemy Banners to push or intercept.
 3. **Simulation Payoff (30 to 45s):** Watch hundreds of Soldiers clash across bridges, cut off enemy Armies, and push frontlines without micromanaging individual soldiers.
 4. **Reward (2s):** A Stronghold falls, the region floods with your color, an enemy Army flashes `CUT` from a supply cutoff, and your Gold income ramps up.

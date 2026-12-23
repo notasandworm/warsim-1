@@ -1,5 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
+use crate::balance::MAX_ARMIES;
 use crate::sim::army::{ArmyOrder, NationState, is_army_actively_reinforcing};
 use crate::ui::icons::{IconAtlas, IconId};
 use crate::ui::selection::{HudCommand, HudSelection};
@@ -21,12 +22,15 @@ pub fn draw_army_dock(
     let pad = ui.px(10.0);
     let gap = ui.px(8.0);
     let btn_w = (rect.w - pad * 2.0).max(ui.px(100.0));
-    let count = player.armies.len().min(2);
-    let btn_h = ((rect.h - pad * 2.0 - gap * (count.saturating_sub(1) as f32))
-        / count.max(1) as f32)
-        .max(ui.px(38.0));
+    let count = player.armies.len().clamp(1, MAX_ARMIES);
+    let slot_h = ((rect.h - pad * 2.0 - gap) * 0.5).max(ui.px(38.0));
+    let btn_h = if player.armies.len() <= 2 {
+        slot_h
+    } else {
+        ((rect.h - pad * 2.0 - gap * (count.saturating_sub(1) as f32)) / count as f32).max(ui.px(38.0))
+    };
 
-    for (a_idx, army) in player.armies.iter().take(count).enumerate() {
+    for (a_idx, army) in player.armies.iter().take(MAX_ARMIES).enumerate() {
         let btn_rect = Rect::new(
             rect.x + pad,
             rect.y + pad + a_idx as f32 * (btn_h + gap),
@@ -182,6 +186,11 @@ pub fn draw_army_dock(
                     Some(IconId::Target),
                     "Intercepting".to_string(),
                     Color::from_rgba(255, 132, 102, 255),
+                ),
+                ArmyOrder::Merge { target_army } => (
+                    None,
+                    format!("Merging -> A{}", target_army + 1),
+                    Color::from_rgba(116, 212, 245, 255),
                 ),
             }
         };

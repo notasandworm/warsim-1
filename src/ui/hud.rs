@@ -16,7 +16,7 @@ use crate::ui::top_bar::draw_top_bar;
 
 const DOCK_LOGICAL_W: f32 = 244.0;
 const ARMY_DETAILS_LOGICAL_W: f32 = 540.0;
-const DECK_LOGICAL_H: f32 = 122.0;
+const DECK_LOGICAL_H: f32 = 136.0;
 const DECK_GAP_LOGICAL: f32 = 2.0;
 
 const INSPECTOR_LOGICAL_W: f32 = 430.0;

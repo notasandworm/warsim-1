@@ -10,14 +10,14 @@ use crate::balance::{
     AI_DEFEND_TRIGGER_ENEMIES, AI_ENEMY_CAPITAL_SCORE, AI_ENEMY_MINE_AGGRO_WEIGHT,
     AI_ENEMY_MINE_GREED_WEIGHT, AI_ENEMY_STANDARD_SCORE, AI_EXPAND_NEUTRAL_BONUS,
     AI_FALLBACK_MAX_UNITS, AI_FALLBACK_OUTNUMBER_RATIO, AI_FORT_GOLD_RESERVE,
-    AI_FORT_MIN_FRONT_HOPS, AI_HOP_DISTANCE_WEIGHT, AI_NEUTRAL_CAPITAL_SCORE,
-    AI_NEUTRAL_MINE_SCORE, AI_NEUTRAL_STANDARD_SCORE, AI_OFFENSE_FORCE_RATIO_BONUS_CAP,
-    AI_OFFENSE_LOCAL_COMMIT_CAP, AI_OFFENSE_LOCAL_COMMIT_WEIGHT,
-    AI_OFFENSE_OUTNUMBERED_PENALTY_CAP, AI_OFFENSE_RATIO_WEIGHT, AI_OPPORTUNISM_BONUS,
-    AI_PERSONALITY_JITTER, AI_PERSONALITY_MIN, AI_REGROUP_ENTER_MIN_SOLDIERS,
-    AI_REGROUP_ENTER_POP_RATIO, AI_REGROUP_EXIT_MIN_SOLDIERS, AI_REGROUP_EXIT_POP_RATIO,
-    AI_ROAD_GOLD_RESERVE, AI_ROAD_MIN_SOLDIERS, AI_SIEGE_COMMIT_BONUS, AI_SIEGE_COMMIT_HP_RATIO,
-    AI_SPLIT_HEAVY_THREAT_ENEMIES, AI_STARVING_FINISH_SIEGE_HP_RATIO, AI_SUPPLY_CUTOFF_MAX_BONUS,
+    AI_FORT_MIN_FRONT_HOPS, AI_HOP_DISTANCE_WEIGHT, AI_MIN_SPLIT_SOLDIERS,
+    AI_NEUTRAL_CAPITAL_SCORE, AI_NEUTRAL_MINE_SCORE, AI_NEUTRAL_STANDARD_SCORE,
+    AI_OFFENSE_FORCE_RATIO_BONUS_CAP, AI_OFFENSE_LOCAL_COMMIT_CAP,
+    AI_OFFENSE_LOCAL_COMMIT_WEIGHT, AI_OFFENSE_OUTNUMBERED_PENALTY_CAP, AI_OFFENSE_RATIO_WEIGHT,
+    AI_OPPORTUNISM_BONUS, AI_PERSONALITY_JITTER, AI_PERSONALITY_MIN,
+    AI_REGROUP_ENTER_MIN_SOLDIERS, AI_REGROUP_ENTER_POP_RATIO, AI_REGROUP_EXIT_MIN_SOLDIERS,
+    AI_REGROUP_EXIT_POP_RATIO, AI_ROAD_GOLD_RESERVE, AI_ROAD_MIN_SOLDIERS, AI_SIEGE_COMMIT_BONUS,
+    AI_SIEGE_COMMIT_HP_RATIO, AI_STARVING_FINISH_SIEGE_HP_RATIO, AI_SUPPLY_CUTOFF_MAX_BONUS,
     AI_SUPPLY_CUTOFF_MINE_BONUS, AI_SUPPLY_CUTOFF_REGION_BONUS, AI_TARGET_COMMIT_BONUS,
     AI_TICK_INTERVALS, AI_UNREACHABLE_HOPS, FORT_MAX_PER_NATION, MOVE_DISENGAGE_DURATION,
 };
@@ -25,9 +25,10 @@ use crate::config::MAX_FACTIONS;
 use crate::map::grid::{ConnectionKind, FactionId, MapGrid, RegionId, RegionKind};
 pub use crate::sim::army::AiState;
 use crate::sim::army::{
-    BuildOrder, NationState, move_banner, recompute_army_supply, recount_rosters, set_force_split,
+    ArmyOrder, BuildOrder, NationState, can_split_army, move_banner, order_merge,
+    recompute_army_supply, recount_rosters, split_army,
 };
-use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
+use crate::sim::ecs::{CombatState, UnitPools};
 
 #[derive(Clone, Copy, Debug)]
 pub struct AiPersonality {
@@ -249,8 +250,8 @@ pub fn update_macro_ai(
             let land_rid = map.region_at_world(pos);
             if unit.faction == brain.faction
                 && let Some(rid) = land_rid
-                && let Some(ArmyLink::Army(a_idx)) = pools.army_links.get(id).copied()
-                && let Some(counts) = army_region_counts.get_mut(a_idx)
+                && let Some(link) = pools.army_links.get(id).copied()
+                && let Some(counts) = army_region_counts.get_mut(link.army_idx())
             {
                 counts[rid as usize] = counts[rid as usize].saturating_add(soldiers);
             }
@@ -262,9 +263,7 @@ pub fn update_macro_ai(
                     return None;
                 }
                 match pools.army_links.get(id).copied() {
-                    Some(ArmyLink::Army(a_idx)) => {
-                        nations[ufi].armies.get(a_idx).map(|a| a.banner_region)
-                    }
+                    Some(link) => nations[ufi].armies.get(link.army_idx()).map(|a| a.banner_region),
                     _ => None,
                 }
             });
@@ -614,8 +613,26 @@ pub fn update_macro_ai(
         };
         let army1_target = targets[0];
         let army2_target = targets[1];
+        let want_single = next_state == AiState::Regroup
+            || pre_amphibious_staging
+            || army1_target == army2_target
+            || cap_enemy > 0;
 
-        for (a_idx, &target) in targets.iter().enumerate().take(nation.armies.len().min(2)) {
+        if !want_single
+            && nations[fi].armies.len() == 1
+            && nations[fi].armies[0].current >= AI_MIN_SPLIT_SOLDIERS
+            && can_split_army(&nations[fi], 0, pools)
+        {
+            split_army(&mut nations[fi], 0, map, pools);
+        }
+
+        let nation = &mut nations[fi];
+        let order_count = if want_single {
+            1
+        } else {
+            nation.armies.len().min(2)
+        };
+        for (a_idx, &target) in targets.iter().enumerate().take(order_count) {
             let dominant_region = army_region_counts.get(a_idx).and_then(|counts| {
                 counts
                     .iter()
@@ -746,7 +763,7 @@ pub fn update_macro_ai(
                 nation.armies[a_idx].disengage_timer = MOVE_DISENGAGE_DURATION;
                 for (id, unit) in pools.units.iter() {
                     if unit.faction == brain.faction
-                        && pools.army_links.get(id) == Some(&ArmyLink::Army(a_idx))
+                        && pools.army_links.get(id).is_some_and(|l| l.army_idx() == a_idx)
                         && matches!(
                             pools.combat_states.get(id),
                             Some(CombatState::Engaging(_) | CombatState::Fighting(_))
@@ -760,25 +777,20 @@ pub fn update_macro_ai(
             }
         }
 
-        recompute_army_supply(map, std::slice::from_mut(nation), pools);
+        if want_single && nations[fi].armies.len() >= 2 {
+            let already_merging = matches!(
+                nations[fi].armies[1].order,
+                ArmyOrder::Merge { target_army: 0 }
+            );
+            if already_merging {
+                crate::sim::ai::orders::resolve_merge_orders(map, nations, pools);
+            } else {
+                order_merge(nations, fi, 1, 0, map, pools);
+            }
+        }
 
-        // Adjust Force Split ratio based on macro AiState and threat concentration.
-        let target_enemy: u16 = (0..active_factions)
-            .filter(|&f| f != fi)
-            .map(|f| units_in_region[army1_target as usize][f])
-            .sum();
-        let desired_split = if next_state == AiState::Regroup
-            || pre_amphibious_staging
-            || army1_target == army2_target
-            || cap_enemy > 0
-        {
-            100
-        } else if next_state == AiState::Defend || target_enemy >= AI_SPLIT_HEAVY_THREAT_ENEMIES {
-            75
-        } else {
-            50
-        };
-        set_force_split(nation, desired_split, pools);
+        let nation = &mut nations[fi];
+        recompute_army_supply(map, std::slice::from_mut(nation), pools);
 
         // Queue a Port build order on both shores to establish Port-to-Port overseas Supply:
         // 1. Prioritize an unsupplied coastal beachhead with an unbuilt Port.
@@ -959,6 +971,7 @@ mod tests {
     use super::*;
     use crate::map::r#gen::generate_map;
     use crate::sim::army::init_nations;
+    use crate::sim::ecs::ArmyLink;
     use crate::sim::combat::{CombatWorld, step_combat};
     use crate::sim::economy::update_economy;
     use crate::sim::events::GameEvent;
@@ -1067,17 +1080,19 @@ mod tests {
             );
             update_macro_ai(dt, &map, &mut nations, &mut pools, &mut ai);
 
-            let cur = (
-                nations[0].armies[0].banner_region,
-                nations[0].armies[1].banner_region,
-            );
-            if let Some((pa, pb)) = prev
-                && pa != pb
-                && cur == (pb, pa)
-            {
-                swaps += 1;
+            if nations[0].armies.len() >= 2 {
+                let cur = (
+                    nations[0].armies[0].banner_region,
+                    nations[0].armies[1].banner_region,
+                );
+                if let Some((pa, pb)) = prev
+                    && pa != pb
+                    && cur == (pb, pa)
+                {
+                    swaps += 1;
+                }
+                prev = Some(cur);
             }
-            prev = Some(cur);
         }
 
         assert_eq!(
@@ -1377,7 +1392,7 @@ mod tests {
             let e = pools.spawn_unit(
                 FactionId(1),
                 front_pos + coffeebean::toolkit::prelude::vec2((i as f32) * 0.5, 2.0),
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
             );
             if enemy0.is_none() {
                 enemy0 = Some(e);
@@ -1390,7 +1405,7 @@ mod tests {
             let f = pools.spawn_unit(
                 FactionId(0),
                 front_pos + coffeebean::toolkit::prelude::vec2((i as f32) * 0.5, -2.0),
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
             );
             friendly_ids.push(f);
         }
@@ -1567,7 +1582,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(0),
                 map.region(1).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1575,7 +1590,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(1),
                 map.region(3).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1595,7 +1610,7 @@ mod tests {
         let invader = pools.spawn_maniple(
             FactionId(1),
             map.region(0).center_world,
-            ArmyLink::Army(0),
+            ArmyLink::army_card(0, 0),
             4,
         );
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
@@ -1620,7 +1635,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(0),
                 map.region(0).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1632,7 +1647,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(0),
                 map.region(0).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1701,7 +1716,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(0),
                 map.region(0).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1709,7 +1724,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(1),
                 map.region(2).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1783,7 +1798,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(0),
                 map.region(0).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1813,7 +1828,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(0),
                 map.region(0).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1884,7 +1899,7 @@ mod tests {
             let id = pools.spawn_maniple(
                 FactionId(0),
                 map.region(2).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
             pools.supply_reserves.insert(id, 0.0);
@@ -1983,7 +1998,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(0),
                 map.region(0).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -1998,7 +2013,7 @@ mod tests {
             pools.spawn_maniple(
                 FactionId(0),
                 map.region(0).center_world,
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
                 4,
             );
         }
@@ -2015,7 +2030,7 @@ mod tests {
         pools.spawn_maniple(
             FactionId(1),
             map.region(0).center_world,
-            ArmyLink::Army(0),
+            ArmyLink::army_card(0, 0),
             4,
         );
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
@@ -2024,5 +2039,118 @@ mod tests {
             !nations[0].has_pending_builds(),
             "AI in Defend state must not spend surplus gold on roads"
         );
+    }
+
+    #[test]
+    fn test_ai_splits_at_threshold_with_two_fronts_and_merges_on_regroup() {
+        use coffeebean::toolkit::prelude::vec2;
+
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, nations.len(), 7);
+        for b in &mut ai.brains {
+            b.enabled = b.faction == FactionId(0);
+        }
+
+        let cap = nations[0].capital_region;
+        let cap_pos = map.region(cap).center_world;
+        let n_list: Vec<RegionId> = map
+            .land_neighbors(cap)
+            .filter(|&n| map.region(n).owner.is_none())
+            .take(2)
+            .collect();
+        assert_eq!(n_list.len(), 2, "capital has 2 neutral neighbors");
+
+        // 1. Below AI_MIN_SPLIT_SOLDIERS -> stays at 1 Army.
+        let low_cnt = (AI_MIN_SPLIT_SOLDIERS / 4).saturating_sub(1).max(1);
+        for _ in 0..low_cnt {
+            pools.spawn_maniple(
+                FactionId(0),
+                cap_pos,
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(nations[0].armies.len(), 1);
+
+        // 2. Reach AI_MIN_SPLIT_SOLDIERS -> splits into 2 Armies with distinct targets.
+        for _ in 0..2 {
+            pools.spawn_maniple(
+                FactionId(0),
+                cap_pos,
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(nations[0].armies.len(), 2);
+        assert_ne!(
+            nations[0].armies[0].banner_region,
+            nations[0].armies[1].banner_region
+        );
+
+        // 3. Place Army 1's units far away at n_list[0] and remove all open neutrals while keeping
+        // F0 weak against a defended enemy border -> enters Regroup and orders Army 1 to merge.
+        for r in &mut map.regions {
+            if r.owner.is_none() {
+                r.owner = Some(FactionId(1));
+            }
+        }
+        let border_enemies: Vec<RegionId> = map
+            .regions
+            .iter()
+            .filter(|r| {
+                r.owner == Some(FactionId(0))
+            })
+            .flat_map(|r| map.land_neighbors(r.id))
+            .filter(|&n| map.region(n).owner == Some(FactionId(1)))
+            .collect();
+        assert!(!border_enemies.is_empty(), "border enemy exists");
+        for &nb in &border_enemies {
+            for _ in 0..10 {
+                pools.spawn_maniple(
+                    FactionId(1),
+                    map.region(nb).center_world,
+                    ArmyLink::army_card(0, 0),
+                    4,
+                );
+            }
+        }
+
+        // Remove excess F0 soldiers down to Regroup range (< AI_REGROUP_ENTER_MIN_SOLDIERS) across 2 Armies.
+        let far_pos = map.region(n_list[0]).center_world;
+        let mut keep_a0 = 1usize;
+        let mut keep_a1 = 1usize;
+        let mut to_remove = Vec::new();
+        for (id, u) in pools.units.iter() {
+            if u.faction != FactionId(0) {
+                continue;
+            }
+            let a_idx = pools.army_links.get(id).map_or(0, |l| l.army_idx());
+            if a_idx == 0 && keep_a0 > 0 {
+                keep_a0 -= 1;
+            } else if a_idx == 1 && keep_a1 > 0 {
+                keep_a1 -= 1;
+                pools.positions.insert(id, far_pos);
+            } else {
+                to_remove.push(id);
+            }
+        }
+        for id in to_remove {
+            pools.queue_despawn(id);
+        }
+        pools.flush_despawns();
+        crate::sim::army::move_banner(&mut nations[0], 1, n_list[0], &map);
+
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(ai.brains[0].state, AiState::Regroup);
+        assert!(
+            nations[0].armies.len() == 1
+                || matches!(nations[0].armies[1].order, ArmyOrder::Merge { target_army: 0 }),
+            "AI in Regroup must order secondary Army to merge into Army 0"
+        );
+        let _ = vec2(0.0, 0.0);
     }
 }

@@ -8,7 +8,7 @@ use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{FactionId, accent_color};
 use crate::sim::army::{AiState, Army, ArmyOrder, NationState};
-use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
+use crate::sim::ecs::{CombatState, UnitPools};
 
 #[derive(Clone, Copy, Default)]
 struct ArmyDebugStats {
@@ -56,7 +56,7 @@ pub fn dominant_combat_state_label(
         if unit.faction != faction {
             continue;
         }
-        if pools.army_links.get(id) != Some(&ArmyLink::Army(army_idx)) {
+        if pools.army_links.get(id).is_none_or(|l| l.army_idx() != army_idx) {
             continue;
         }
         let soldiers = pools.alive_soldiers(id) as usize;
@@ -85,6 +85,7 @@ pub fn format_army_debug_tag(army: &Army, state_label: &str, ai_state: Option<Ai
             target_army + 1,
             state_label
         ),
+        ArmyOrder::Merge { target_army } => format!("MRG A{} | {}", target_army + 1, state_label),
     };
     match ai_state {
         Some(s) => format!("{} | {}", s.short_tag(), order_part),
@@ -100,7 +101,7 @@ pub fn army_centroid(pools: &UnitPools, faction: FactionId, army_idx: usize) -> 
         if unit.faction != faction {
             continue;
         }
-        if pools.army_links.get(id) != Some(&ArmyLink::Army(army_idx)) {
+        if pools.army_links.get(id).is_none_or(|l| l.army_idx() != army_idx) {
             continue;
         }
         if let Some(&pos) = pools.positions.get(id) {
@@ -155,9 +156,10 @@ pub fn draw_debug_overlay(nations: &[NationState], pools: &UnitPools, player_fac
         if fi == player_faction || fi >= nations.len() || !nations[fi].alive {
             continue;
         }
-        let Some(&ArmyLink::Army(a_idx)) = pools.army_links.get(id) else {
+        let Some(link) = pools.army_links.get(id).copied() else {
             continue;
         };
+        let a_idx = link.army_idx();
         let Some(entry) = stats_by_nation[fi].get_mut(a_idx) else {
             continue;
         };
@@ -197,6 +199,7 @@ mod tests {
     use super::*;
     use crate::map::r#gen::generate_map;
     use crate::sim::army::init_nations;
+    use crate::sim::ecs::ArmyLink;
 
     #[test]
     fn test_dominant_combat_state_label_and_centroid() {
@@ -204,10 +207,10 @@ mod tests {
         assert_eq!(dominant_combat_state_label(&pools, FactionId(1), 0), "Idle");
         assert_eq!(army_centroid(&pools, FactionId(1), 0), None);
 
-        let u1 = pools.spawn_unit(FactionId(1), vec2(10.0, 20.0), ArmyLink::Army(0));
-        let u2 = pools.spawn_unit(FactionId(1), vec2(30.0, 40.0), ArmyLink::Army(0));
-        let u3 = pools.spawn_unit(FactionId(1), vec2(20.0, 30.0), ArmyLink::Army(0));
-        let other = pools.spawn_unit(FactionId(2), vec2(200.0, 200.0), ArmyLink::Army(0));
+        let u1 = pools.spawn_unit(FactionId(1), vec2(10.0, 20.0), ArmyLink::army_card(0, 0));
+        let u2 = pools.spawn_unit(FactionId(1), vec2(30.0, 40.0), ArmyLink::army_card(0, 0));
+        let u3 = pools.spawn_unit(FactionId(1), vec2(20.0, 30.0), ArmyLink::army_card(0, 0));
+        let other = pools.spawn_unit(FactionId(2), vec2(200.0, 200.0), ArmyLink::army_card(0, 0));
 
         pools.combat_states.insert(u1, CombatState::Fighting(other));
         pools.combat_states.insert(u2, CombatState::Fighting(other));

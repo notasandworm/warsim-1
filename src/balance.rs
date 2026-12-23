@@ -36,8 +36,9 @@ pub const POP_CAP_SOFT_MAX: usize = 280;
 
 // --- Army & Orders ---
 
-pub const STARTING_ARMIES: usize = 2;
-pub const SPLIT_PRESETS: [u8; 5] = [100, 75, 50, 25, 0];
+pub const STARTING_ARMIES: usize = 1;
+pub const MAX_ARMIES: usize = 2;
+pub const SPLIT_MIN_SOLDIERS: u16 = 8;
 pub const MOVE_DISENGAGE_DURATION: f32 = 2.0;
 pub const STRONGHOLD_SNAP_RADIUS: f32 = 36.0;
 pub const INTERCEPT_CLUSTER_RADIUS: f32 = 140.0;
@@ -200,7 +201,7 @@ pub const AI_STARVING_FINISH_SIEGE_HP_RATIO: f32 = 0.35;
 
 pub const AI_FALLBACK_MAX_UNITS: u16 = 6;
 pub const AI_FALLBACK_OUTNUMBER_RATIO: u16 = 2;
-pub const AI_SPLIT_HEAVY_THREAT_ENEMIES: u16 = 12;
+pub const AI_MIN_SPLIT_SOLDIERS: u16 = 24;
 pub const AI_FORT_MIN_FRONT_HOPS: u32 = 3;
 pub const AI_FORT_GOLD_RESERVE: f32 = 180.0;
 pub const AI_ROAD_GOLD_RESERVE: f32 = 80.0;

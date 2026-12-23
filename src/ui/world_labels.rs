@@ -185,6 +185,7 @@ pub fn draw_world_labels(
 ) {
     // 1. Slim Army Banners (friendly always visible; enemy only when [F3] debug_overlay is enabled).
     let intercept_color = Color::from_rgba(255, 110, 70, 255);
+    let merge_color = Color::from_rgba(116, 212, 245, 255);
     let cutoff_border = Color::from_rgba(255, 130, 60, 255);
     let debug_text_color = Color::from_rgba(245, 240, 210, 255);
     let selected_fill = Color::from_rgba(255, 248, 200, 42);
@@ -212,6 +213,7 @@ pub fn draw_world_labels(
                 selection.enemy_army() == Some((nation.faction, army.id))
             };
             let is_intercepting = is_player && matches!(army.order, ArmyOrder::Intercept { .. });
+            let is_merging = is_player && matches!(army.order, ArmyOrder::Merge { .. });
 
             let (cloth_screen, badge_screen) = if let Some(atlas) = icons {
                 let banner_center = banner_screen_center(camera, screen_size, ui, army);
@@ -286,6 +288,8 @@ pub fn draw_world_labels(
             };
             let badge_border = if is_intercepting {
                 intercept_color
+            } else if is_merging {
+                merge_color
             } else if show_cutoff {
                 cutoff_border
             } else {

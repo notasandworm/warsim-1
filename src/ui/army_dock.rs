@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::sim::army::{ArmyOrder, NationState};
+use crate::sim::army::{ArmyOrder, NationState, is_army_actively_reinforcing};
 use crate::ui::icons::{IconAtlas, IconId};
 use crate::ui::selection::{HudCommand, HudSelection};
 
@@ -122,14 +122,34 @@ pub fn draw_army_dock(
             Some(fonts),
         );
 
-        // Line 2: plain status + optional Cut Off / Starving / Intercept icon.
-        let (status_icon, status_text, status_color) = if army.is_starving() {
-            (
-                Some(IconId::Cutoff),
-                format!("Starving (R{})", army.banner_region),
-                Color::from_rgba(255, 92, 82, 255),
-            )
-        } else if !army.supplied {
+        // Line 2: plain status + optional Reinforce / Cut Off / Starving / Intercept icon.
+        let actively_reinforcing = is_army_actively_reinforcing(player, a_idx);
+        let tier_plus = match army.reinforce_tier {
+            1 => "+",
+            2 => "++",
+            _ => "+++",
+        };
+        let (status_icon, status_text, status_color) = if !army.banner_supplied
+            || (!actively_reinforcing && army.is_starving())
+        {
+            if army.is_starving() || (!army.banner_supplied && army.supply_reserve_sec <= 0.0) {
+                (
+                    Some(IconId::Cutoff),
+                    format!("Starving (R{})", army.banner_region),
+                    Color::from_rgba(255, 92, 82, 255),
+                )
+            } else {
+                (
+                    Some(IconId::Cutoff),
+                    format!(
+                        "Cut Off {:.0}s (R{})",
+                        army.supply_reserve_sec.ceil(),
+                        army.banner_region
+                    ),
+                    Color::from_rgba(255, 148, 84, 255),
+                )
+            }
+        } else if !actively_reinforcing && !army.supplied {
             (
                 Some(IconId::Cutoff),
                 format!(
@@ -139,6 +159,13 @@ pub fn draw_army_dock(
                 ),
                 Color::from_rgba(255, 148, 84, 255),
             )
+        } else if actively_reinforcing {
+            let text = if army.reinforce_contested {
+                format!("Reinforce + Contested (R{})", army.banner_region)
+            } else {
+                format!("Reinforce {} (R{})", tier_plus, army.banner_region)
+            };
+            (None, text, Color::from_rgba(92, 224, 132, 255))
         } else {
             match army.order {
                 ArmyOrder::Region(rid) if rid == army.banner_region => (
@@ -182,13 +209,18 @@ pub fn draw_army_dock(
             commands.push(HudCommand::SelectArmy(a_idx));
         }
         if btn_rect.contains(input.mouse_pos) {
+            let straggler_note = if army.starving_soldiers > 0 && army.banner_supplied {
+                format!("\n{} trapped stragglers starving out of supply.", army.starving_soldiers)
+            } else {
+                String::new()
+            };
             tooltip.show(
                 TooltipContent::titled(
                     format!("Army {} [{}]", a_idx + 1, a_idx + 1),
                     theme.accent,
                     format!(
-                        "{} soldiers | {}\nRight-click map to move Banner or enemy troops to intercept.",
-                        army.current, status_text
+                        "{} soldiers | {}{}\nRight-click map to move Banner or enemy troops to intercept.",
+                        army.current, status_text, straggler_note
                     ),
                 ),
                 input,

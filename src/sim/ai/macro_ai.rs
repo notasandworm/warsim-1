@@ -535,12 +535,13 @@ pub fn update_macro_ai(
                         .filter(|&f| f != fi)
                         .map(|f| units_in_region[r.id as usize][f])
                         .sum();
+                    let tier = map.region_reinforce_tier(r.id, brain.faction, enemy_here > 0);
                     let is_border = map
                         .land_neighbors(r.id)
                         .any(|n| map.region(n).owner != Some(brain.faction));
                     (
                         enemy_here == 0,
-                        r.fort,
+                        tier,
                         is_border,
                         std::cmp::Reverse(dist_from_cap[r.id as usize]),
                     )
@@ -706,6 +707,38 @@ pub fn update_macro_ai(
                     ordered_target = fallback_rid;
                     triggered_fallback = true;
                 }
+            } else if nation.armies[a_idx].current == 0
+                && map.region(nation.armies[a_idx].banner_region).owner != Some(brain.faction)
+            {
+                // Empty Army whose Banner was stranded in hostile territory rallies to the best
+                // owned supplied hub near `ordered_target` so field reinforcements can resume.
+                let ref_pos = map.region(ordered_target).center_world;
+                ordered_target = map
+                    .regions
+                    .iter()
+                    .filter(|r| r.owner == Some(brain.faction) && r.supplied)
+                    .max_by(|a, b| {
+                        let ea: u16 = (0..active_factions)
+                            .filter(|&f| f != fi)
+                            .map(|f| units_in_region[a.id as usize][f])
+                            .sum();
+                        let eb: u16 = (0..active_factions)
+                            .filter(|&f| f != fi)
+                            .map(|f| units_in_region[b.id as usize][f])
+                            .sum();
+                        let ta = map.region_reinforce_tier(a.id, brain.faction, ea > 0);
+                        let tb = map.region_reinforce_tier(b.id, brain.faction, eb > 0);
+                        (ea == 0)
+                            .cmp(&(eb == 0))
+                            .then_with(|| ta.cmp(&tb))
+                            .then_with(|| {
+                                b.center_world
+                                    .distance_squared(ref_pos)
+                                    .total_cmp(&a.center_world.distance_squared(ref_pos))
+                            })
+                    })
+                    .map(|r| r.id)
+                    .unwrap_or(my_cap);
             }
 
             move_banner(nation, a_idx, ordered_target, map);
@@ -1261,6 +1294,7 @@ mod tests {
                 kind,
                 owner,
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: 100.0,
@@ -1407,6 +1441,7 @@ mod tests {
                 kind,
                 owner,
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: 150.0,
@@ -1487,6 +1522,7 @@ mod tests {
                 kind,
                 owner,
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: 150.0,
@@ -1621,6 +1657,7 @@ mod tests {
                 kind,
                 owner,
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: 150.0,
@@ -1705,6 +1742,7 @@ mod tests {
                 kind,
                 owner,
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: 150.0,
@@ -1801,6 +1839,7 @@ mod tests {
                 kind,
                 owner,
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: hp,
@@ -1842,16 +1881,16 @@ mod tests {
 
         // Place Army 0 inside cut-off R2, banner on full-HP R3, with reserve == 0 (starving).
         for _ in 0..8 {
-            pools.spawn_maniple(
+            let id = pools.spawn_maniple(
                 FactionId(0),
                 map.region(2).center_world,
                 ArmyLink::Army(0),
                 4,
             );
+            pools.supply_reserves.insert(id, 0.0);
         }
         move_banner(&mut nations[0], 0, 3, &map);
-        nations[0].armies[0].supplied = false;
-        nations[0].armies[0].supply_reserve_sec = 0.0;
+        recompute_army_supply(&map, &mut nations, &mut pools);
         assert!(nations[0].armies[0].is_starving());
 
         // With R3 at 100% HP, starving Army 0 recalls back toward supplied Capital R0.
@@ -1867,8 +1906,7 @@ mod tests {
         map.region_mut(3).stronghold_hp = 30.0;
         move_banner(&mut nations[0], 0, 3, &map);
         nations[0].armies[0].disengage_timer = 0.0;
-        nations[0].armies[0].supplied = false;
-        nations[0].armies[0].supply_reserve_sec = 0.0;
+        recompute_army_supply(&map, &mut nations, &mut pools);
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
         assert_eq!(
             nations[0].armies[0].banner_region, 3,
@@ -1896,6 +1934,7 @@ mod tests {
                 kind,
                 owner,
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road,
                 stronghold_hp: 150.0,

@@ -1,7 +1,10 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{FactionId, MapGrid, accent_color};
-use crate::sim::army::{ArmyOrder, ArmyStance, NationState, SPLIT_PRESETS};
+use crate::sim::army::{
+    ArmyOrder, ArmyStance, NationState, SPLIT_PRESETS, is_army_actively_reinforcing,
+    reinforce_speed_mult,
+};
 use crate::sim::ecs::UnitPools;
 use crate::ui::icons::{IconAtlas, IconId};
 use crate::ui::selection::{HudCommand, compute_army_breakdown};
@@ -222,7 +225,7 @@ pub fn draw_friendly_army_panel(
     let inner_x = rect.x + pad;
     let inner_w = (rect.w - pad * 2.0).max(ui.px(200.0));
 
-    // Top row: Header + Supply pill + Order + Reserve.
+    // Top row: Header + Supply/Reinforcement pill + Order.
     let header_y = rect.y + ui.px(10.0);
     let header_h = ui.px(26.0);
     let title = format!("Army {} ({})", army_idx + 1, army.current);
@@ -236,19 +239,55 @@ pub fn draw_friendly_army_panel(
         Some(fonts),
     );
 
-    let (sup_label, sup_color, sup_icon) = if army.supplied {
-        ("Supplied".to_string(), Color::from_rgba(92, 208, 132, 255), None)
-    } else if army.is_starving() {
-        (
-            "STARVING".to_string(),
-            Color::from_rgba(255, 92, 82, 255),
-            Some(IconId::Cutoff),
-        )
-    } else {
+    let actively_reinforcing = is_army_actively_reinforcing(player, army_idx);
+    let tier_plus = match army.reinforce_tier {
+        1 => "+",
+        2 => "++",
+        _ => "+++",
+    };
+    let (sup_label, sup_color, sup_icon) = if actively_reinforcing {
+        let label = if army.reinforce_contested {
+            "Reinforce +".to_string()
+        } else {
+            format!("Reinforce {}", tier_plus)
+        };
+        let color = if army.reinforce_contested {
+            Color::from_rgba(232, 186, 86, 255)
+        } else {
+            Color::from_rgba(92, 224, 132, 255)
+        };
+        (label, color, None)
+    } else if !army.banner_supplied || army.is_starving() {
+        if army.is_starving() || (!army.banner_supplied && army.supply_reserve_sec <= 0.0) {
+            (
+                "STARVING".to_string(),
+                Color::from_rgba(255, 92, 82, 255),
+                Some(IconId::Cutoff),
+            )
+        } else {
+            (
+                format!("CUT OFF ({:.0}s)", army.supply_reserve_sec.ceil()),
+                Color::from_rgba(255, 130, 72, 255),
+                Some(IconId::Cutoff),
+            )
+        }
+    } else if !army.supplied {
         (
             format!("CUT OFF ({:.0}s)", army.supply_reserve_sec.ceil()),
             Color::from_rgba(255, 130, 72, 255),
             Some(IconId::Cutoff),
+        )
+    } else if !army.can_reinforce() {
+        (
+            "Supplied (Hostile)".to_string(),
+            Color::from_rgba(148, 210, 178, 255),
+            None,
+        )
+    } else {
+        (
+            format!("Supplied {}", tier_plus),
+            Color::from_rgba(92, 208, 132, 255),
+            None,
         )
     };
     let sup_icon_extra = if sup_icon.is_some() && icons.is_some() {
@@ -270,26 +309,62 @@ pub fn draw_friendly_army_panel(
         fonts,
     );
     if sup_rect.contains(input.mouse_pos) {
-        tooltip.show(
-            if army.supplied {
-                "Supplied: Army fights at 100% strength and receives reinforcements."
-            } else if army.is_starving() {
-                "Starving: Supply reserve exhausted (-40% combat, -25% speed, -75% siege, taking HP attrition).\nReconnect to Capital/Port supply immediately."
+        let straggler_note = if army.starving_soldiers > 0 && army.banner_supplied {
+            format!(
+                "\nNote: {} distant stragglers are starving out of supply.",
+                army.starving_soldiers
+            )
+        } else {
+            String::new()
+        };
+        let tip = if actively_reinforcing {
+            let mult = reinforce_speed_mult(army.reinforce_tier, army.reinforce_contested);
+            let reg = map.region(army.banner_region);
+            let mut notes = Vec::new();
+            if army.reinforce_contested {
+                notes.push("Contested non-Capital (rate lowered)");
             } else {
-                "Cut Off: Army or Banner is out of Capital/Port supply (-25% combat, -50% siege, no reinforcements).\nReconnect before supply reserve runs out to avoid starvation attrition."
-            },
-            input,
-        );
+                if reg.road_supplied {
+                    notes.push("Connected Road");
+                }
+                if map.is_local_reinforce_hub(army.banner_region, player.faction) {
+                    notes.push("Local Hub");
+                }
+                if notes.is_empty() {
+                    notes.push("Base Supply");
+                }
+            }
+            format!(
+                "In-Field Reinforcement ({:.2}x speed): {}.\nTops up wounded Maniples here first, then spawns fresh squads.{}",
+                mult,
+                notes.join(" + "),
+                straggler_note
+            )
+        } else if !army.banner_supplied || army.is_starving() {
+            if army.is_starving() || (!army.banner_supplied && army.supply_reserve_sec <= 0.0) {
+                "Starving: Supply reserve exhausted (-40% combat, -25% speed, -75% siege, taking HP attrition).\nReconnect to Capital/Port supply or pull Banner back to owned land.".to_string()
+            } else {
+                "Cut Off: Out of Capital/Port supply (-25% combat, -50% siege, no reinforcements).\nReconnect before supply reserve runs out to avoid starvation attrition.".to_string()
+            }
+        } else if !army.supplied {
+            "Cut Off: Soldiers out of Capital/Port supply (-25% combat, -50% siege).\nPull units back into 1-hop supply before reserve runs out.".to_string()
+        } else if !army.can_reinforce() {
+            format!(
+                "Supplied (Hostile Territory): 1-hop offensive supply keeps soldiers at 100% combat strength.\nCapture this province or step back to owned supplied land to reinforce.{}",
+                straggler_note
+            )
+        } else {
+            format!(
+                "Supplied ({}): Reinforcements paused by Pop Cap, Gold, 0% Split, or Build Queue.{}",
+                tier_plus, straggler_note
+            )
+        };
+        tooltip.show(tip, input);
     }
 
     let order_text = format_order_summary(army.order, army.banner_region);
     let order_x = sup_x + sup_w + ui.px(12.0);
-    let right_reserve_w = if player.reserve > 0 {
-        ui.px(96.0)
-    } else {
-        0.0
-    };
-    let order_w = (inner_x + inner_w - right_reserve_w - order_x).max(ui.px(80.0));
+    let order_w = (inner_x + inner_w - order_x).max(ui.px(80.0));
     draw_ui_text_in_rect(
         &order_text,
         Rect::new(order_x, header_y, order_w, header_h),
@@ -298,23 +373,6 @@ pub fn draw_friendly_army_panel(
         TextAlign::Left,
         Some(fonts),
     );
-
-    if player.reserve > 0 {
-        let res_text = format!("Reserve: {}", player.reserve);
-        draw_ui_text_in_rect(
-            &res_text,
-            Rect::new(
-                inner_x + inner_w - right_reserve_w,
-                header_y,
-                right_reserve_w,
-                header_h,
-            ),
-            ui.font(12.0),
-            theme.accent,
-            TextAlign::Right,
-            Some(fonts),
-        );
-    }
 
     // Sub-row: Live unit breakdown.
     let sub_y = header_y + header_h + ui.px(3.0);

@@ -223,6 +223,7 @@ pub fn draw_units(
     let flash_color = Color::from_rgba(255, 252, 235, 255);
     let hull_color = Color::from_rgba(44, 34, 24, 245);
     let wet_outline_color = Color::from_rgba(120, 215, 245, 220);
+    let starving_outline_color = Color::from_rgba(255, 76, 68, 235);
     let time = get_time() as f32;
     let visual_per_pop = VISUAL_SOLDIERS_PER_POP.max(1) as f32;
     let dot_sz = MANIPLE_SOLDIER_SIZE;
@@ -247,7 +248,18 @@ pub fn draw_units(
                 .clamp(1.0, max_visual as f32) as u16;
 
         let flashing = pools.hit_flashes.get(id).copied().unwrap_or(0.0) > 0.0;
+        let starving = pools.is_unit_starving(id);
         let base_color = accent_color(Some(unit.faction));
+        let unit_color = if starving {
+            Color::new(
+                base_color.r * 0.65 + 0.35,
+                base_color.g * 0.45,
+                base_color.b * 0.45,
+                base_color.a,
+            )
+        } else {
+            base_color
+        };
         let embarked = map
             .world_to_cell(pos)
             .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
@@ -257,7 +269,7 @@ pub fn draw_units(
                 .is_some_and(|sel| pools.army_links.get(id) == Some(&ArmyLink::Army(sel)));
 
         if embarked {
-            let color = if flashing { flash_color } else { base_color };
+            let color = if flashing { flash_color } else { unit_color };
             let scale = if visual_alive > 4 { 1.15 } else { 0.95 };
             let hull_w = 10.0 * scale;
             let hull_h = 3.5 * scale;
@@ -276,14 +288,18 @@ pub fn draw_units(
                 vec2(pos.x + sail_half, pos.y - hull_h * 0.3),
                 color,
             );
-            if selected {
+            if starving || selected {
                 draw_rectangle_lines(
                     pos.x - hull_w * 0.5 - 1.0,
                     pos.y - hull_h * 0.3 - sail_h - 1.0,
                     hull_w + 2.0,
                     hull_h + sail_h + 2.0,
                     1.0,
-                    outline_color,
+                    if starving {
+                        starving_outline_color
+                    } else {
+                        outline_color
+                    },
                 );
             }
             continue;
@@ -300,8 +316,10 @@ pub fn draw_units(
         let cols = MANIPLE_FRONT_COLS.min(max_visual).max(1);
         let active_rows = visual_alive.div_ceil(cols);
 
-        if disembarking || selected {
-            let frame_color = if disembarking {
+        if starving || disembarking || selected {
+            let frame_color = if starving {
+                starving_outline_color
+            } else if disembarking {
                 wet_outline_color
             } else {
                 outline_color
@@ -342,7 +360,7 @@ pub fn draw_units(
 
             let s_pos = pos + right * col_off + forward * row_off;
             let sub_flash = flashing && (row == 0 || ((s + id.index as u16) & 1 == 0));
-            let s_color = if sub_flash { flash_color } else { base_color };
+            let s_color = if sub_flash { flash_color } else { unit_color };
             draw_rectangle(
                 s_pos.x - dot_half,
                 s_pos.y - dot_half,

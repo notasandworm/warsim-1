@@ -144,7 +144,7 @@ mod tests {
         map.region_mut(extra).owner = Some(FactionId(1));
 
         pools.spawn_unit(FactionId(1), vec2(40.0, 40.0), ArmyLink::Army(0));
-        pools.spawn_unit(FactionId(1), vec2(46.0, 40.0), ArmyLink::Reserve);
+        pools.spawn_unit(FactionId(1), vec2(46.0, 40.0), ArmyLink::Army(1));
 
         // Capture Faction 1's Capital.
         map.region_mut(f1_cap).owner = Some(FactionId(0));

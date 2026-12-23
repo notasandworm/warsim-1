@@ -1,10 +1,11 @@
 use coffeebean::toolkit::prelude::{EntityId, SimpleRng, Vec2, vec2};
 
-use crate::map::grid::{CELL_SIZE, MapGrid, RegionKind};
+use crate::map::grid::{MapGrid, RegionId, RegionKind};
 use crate::sim::army::{
     ActiveBuild, BuildOrder, NationState, recompute_army_supply, recount_rosters,
+    reinforce_speed_mult,
 };
-use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SQUAD_SIZE, UnitPools};
+use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SOLDIER_MAX_HP, SQUAD_SIZE, UnitPools};
 
 pub use crate::balance::{
     BASE_CAPITAL_GOLD_PER_SEC, BUILD_ACTIVE_TRAIN_SPEED_MULT, FORT_UPKEEP_PER_SEC,
@@ -12,58 +13,69 @@ pub use crate::balance::{
     POP_CAP_SOFT_MAX, SOLDIER_UPKEEP_PER_SEC, TRAIN_INTERVAL_SEC,
 };
 
-fn pick_passable_spawn_pos(map: &MapGrid, center: Vec2, rng: &mut SimpleRng) -> Vec2 {
+fn pick_passable_spawn_pos_in_region(
+    map: &MapGrid,
+    region_id: RegionId,
+    anchor: Vec2,
+    rng: &mut SimpleRng,
+) -> Vec2 {
     for _ in 0..10 {
         let angle = rng.gen_range_f32(0.0, std::f32::consts::TAU);
-        let radius = rng.gen_range_f32(10.0, 26.0);
-        let candidate = center + vec2(angle.cos() * radius, angle.sin() * radius);
+        let radius = rng.gen_range_f32(8.0, 24.0);
+        let candidate = anchor + vec2(angle.cos() * radius, angle.sin() * radius);
         if let Some((cx, cy)) = map.world_to_cell(candidate)
             && map.cell(cx, cy).is_passable()
-            && map.cell(cx, cy).region_id.is_some()
+            && map.cell(cx, cy).region_id == Some(region_id)
         {
             return candidate;
         }
     }
-    center + vec2(CELL_SIZE * 0.1, 0.0)
+    let reg_center = map.region(region_id).center_world;
+    for _ in 0..6 {
+        let angle = rng.gen_range_f32(0.0, std::f32::consts::TAU);
+        let radius = rng.gen_range_f32(4.0, 14.0);
+        let candidate = reg_center + vec2(angle.cos() * radius, angle.sin() * radius);
+        if let Some((cx, cy)) = map.world_to_cell(candidate)
+            && map.cell(cx, cy).is_passable()
+            && map.cell(cx, cy).region_id == Some(region_id)
+        {
+            return candidate;
+        }
+    }
+    if let Some((cx, cy)) = map.world_to_cell(anchor)
+        && map.cell(cx, cy).is_passable()
+        && map.cell(cx, cy).region_id == Some(region_id)
+    {
+        return anchor;
+    }
+    reg_center
 }
 
-/// Chooses which Army receives reinforcements according to `split_a1_pct` and supply status.
-/// Cut-off Armies never receive reinforcements; if both are cut off, recruits hold in Reserve.
-pub fn pick_reinforce_link(nation: &NationState) -> ArmyLink {
-    let s0 = nation.armies.first().is_some_and(|a| a.supplied);
-    let s1 = nation.armies.get(1).is_some_and(|a| a.supplied);
+/// Chooses which Army receives field reinforcements according to `split_a1_pct` and Banner eligibility.
+/// Only Armies whose Banner sits in owned supplied territory (`can_reinforce()`) are eligible.
+pub fn pick_reinforce_army(nation: &NationState) -> Option<usize> {
+    let e0 = nation.armies.first().is_some_and(|a| a.can_reinforce());
+    let e1 = nation.armies.get(1).is_some_and(|a| a.can_reinforce());
 
-    match (s0, s1) {
-        (false, false) => ArmyLink::Reserve,
-        (true, false) => {
-            if nation.split_a1_pct > 0 {
-                ArmyLink::Army(0)
-            } else {
-                ArmyLink::Reserve
-            }
-        }
-        (false, true) => {
-            if nation.split_a1_pct < 100 {
-                ArmyLink::Army(1)
-            } else {
-                ArmyLink::Reserve
-            }
-        }
+    match (e0, e1) {
+        (false, false) => None,
+        (true, false) => (nation.split_a1_pct > 0).then_some(0),
+        (false, true) => (nation.split_a1_pct < 100).then_some(1),
         (true, true) => {
             if nation.split_a1_pct == 100 {
-                return ArmyLink::Army(0);
+                return Some(0);
             }
             if nation.split_a1_pct == 0 {
-                return ArmyLink::Army(1);
+                return Some(1);
             }
             let a0 = nation.armies[0].current as f32;
             let a1 = nation.armies[1].current as f32;
             let total = (a0 + a1).max(1.0);
             let target_ratio = nation.split_a1_pct as f32 / 100.0;
             if a0 / total < target_ratio {
-                ArmyLink::Army(0)
+                Some(0)
             } else {
-                ArmyLink::Army(1)
+                Some(1)
             }
         }
     }
@@ -143,11 +155,9 @@ pub fn update_economy(
         nation.gold = (nation.gold + net * dt).max(0.0);
     }
 
-    // 3. Refresh Army supply and auto-reinforce according to Force Split Ratio.
-    recompute_army_supply(map, nations, pools);
-
+    // 3. Advance FIFO infrastructure build queues (Road / Port / Fort), refresh Army
+    // supply & reinforcement tiers, then auto-reinforce Armies directly in owned supplied territory.
     let mut any_built = false;
-    let mut any_port_built = false;
 
     for nation in nations.iter_mut() {
         if !nation.alive {
@@ -210,7 +220,6 @@ pub fn update_economy(
                     BuildOrder::Port(rid) => {
                         if map.build_port_for_region(rid) > 0 {
                             any_built = true;
-                            any_port_built = true;
                         }
                     }
                     BuildOrder::Fort(rid) => {
@@ -223,51 +232,41 @@ pub fn update_economy(
                 break;
             }
         }
+    }
 
-        let target_link = pick_reinforce_link(nation);
+    recompute_army_supply(map, nations, pools);
 
-        // Drain any Reserve units held at the Capital into a supplied Army for free.
-        if nation.reserve > 0
-            && let ArmyLink::Army(a_idx) = target_link
-        {
-            let ids: Vec<EntityId> = pools
-                .units
-                .iter()
-                .filter_map(|(id, u)| {
-                    if u.faction == nation.faction
-                        && pools.army_links.get(id) == Some(&ArmyLink::Reserve)
-                    {
-                        Some(id)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for id in ids {
-                let soldiers = pools.alive_soldiers(id);
-                pools.army_links.insert(id, ArmyLink::Army(a_idx));
-                pools.combat_states.insert(id, CombatState::Marching);
-                nation.reserve = nation.reserve.saturating_sub(soldiers);
-                nation.armies[a_idx].current =
-                    nation.armies[a_idx].current.saturating_add(soldiers);
-            }
+    for nation in nations.iter_mut() {
+        if !nation.alive {
+            continue;
         }
 
-        // Pause Soldier auto-training 100% while saving for a queued order;
+        // Pause Soldier reinforcement 100% while saving Gold for a queued order;
         // while an active build timer counts down, apply `BUILD_ACTIVE_TRAIN_SPEED_MULT`.
         if nation.active_build.is_none() && !nation.build_queue.is_empty() {
             continue;
         }
-        let train_speed_mult = if nation.active_build.is_some() {
+        let build_mult = if nation.active_build.is_some() {
             BUILD_ACTIVE_TRAIN_SPEED_MULT
         } else {
             1.0
         };
-        if train_speed_mult <= 0.0 {
+        if build_mult <= 0.0 {
             continue;
         }
 
-        nation.train_cooldown -= dt * train_speed_mult;
+        let Some(a_idx) = pick_reinforce_army(nation) else {
+            continue;
+        };
+        let reinforce_mult = reinforce_speed_mult(
+            nation.armies[a_idx].reinforce_tier,
+            nation.armies[a_idx].reinforce_contested,
+        );
+        if reinforce_mult <= 0.0 {
+            continue;
+        }
+
+        nation.train_cooldown -= dt * build_mult * reinforce_mult;
         if nation.train_cooldown > 0.0 {
             continue;
         }
@@ -278,38 +277,72 @@ pub fn update_economy(
         }
 
         let affordable = (nation.gold / SOLDIER_COST).floor() as usize;
-        let spawn_count = (SQUAD_SIZE as usize).min(open_pop).min(affordable);
-        if spawn_count == 0 {
+        let mut remaining = (SQUAD_SIZE as usize).min(open_pop).min(affordable) as u16;
+        if remaining == 0 {
             continue;
         }
 
-        let spawn_region = match target_link {
-            ArmyLink::Army(a_idx) => map.nearest_supplied_spawn_region(
-                nation.faction,
-                nation.capital_region,
-                nation.armies[a_idx].banner_region,
-            ),
-            ArmyLink::Reserve => nation.capital_region,
-        };
-        let spawn_world = map.region(spawn_region).center_world;
-        nation.gold -= spawn_count as f32 * SOLDIER_COST;
-        let pos = pick_passable_spawn_pos(map, spawn_world, rng);
-        pools.spawn_maniple(nation.faction, pos, target_link, spawn_count as u16);
-        nation.pop_used += spawn_count;
-        match target_link {
-            ArmyLink::Army(a_idx) => {
-                nation.armies[a_idx].current =
-                    nation.armies[a_idx].current.saturating_add(spawn_count as u16);
+        let spawn_region = nation.armies[a_idx].banner_region;
+        let banner_world = nation.armies[a_idx].banner_world;
+
+        // First top up wounded non-fighting Maniples of this Army already inside `spawn_region`.
+        let mut wounded: Vec<(EntityId, f32, u16)> = pools
+            .units
+            .iter()
+            .filter_map(|(id, u)| {
+                if u.faction != nation.faction
+                    || pools.army_links.get(id) != Some(&ArmyLink::Army(a_idx))
+                {
+                    return None;
+                }
+                if matches!(pools.combat_states.get(id), Some(CombatState::Fighting(_))) {
+                    return None;
+                }
+                let alive = pools.alive_soldiers(id);
+                if alive == 0 || alive >= SQUAD_SIZE {
+                    return None;
+                }
+                let pos = pools.positions.get(id).copied()?;
+                if map.region_at_world(pos) != Some(spawn_region) {
+                    return None;
+                }
+                Some((id, pos.distance_squared(banner_world), alive))
+            })
+            .collect();
+        wounded.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.index.cmp(&b.0.index)));
+
+        for (id, _, cur_alive) in wounded {
+            if remaining == 0 {
+                break;
             }
-            ArmyLink::Reserve => {
-                nation.reserve = nation.reserve.saturating_add(spawn_count as u16);
+            let room = SQUAD_SIZE.saturating_sub(cur_alive);
+            let add = remaining.min(room);
+            if add == 0 {
+                continue;
+            }
+            if let Some(hp) = pools.health.get_mut(id) {
+                let target_max = SQUAD_SIZE as f32 * SOLDIER_MAX_HP;
+                hp.max_hp = hp.max_hp.max(target_max);
+                hp.hp = (hp.hp + add as f32 * SOLDIER_MAX_HP).min(hp.max_hp);
+                nation.gold -= add as f32 * SOLDIER_COST;
+                nation.pop_used += add as usize;
+                nation.armies[a_idx].current =
+                    nation.armies[a_idx].current.saturating_add(add);
+                remaining -= add;
             }
         }
-        nation.train_cooldown = TRAIN_INTERVAL_SEC;
-    }
 
-    if any_port_built {
-        recompute_army_supply(map, nations, pools);
+        // Spawn a fresh Maniple inside `spawn_region` for any remaining recruits.
+        if remaining > 0 {
+            let pos = pick_passable_spawn_pos_in_region(map, spawn_region, banner_world, rng);
+            nation.gold -= remaining as f32 * SOLDIER_COST;
+            pools.spawn_maniple(nation.faction, pos, ArmyLink::Army(a_idx), remaining);
+            nation.pop_used += remaining as usize;
+            nation.armies[a_idx].current =
+                nation.armies[a_idx].current.saturating_add(remaining);
+        }
+
+        nation.train_cooldown = TRAIN_INTERVAL_SEC;
     }
 
     if any_built {
@@ -369,10 +402,15 @@ mod tests {
         assert!((nations[0].last_upkeep_per_sec - expected_upkeep).abs() < 0.05);
         assert!((nations[0].last_income_per_sec - (expected_gross - expected_upkeep)).abs() < 0.1);
 
-        // Moving both Banners to an isolated region keeps Army 0 supplied while its live Maniple
-        // still stands in Capital; moving its live units out of supply sends new recruits to Reserve.
+        // Moving both Banners to non-owned regions stops reinforcements completely (gold stays saved),
+        // while existing units in Capital keep their per-Maniple supply until crossing out of range.
         let cap = nations[0].capital_region;
         let cap_neighbors: Vec<_> = map.navigable_neighbors(cap).collect();
+        let adj_hostile = cap_neighbors
+            .iter()
+            .copied()
+            .find(|&n| n != mine_id && map.region(n).owner != Some(FactionId(0)))
+            .expect("capital has neutral neighbor");
         let isolated = map
             .regions
             .iter()
@@ -384,88 +422,131 @@ mod tests {
             })
             .expect("map has a region not adjacent to capital or mine")
             .id;
-        move_banner(&mut nations[0], 0, isolated, &map);
+
+        // Adjacent 1-hop hostile Banner keeps unit supply, but blocks field reinforcement.
+        move_banner(&mut nations[0], 0, adj_hostile, &map);
         move_banner(&mut nations[0], 1, isolated, &map);
-        recompute_army_supply(&map, &mut nations, &pools);
+        recompute_army_supply(&map, &mut nations, &mut pools);
+        assert!(nations[0].armies[0].banner_supplied);
+        assert!(!nations[0].armies[0].can_reinforce());
         assert!(
             nations[0].armies[0].supplied,
             "Army 0 should remain supplied while its live Maniple still stands in Capital"
         );
+        let pop_before_hostile = nations[0].pop_used;
+        nations[0].train_cooldown = 0.0;
+        update_economy(0.016, &mut map, &mut nations, &mut pools, &mut rng);
+        recount_rosters(&mut nations, &pools);
+        assert_eq!(
+            nations[0].pop_used, pop_before_hostile,
+            "Banner in hostile land must not spawn reinforcements"
+        );
+
         let iso_center = map.region(isolated).center_world;
         let unit_ids: Vec<_> = pools.units.iter().map(|(id, _)| id).collect();
         for id in unit_ids {
             pools.positions.insert(id, iso_center);
         }
-        nations[0].train_cooldown = 0.0;
-        let reserve_before = nations[0].reserve;
-        update_economy(0.016, &mut map, &mut nations, &mut pools, &mut rng);
-        recount_rosters(&mut nations, &pools);
+        recompute_army_supply(&map, &mut nations, &mut pools);
         assert!(!nations[0].armies[0].supplied);
         assert!(!nations[0].armies[1].supplied);
-        assert!(nations[0].reserve > reserve_before);
     }
 
     #[test]
-    fn test_newly_spawned_units_march_out_of_capital_to_army_rally_point() {
-        use crate::sim::combat::{CombatWorld, step_combat};
-        use coffeebean::toolkit::prelude::EventQueue;
+    fn test_in_field_reinforce_spawns_at_banner_region_and_tops_up_wounded() {
+        use crate::balance::{
+            CONTESTED_REINFORCE_SPEED_MULT, REINFORCE_TIER1_MULT, REINFORCE_TIER2_MULT,
+            REINFORCE_TIER3_MULT,
+        };
 
         let mut map = generate_map(42);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
-        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
-        let mut events = EventQueue::new();
         let mut rng = SimpleRng::new(7);
 
         let cap = nations[0].capital_region;
-        let cap_pos = map.region(cap).center_world;
-        let rally_region = map
-            .navigable_neighbors(cap)
-            .next()
-            .expect("capital has neighbor");
-        let rally_pos = map.region(rally_region).center_world;
-        move_banner(&mut nations[0], 0, rally_region, &map);
+        let front_rid = map
+            .land_neighbors(cap)
+            .find(|&n| map.region(n).kind != RegionKind::Capital)
+            .expect("capital has non-capital neighbor");
+        map.region_mut(front_rid).owner = Some(FactionId(0));
+        map.region_mut(front_rid).has_road = false;
+        map.recompute_supply();
 
-        let dt = 1.0 / 60.0;
-        for _ in 0..240 {
-            update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
-            step_combat(
-                dt,
-                &mut map,
-                &mut nations,
-                &mut pools,
-                &mut combat,
-                &mut events,
-            );
-        }
+        move_banner(&mut nations[0], 0, front_rid, &map);
+        nations[0].gold = 300.0;
+        nations[0].train_cooldown = 0.0;
 
-        recount_rosters(&mut nations, &pools);
+        // Place a wounded non-fighting Maniple (2/4 soldiers) and a fighting Maniple (2/4 soldiers)
+        // in front_rid. Field reinforcement must top up the non-fighting Maniple first without skipping
+        // straight to a new entity, and must NOT heal the actively fighting Maniple.
+        let front_pos = map.region(front_rid).center_world;
+        let wounded_idle =
+            pools.spawn_maniple(FactionId(0), front_pos + vec2(4.0, 0.0), ArmyLink::Army(0), 2);
+        let wounded_fighting =
+            pools.spawn_maniple(FactionId(0), front_pos - vec2(4.0, 0.0), ArmyLink::Army(0), 2);
+        let dummy_target = pools.spawn_unit(FactionId(2), front_pos + vec2(10.0, 0.0), ArmyLink::Army(0));
+        pools
+            .combat_states
+            .insert(wounded_fighting, CombatState::Fighting(dummy_target));
+
+        // Contested non-Capital front_rid drops to CONTESTED_REINFORCE_SPEED_MULT (due to dummy_target).
+        update_economy(0.016, &mut map, &mut nations, &mut pools, &mut rng);
+        assert_eq!(nations[0].armies[0].reinforce_tier, 1);
+        assert!(nations[0].armies[0].reinforce_contested);
         assert!(
-            nations[0].armies[0].current > 0,
-            "newly spawned units should reinforce Army 1"
-        );
-        assert_eq!(
-            nations[0].armies[1].current, 0,
-            "idle Army 2 should not receive spawns under default 100/0 split"
+            (crate::sim::army::reinforce_speed_mult(
+                nations[0].armies[0].reinforce_tier,
+                nations[0].armies[0].reinforce_contested
+            ) - CONTESTED_REINFORCE_SPEED_MULT)
+                .abs()
+                < 1e-4
         );
 
-        let start_dist = cap_pos.distance(rally_pos);
-        let avg_dist: f32 = pools
+        // Top-up added 2 to wounded_idle (2 -> 4) and spawned 1 fresh Maniple of 2 soldiers for the remainder.
+        assert_eq!(pools.alive_soldiers(wounded_idle), 4);
+        assert_eq!(pools.alive_soldiers(wounded_fighting), 2);
+        let front_entities_f0: Vec<_> = pools
             .units
             .iter()
             .filter_map(|(id, u)| {
                 if u.faction == FactionId(0) {
-                    pools.positions.get(id).map(|p| p.distance(rally_pos))
+                    pools.positions.get(id).map(|&p| map.region_at_world(p))
                 } else {
                     None
                 }
             })
-            .sum::<f32>()
-            / nations[0].armies[0].current as f32;
+            .collect();
+        assert_eq!(front_entities_f0.len(), 3);
         assert!(
-            avg_dist < start_dist * 0.85,
-            "spawned units should march out of the Capital toward the Army rally point (start={start_dist}, avg={avg_dist})"
+            front_entities_f0.iter().all(|&r| r == Some(front_rid)),
+            "all in-field reinforcements must spawn inside Banner region R{front_rid}"
         );
+
+        // Remove enemy from front_rid -> tier 1 (+) uncontested, then connect road -> tier 2 (++).
+        pools.queue_despawn(dummy_target);
+        pools.flush_despawns();
+        recompute_army_supply(&map, &mut nations, &mut pools);
+        assert_eq!(nations[0].armies[0].reinforce_tier, 1);
+        assert!(!nations[0].armies[0].reinforce_contested);
+        assert!((reinforce_speed_mult(1, false) - REINFORCE_TIER1_MULT).abs() < 1e-4);
+
+        assert!(map.build_roads_for_region(front_rid) > 0);
+        recompute_army_supply(&map, &mut nations, &mut pools);
+        assert_eq!(nations[0].armies[0].reinforce_tier, 2);
+        assert!((reinforce_speed_mult(2, false) - REINFORCE_TIER2_MULT).abs() < 1e-4);
+
+        // Contested Capital stays tier 3 (+++) at REINFORCE_TIER3_MULT.
+        move_banner(&mut nations[0], 0, cap, &map);
+        let _cap_enemy = pools.spawn_unit(
+            FactionId(2),
+            map.region(cap).center_world + vec2(6.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        recompute_army_supply(&map, &mut nations, &mut pools);
+        assert_eq!(nations[0].armies[0].reinforce_tier, 3);
+        assert!(!nations[0].armies[0].reinforce_contested);
+        assert!((reinforce_speed_mult(3, false) - REINFORCE_TIER3_MULT).abs() < 1e-4);
     }
 
     #[test]
@@ -524,7 +605,8 @@ mod tests {
             nations[0].gold < ROAD_BUILD_COST + 120.0,
             "gold should be deducted upfront when construction starts"
         );
-        let expected_rem_cd = TRAIN_INTERVAL_SEC - active_dt * BUILD_ACTIVE_TRAIN_SPEED_MULT;
+        let expected_rem_cd = TRAIN_INTERVAL_SEC
+            - active_dt * BUILD_ACTIVE_TRAIN_SPEED_MULT * crate::balance::REINFORCE_TIER3_MULT;
         assert!(
             (nations[0].train_cooldown - expected_rem_cd).abs() < 1e-3,
             "train cooldown should advance at BUILD_ACTIVE_TRAIN_SPEED_MULT while building"
@@ -847,8 +929,8 @@ mod tests {
         assert!(map.region(fort_rid).fort);
         assert_eq!(map.region(fort_rid).stronghold_max_hp, FORT_STRONGHOLD_MAX_HP);
 
-        // Move Army 0 Banner forward past the Fort and drain train cooldown so next Maniple spawns.
-        move_banner(&mut nations[0], 0, front_rid, &map);
+        // Move Army 0 Banner directly onto Fort R2 and drain train cooldown so next Maniple spawns in-field.
+        move_banner(&mut nations[0], 0, fort_rid, &map);
         let before_entities = pools.units.len();
         nations[0].train_cooldown = 0.0;
         update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
@@ -857,6 +939,7 @@ mod tests {
             nations[0].last_upkeep_per_sec >= FORT_UPKEEP_PER_SEC,
             "upkeep should include active Frontier Fort cost"
         );
+        assert_eq!(nations[0].armies[0].reinforce_tier, 2);
         assert_eq!(
             pools.units.len(),
             before_entities + 1,
@@ -875,5 +958,16 @@ mod tests {
             newest.distance(fort_world) < newest.distance(cap_world),
             "new Maniple should spawn at forward Fort R{fort_rid}, not rear Capital R{cap}"
         );
+
+        // Moving Banner into unowned frontline front_rid blocks spawning until captured.
+        if front_rid != fort_rid {
+            move_banner(&mut nations[0], 0, front_rid, &map);
+            recompute_army_supply(&map, &mut nations, &mut pools);
+            assert!(!nations[0].armies[0].can_reinforce());
+            let count_before_hostile = pools.units.len();
+            nations[0].train_cooldown = 0.0;
+            update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+            assert_eq!(pools.units.len(), count_before_hostile);
+        }
     }
 }

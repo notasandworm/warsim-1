@@ -180,6 +180,7 @@ pub fn draw_war_room_hud(
                     rect,
                     ui,
                     map,
+                    pools,
                     player,
                     region_id,
                     hud_input,

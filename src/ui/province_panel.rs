@@ -7,8 +7,9 @@ use crate::balance::{
 use crate::map::grid::{
     MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, RegionKind, accent_color,
 };
-use crate::sim::army::NationState;
+use crate::sim::army::{NationState, is_region_contested, reinforce_speed_mult};
 use crate::sim::economy::{BASE_CAPITAL_GOLD_PER_SEC, MINE_MAX_GOLD_PER_SEC, POP_CAP_PER_REGION};
+use crate::sim::ecs::UnitPools;
 use crate::ui::icons::{IconAtlas, IconId};
 use crate::ui::selection::HudCommand;
 
@@ -140,6 +141,7 @@ pub fn draw_province_panel(
     rect: Rect,
     ui: &UiScale,
     map: &MapGrid,
+    pools: &UnitPools,
     player: &NationState,
     region_id: RegionId,
     input: UiInput,
@@ -348,8 +350,14 @@ pub fn draw_province_panel(
     // Infrastructure line.
     let infra_y = econ_y + ui.px(23.0);
     let has_unbuilt_road = map.has_unbuilt_road(region_id);
-    let road_status = if has_unbuilt_road {
+    let road_status = if !reg.has_road {
         "Unpaved"
+    } else if is_owned && reg.supplied {
+        if reg.road_supplied {
+            "Connected"
+        } else {
+            "Paved (Cut)"
+        }
     } else {
         "Paved"
     };
@@ -368,6 +376,57 @@ pub fn draw_province_panel(
         TextAlign::Left,
         Some(fonts),
     );
+
+    if is_owned && reg.supplied {
+        let contested = is_region_contested(map, pools, player.faction, region_id);
+        let tier = map.region_reinforce_tier(region_id, player.faction, contested);
+        let plus = match tier {
+            1 => "+",
+            2 => "++",
+            _ => "+++",
+        };
+        let mut bonuses: Vec<&'static str> = Vec::new();
+        if contested && reg.kind != RegionKind::Capital {
+            bonuses.push("Contested");
+        } else {
+            if reg.road_supplied {
+                bonuses.push("Road");
+            }
+            if reg.kind == RegionKind::Capital {
+                bonuses.push("Capital");
+            } else if reg.fort {
+                bonuses.push("Fort");
+            } else if reg.port.is_some_and(|p| p.built) {
+                bonuses.push("Port");
+            }
+        }
+        let mult = reinforce_speed_mult(tier, contested && reg.kind != RegionKind::Capital);
+        let reinforce_text = if bonuses.is_empty() {
+            format!("Reinforce: {} ({:.2}x)", plus, mult)
+        } else {
+            format!("Reinforce: {} ({}, {:.2}x)", plus, bonuses.join(", "), mult)
+        };
+        let reinforce_rect = Rect::new(inner_x, infra_y + ui.px(21.0), info_w, ui.px(18.0));
+        let reinforce_color = if contested && reg.kind != RegionKind::Capital {
+            Color::from_rgba(232, 186, 86, 255)
+        } else {
+            Color::from_rgba(92, 224, 132, 255)
+        };
+        draw_ui_text_in_rect(
+            &reinforce_text,
+            reinforce_rect,
+            ui.font(11.5),
+            reinforce_color,
+            TextAlign::Left,
+            Some(fonts),
+        );
+        if reinforce_rect.contains(input.mouse_pos) {
+            tooltip.show(
+                "Field Reinforcement Rate:\n+ Base supplied province\n++ Connected Road OR Local Hub (Capital/Fort/Port)\n+++ Connected Road AND Local Hub\nEnemies inside a non-Capital province drop rate to contested +.",
+                input,
+            );
+        }
+    }
 
     // Right column: vertically stacked Road, Port, and Fort icon buttons.
     let btn_x = inner_x + inner_w - actions_w;
@@ -562,7 +621,7 @@ pub fn draw_province_panel(
             "Built".to_string(),
             false,
             format!(
-                "Frontier Fort built ({:.1}g/s upkeep): spawns reinforcements nearer the front and fortifies Stronghold HP.",
+                "Frontier Fort built ({:.1}g/s upkeep): grants +1 local reinforcement tier and 300 Stronghold HP.",
                 FORT_UPKEEP_PER_SEC
             ),
         )
@@ -600,7 +659,7 @@ pub fn draw_province_panel(
             format!("{:.0}g", FORT_BUILD_COST),
             fort_buildable,
             format!(
-                "Build Frontier Fort on R{} ({:.0}g, {:.0}s, {:.1}g/s upkeep): forward spawn hub & 300 Stronghold HP. Razed if captured. {}",
+                "Build Frontier Fort on R{} ({:.0}g, {:.0}s, {:.1}g/s upkeep): +1 local reinforcement tier & 300 Stronghold HP. Razed if captured. {}",
                 reg.id, FORT_BUILD_COST, FORT_BUILD_TIME_SEC, FORT_UPKEEP_PER_SEC, train_note
             ),
         )

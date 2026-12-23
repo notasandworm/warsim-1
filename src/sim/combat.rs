@@ -14,7 +14,7 @@ use crate::map::grid::{FactionId, MapGrid, RegionKind};
 use crate::map::types_terrain::DISEMBARK_DEBUFF_DURATION;
 use crate::sim::ai::{resolve_intercept_orders, step_micro_ai};
 use crate::sim::army::{NationState, recompute_army_supply};
-use crate::sim::ecs::{ArmyLink, CombatState, UnitPools, alive_soldiers_from_hp};
+use crate::sim::ecs::{CombatState, UnitPools, alive_soldiers_from_hp};
 use crate::sim::events::GameEvent;
 
 const SEP_GRID_CELL: f32 = 16.0;
@@ -86,21 +86,37 @@ pub fn step_combat(
 ) {
     combat.tick = combat.tick.wrapping_add(1);
 
-    // 1. Update dynamic Intercept targets, Army supply status, supply reserve timers, and dirty flow fields.
+    // 1. Update dynamic Intercept targets, refresh per-Maniple supply, tick per-Maniple supply
+    // reserves, update Army summaries, and rebuild dirty flow fields.
     resolve_intercept_orders(dt, map, nations, pools);
     recompute_army_supply(map, nations, pools);
+
+    combat.live_ids.clear();
+    combat.live_ids.extend(pools.units.iter().map(|(id, _)| id));
+    for &id in &combat.live_ids {
+        let supplied = pools.is_unit_supplied(id);
+        let cur = pools.unit_supply_reserve(id);
+        let next = if supplied {
+            (cur + dt * SUPPLY_RESERVE_REFILL_RATE).min(SUPPLY_RESERVE_MAX_SEC)
+        } else {
+            (cur - dt).max(0.0)
+        };
+        pools.supply_reserves.insert(id, next);
+    }
 
     for nation in nations.iter_mut() {
         if !nation.alive {
             continue;
         }
         for army in &mut nation.armies {
-            if army.supplied {
-                army.supply_reserve_sec =
-                    (army.supply_reserve_sec + dt * SUPPLY_RESERVE_REFILL_RATE)
-                        .min(SUPPLY_RESERVE_MAX_SEC);
-            } else {
-                army.supply_reserve_sec = (army.supply_reserve_sec - dt).max(0.0);
+            if army.current == 0 {
+                if army.banner_supplied {
+                    army.supply_reserve_sec =
+                        (army.supply_reserve_sec + dt * SUPPLY_RESERVE_REFILL_RATE)
+                            .min(SUPPLY_RESERVE_MAX_SEC);
+                } else {
+                    army.supply_reserve_sec = (army.supply_reserve_sec - dt).max(0.0);
+                }
             }
             if army.disengage_timer > 0.0 {
                 army.disengage_timer = (army.disengage_timer - dt).max(0.0);
@@ -112,6 +128,7 @@ pub fn step_combat(
             }
         }
     }
+    recompute_army_supply(map, nations, pools);
 
     // 2. Rebuild separation and faction-bucketed target grids.
     combat.sep_grid.clear();
@@ -119,8 +136,6 @@ pub fn step_combat(
         g.clear();
     }
 
-    combat.live_ids.clear();
-    combat.live_ids.extend(pools.units.iter().map(|(id, _)| id));
     for &id in &combat.live_ids {
         let Some(&pos) = pools.positions.get(id) else {
             continue;
@@ -178,17 +193,9 @@ pub fn step_combat(
     if STARVING_ATTRITION_HP_PER_SEC > 0.0 {
         let attrition = STARVING_ATTRITION_HP_PER_SEC * dt;
         for &id in &combat.live_ids {
-            let Some(unit) = pools.units.get(id) else {
-                continue;
-            };
-            let Some(ArmyLink::Army(a_idx)) = pools.army_links.get(id).copied() else {
-                continue;
-            };
-            let starving = nations
-                .get(unit.faction.index())
-                .and_then(|n| n.armies.get(a_idx))
-                .is_some_and(|a| a.is_starving());
-            if starving && let Some(hp) = pools.health.get_mut(id) {
+            if pools.is_unit_starving(id)
+                && let Some(hp) = pools.health.get_mut(id)
+            {
                 let alive = alive_soldiers_from_hp(hp.hp).max(1) as f32;
                 hp.hp -= attrition * alive;
                 if hp.hp <= 0.0 {
@@ -237,20 +244,12 @@ pub fn step_combat(
             {
                 let fi = unit.faction.index();
                 if fi < MAX_FACTIONS {
-                    let siege_mult = match pools.army_links.get(id).copied() {
-                        Some(ArmyLink::Army(a_idx)) => nations
-                            .get(fi)
-                            .and_then(|n| n.armies.get(a_idx))
-                            .map_or(1.0, |a| {
-                                if a.supplied {
-                                    1.0
-                                } else if a.is_starving() {
-                                    STARVING_SIEGE_MULTIPLIER
-                                } else {
-                                    UNSUPPLIED_SIEGE_MULTIPLIER
-                                }
-                            }),
-                        _ => 1.0,
+                    let siege_mult = if pools.is_unit_supplied(id) {
+                        1.0
+                    } else if pools.is_unit_starving(id) {
+                        STARVING_SIEGE_MULTIPLIER
+                    } else {
+                        UNSUPPLIED_SIEGE_MULTIPLIER
                     };
                     combat.besiegers[rid as usize][fi] =
                         combat.besiegers[rid as usize][fi].saturating_add(soldiers);
@@ -413,6 +412,9 @@ pub(crate) fn merge_wounded_maniples(pools: &mut UnitPools, combat: &mut CombatW
                 let cur = pools.disembark_debuff.get(a).copied().unwrap_or(0.0);
                 pools.disembark_debuff.insert(a, cur.max(debuff_b));
             }
+            let res_a = pools.unit_supply_reserve(a);
+            let res_b = pools.unit_supply_reserve(b);
+            pools.supply_reserves.insert(a, res_a.min(res_b));
             pools.queue_despawn(b);
             if merged_hp >= hp_a.max_hp - 0.5 {
                 break;
@@ -752,6 +754,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(0)),
             supplied: true,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 200.0,
@@ -927,6 +930,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(0)),
             supplied: true,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 200.0,
@@ -946,6 +950,7 @@ mod tests {
             kind: RegionKind::Standard,
             owner: None,
             supplied: false,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 60.0,
@@ -1178,6 +1183,7 @@ mod tests {
             kind: RegionKind::Standard,
             owner: Some(FactionId(0)),
             supplied: true,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 100.0,
@@ -1353,6 +1359,7 @@ mod tests {
             flat_map.cell_to_world_center(4, 6),
             ArmyLink::Army(0),
         );
+        flat_pools.supply_reserves.insert(runner, 0.0);
         let far_goal = flat_map.cell_to_world_center(20, 6);
         flat_nations[0].armies[0].banner_world = far_goal;
         flat_nations[0].armies[0].banner_cell = (20, 6);
@@ -1380,6 +1387,7 @@ mod tests {
             flat_map.cell_to_world_center(10, 6),
             ArmyLink::Army(0),
         );
+        flat_pools.supply_reserves.insert(fighter, 0.0);
         let foe = flat_pools.spawn_unit(
             FactionId(1),
             flat_map.cell_to_world_center(10, 6) + vec2(6.0, 0.0),
@@ -1432,6 +1440,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(1)),
             supplied: true,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 200.0,
@@ -1473,6 +1482,11 @@ mod tests {
                 banner_cell: nations[0].armies[0].banner_cell,
                 current: 0,
                 supplied: true,
+                banner_supplied: true,
+                reinforce_tier: 3,
+                reinforce_contested: false,
+                starving_soldiers: 0,
+                unsupplied_soldiers: 0,
                 supply_reserve_sec: crate::balance::SUPPLY_RESERVE_MAX_SEC,
                 disengage_timer: 0.0,
                 intercept_repath_timer: 0.0,
@@ -1480,7 +1494,6 @@ mod tests {
                 flow_field: crate::map::flow_field::FlowField::empty(map.width, map.height, 0),
             }],
             split_a1_pct: 100,
-            reserve: 0,
             train_cooldown: 0.0,
             active_build: None,
             build_queue: std::collections::VecDeque::new(),
@@ -1526,6 +1539,7 @@ mod tests {
         nations[0].armies[0].supplied = false;
         nations[0].armies[0].supply_reserve_sec = 0.0;
         let m3 = starve_pools.spawn_maniple(FactionId(0), center, ArmyLink::Army(0), 3);
+        starve_pools.supply_reserves.insert(m3, 0.0);
         let dt = 0.1;
         step_combat(
             dt,
@@ -1806,6 +1820,84 @@ mod tests {
                 "razed captured port site must be rebuildable by the conqueror"
             );
         }
+        pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_split_army_isolated_stragglers_starve_while_home_units_stay_supplied() {
+        use crate::balance::SOLDIER_MAX_HP;
+        use crate::sim::economy::update_economy;
+        use coffeebean::toolkit::prelude::SimpleRng;
+
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+        let mut rng = SimpleRng::new(9);
+
+        let cap = nations[0].capital_region;
+        let cap_neighbors: Vec<_> = map.navigable_neighbors(cap).collect();
+        let cutoff_reg = map
+            .regions
+            .iter()
+            .find(|r| r.id != cap && !cap_neighbors.contains(&r.id) && r.owner.is_none())
+            .expect("map has a distant neutral region")
+            .id;
+        map.recompute_supply();
+
+        // Pull Banner home to Capital while leaving 1 trapped Maniple out of supply with 0 reserve.
+        move_banner(&mut nations[0], 0, cap, &map);
+        let home_m = pools.spawn_maniple(
+            FactionId(0),
+            map.region(cap).center_world,
+            ArmyLink::Army(0),
+            4,
+        );
+        let trapped_m = pools.spawn_maniple(
+            FactionId(0),
+            map.region(cutoff_reg).center_world,
+            ArmyLink::Army(0),
+            4,
+        );
+        pools.supply_reserves.insert(trapped_m, 0.0);
+
+        let dt = 0.05;
+        step_combat(
+            dt,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+
+        let home_hp = pools.health.get(home_m).unwrap().hp;
+        let trapped_hp = pools.health.get(trapped_m).unwrap().hp;
+        assert!(
+            (home_hp - 4.0 * SOLDIER_MAX_HP).abs() < 1e-4,
+            "home maniple inside Capital must stay at full HP (got {home_hp})"
+        );
+        assert!(
+            trapped_hp < 4.0 * SOLDIER_MAX_HP - 0.1,
+            "trapped out-of-supply maniple must take starvation attrition (got {trapped_hp})"
+        );
+
+        // Even while trapped_m starves, Banner at Capital reinforces normally.
+        nations[0].gold = 100.0;
+        nations[0].train_cooldown = 0.0;
+        let f0_before = pools
+            .units
+            .iter()
+            .filter(|(_, u)| u.faction == FactionId(0))
+            .count();
+        update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
+        let f0_after = pools
+            .units
+            .iter()
+            .filter(|(_, u)| u.faction == FactionId(0))
+            .count();
+        assert_eq!(f0_after, f0_before + 1);
         pools.audit_no_leaks();
     }
 }

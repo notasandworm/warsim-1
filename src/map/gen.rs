@@ -582,6 +582,7 @@ fn allocate_sites_and_geodesic_voronoi(
                 kind: RegionKind::Standard,
                 owner: None,
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: NEUTRAL_STRONGHOLD_HP,

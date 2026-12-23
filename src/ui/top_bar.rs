@@ -141,8 +141,8 @@ pub fn draw_top_bar(
                 "Population Cap",
                 theme.text,
                 format!(
-                    "{} / {} soldiers fielded (Reserve: {}).\nEach owned province adds +{} Pop Cap.",
-                    player.pop_used, player.pop_cap, player.reserve, POP_CAP_PER_REGION
+                    "{} / {} soldiers fielded.\nEach owned province adds +{} Pop Cap.",
+                    player.pop_used, player.pop_cap, POP_CAP_PER_REGION
                 ),
             ),
             input,

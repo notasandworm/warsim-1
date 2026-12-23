@@ -81,7 +81,7 @@ pub fn step_micro_ai(
             .army_links
             .get(id)
             .copied()
-            .unwrap_or(ArmyLink::Reserve);
+            .unwrap_or(ArmyLink::Army(0));
         let mut atk_timer = pools.attack_timers.get(id).copied().unwrap_or(0.0);
         if atk_timer > 0.0 {
             atk_timer = (atk_timer - dt).max(0.0);
@@ -93,43 +93,25 @@ pub fn step_micro_ai(
         }
 
         let fi = unit.faction.index();
-        let (
-            anchor_pos,
-            flow_dir,
-            flow_reachable,
-            army_supplied,
-            army_starving,
-            army_disengaging,
-            effective_stance,
-        ) = match link {
-            ArmyLink::Army(a_idx) => {
-                if let Some(army) = nations.get(fi).and_then(|n| n.armies.get(a_idx)) {
-                    let eff_stance = match army.order {
-                        ArmyOrder::Intercept { .. } => ArmyStance::Chase,
-                        ArmyOrder::Region(_) => army.stance,
-                    };
-                    (
-                        army.banner_world,
-                        army.flow_field.sample_world(map, pos),
-                        army.flow_field.is_reachable_world(map, pos),
-                        army.supplied,
-                        army.is_starving(),
-                        army.disengage_timer > 0.0,
-                        eff_stance,
-                    )
-                } else {
-                    (pos, Vec2::ZERO, false, true, false, false, ArmyStance::Hold)
-                }
-            }
-            ArmyLink::Reserve => {
-                let cap_pos = nations
-                    .get(fi)
-                    .map(|n| map.region(n.capital_region).center_world)
-                    .unwrap_or(pos);
-                let dir = (cap_pos - pos).normalize_or_zero();
-                (cap_pos, dir, true, true, false, false, ArmyStance::Hold)
-            }
-        };
+        let ArmyLink::Army(a_idx) = link;
+        let (anchor_pos, flow_dir, flow_reachable, army_disengaging, effective_stance) =
+            if let Some(army) = nations.get(fi).and_then(|n| n.armies.get(a_idx)) {
+                let eff_stance = match army.order {
+                    ArmyOrder::Intercept { .. } => ArmyStance::Chase,
+                    ArmyOrder::Region(_) => army.stance,
+                };
+                (
+                    army.banner_world,
+                    army.flow_field.sample_world(map, pos),
+                    army.flow_field.is_reachable_world(map, pos),
+                    army.disengage_timer > 0.0,
+                    eff_stance,
+                )
+            } else {
+                (pos, Vec2::ZERO, false, false, ArmyStance::Hold)
+            };
+        let unit_supplied = pools.is_unit_supplied(id);
+        let unit_starving = pools.is_unit_starving(id);
 
         // Drop invalid, dead, cliff-blocked, or out-of-stance-leash targets.
         match state {
@@ -268,7 +250,7 @@ pub fn step_micro_ai(
         if unit_disembarking {
             speed *= DISEMBARK_MOVE_SPEED_MULT;
         }
-        if army_starving {
+        if unit_starving {
             speed *= STARVING_MOVE_SPEED_MULT;
         }
         let range = SOLDIER_ATTACK_RANGE;
@@ -335,9 +317,9 @@ pub fn step_micro_ai(
                         if target_disembarking {
                             dmg *= DISEMBARK_DAMAGE_TAKEN_MULT;
                         }
-                        if army_starving {
+                        if unit_starving {
                             dmg *= STARVING_DAMAGE_MULTIPLIER;
-                        } else if !army_supplied {
+                        } else if !unit_supplied {
                             dmg *= UNSUPPLIED_DAMAGE_MULTIPLIER;
                         }
                         combat.pending_damage.push(PendingDamage {
@@ -448,6 +430,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(0)),
             supplied: true,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 200.0,
@@ -467,6 +450,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(1)),
             supplied: true,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 200.0,

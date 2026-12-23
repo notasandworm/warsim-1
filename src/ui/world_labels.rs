@@ -1,7 +1,7 @@
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{MapGrid, RegionId, RegionKind, accent_color};
-use crate::sim::army::{ArmyOrder, NationState};
+use crate::sim::army::{ArmyOrder, NationState, is_army_actively_reinforcing};
 use crate::sim::ecs::UnitPools;
 use crate::ui::banners::{banner_pin_pos, banner_screen_center, banner_screen_size};
 use crate::ui::debug_overlay::{dominant_combat_state_label, format_army_debug_tag};
@@ -28,7 +28,7 @@ fn draw_banner_count_badge(
     icons: Option<&IconAtlas>,
     fonts: &FontRegistry,
     theme: &UiTheme,
-) {
+) -> f32 {
     let font_size = ui.font(11.5);
     let dims = fonts.measure_text(count_text, font_size);
     let icon_sz = ui.px(11.5);
@@ -86,6 +86,81 @@ fn draw_banner_count_badge(
         font_size,
         theme.text,
         TextAlign::Center,
+        Some(fonts),
+    );
+    pill_h
+}
+
+fn draw_reinforce_badge(
+    bottom_center: Vec2,
+    tier: u8,
+    contested: bool,
+    ui: &UiScale,
+    fonts: &FontRegistry,
+) {
+    let plus_text = match tier {
+        1 => "+",
+        2 => "++",
+        _ => "+++",
+    };
+    let font_size = ui.font(11.0);
+    let dims = fonts.measure_text(plus_text, font_size);
+    let heart_sz = ui.px(9.5);
+    let gap = ui.px(3.0);
+    let pad_x = ui.px(5.0);
+    let pad_y = ui.px(2.0);
+    let pill_w = (heart_sz + gap + dims.width + pad_x * 2.0).round();
+    let pill_h = (font_size + pad_y * 2.0).max(ui.px(14.0)).round();
+    let pill_rect = Rect::new(
+        (bottom_center.x - pill_w * 0.5).round(),
+        (bottom_center.y - pill_h).round(),
+        pill_w,
+        pill_h,
+    );
+
+    let border_color = if contested {
+        Color::from_rgba(232, 186, 86, 255)
+    } else {
+        Color::from_rgba(88, 224, 124, 255)
+    };
+    draw_panel(
+        pill_rect,
+        &PanelStyle {
+            bg_color: Color::from_rgba(14, 22, 18, 232),
+            border_color,
+            border_thickness: 1.25,
+            shadow_offset: vec2(1.0, 1.0),
+            shadow_color: Color::from_rgba(0, 0, 0, 150),
+            decor: FrameDecor::Plain,
+        },
+    );
+
+    // Draw procedural green heart.
+    let heart_color = Color::from_rgba(88, 224, 124, 255);
+    let hx = pill_rect.x + pad_x + heart_sz * 0.5;
+    let hy = pill_rect.y + pill_rect.h * 0.5;
+    let r = heart_sz * 0.44;
+    draw_circle(hx - r * 0.50, hy - r * 0.25, r * 0.58, heart_color);
+    draw_circle(hx + r * 0.50, hy - r * 0.25, r * 0.58, heart_color);
+    draw_triangle(
+        vec2(hx - r * 1.04, hy - r * 0.06),
+        vec2(hx + r * 1.04, hy - r * 0.06),
+        vec2(hx, hy + r * 1.04),
+        heart_color,
+    );
+
+    let text_x = pill_rect.x + pad_x + heart_sz + gap;
+    draw_ui_text_in_rect(
+        plus_text,
+        Rect::new(
+            text_x,
+            pill_rect.y,
+            (pill_rect.x + pill_rect.w - pad_x - text_x).max(ui.px(8.0)),
+            pill_rect.h,
+        ),
+        font_size,
+        Color::from_rgba(220, 255, 228, 255),
+        TextAlign::Left,
         Some(fonts),
     );
 }
@@ -201,28 +276,40 @@ pub fn draw_world_labels(
                 TextAlign::CenterXY,
             );
 
-            let count_text = if !army.supplied && icons.is_none() {
+            let show_reinforce = is_player && is_army_actively_reinforcing(nation, army.id);
+            let show_cutoff =
+                !army.banner_supplied || (!show_reinforce && (!army.supplied || army.is_starving()));
+            let count_text = if show_cutoff && icons.is_none() {
                 format!("{} CUT", army.current)
             } else {
                 format!("{}", army.current)
             };
             let badge_border = if is_intercepting {
                 intercept_color
-            } else if !army.supplied {
+            } else if show_cutoff {
                 cutoff_border
             } else {
                 color
             };
-            draw_banner_count_badge(
+            let pill_h = draw_banner_count_badge(
                 badge_screen,
                 &count_text,
-                !army.supplied,
+                show_cutoff,
                 badge_border,
                 ui,
                 icons,
                 fonts,
                 theme,
             );
+            if show_reinforce {
+                draw_reinforce_badge(
+                    badge_screen - vec2(0.0, pill_h + ui.px(3.0)),
+                    army.reinforce_tier,
+                    army.reinforce_contested,
+                    ui,
+                    fonts,
+                );
+            }
 
             if debug_overlay && !is_player {
                 let state_label = dominant_combat_state_label(pools, nation.faction, army.id);

@@ -507,7 +507,7 @@ pub fn update_macro_ai(
             }
         }
 
-        recompute_army_supply(map, std::slice::from_mut(nation));
+        recompute_army_supply(map, std::slice::from_mut(nation), pools);
 
         // Adjust Force Split ratio based on threat concentration.
         let cap_enemy: u16 = (0..active_factions)
@@ -760,11 +760,12 @@ mod tests {
             .expect("port landmass has a capital");
         map.region_mut(port_rid).owner = Some(port_faction);
         map.region_mut(port_rid).supplied = true;
-        nations[port_faction.index()].gold = 120.0;
+        nations[port_faction.index()].gold = crate::balance::PORT_BUILD_COST + 40.0;
         nations[port_faction.index()].train_cooldown = 1.5;
 
         let dt = 0.05;
-        for _ in 0..240 {
+        let steps = ((crate::balance::PORT_BUILD_TIME_SEC + 8.0) / dt).ceil() as usize;
+        for _ in 0..steps {
             recount_rosters(&mut nations, &pools);
             update_economy(dt, &mut map, &mut nations, &mut pools, &mut rng);
             step_combat(

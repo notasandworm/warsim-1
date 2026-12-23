@@ -96,7 +96,7 @@ pub fn check_eliminations(
 
     if any_eliminated {
         map.recompute_supply();
-        recompute_army_supply(map, nations);
+        recompute_army_supply(map, nations, pools);
         events.send(GameEvent::SupplyUpdated);
     }
 

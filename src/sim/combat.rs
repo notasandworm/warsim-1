@@ -2,7 +2,9 @@ use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2
 
 use crate::balance::{
     CAPITAL_MAX_HP, DEFAULT_STRONGHOLD_MAX_HP, SIEGE_DPS_CAP, SIEGE_DPS_PER_UNIT, SIEGE_RADIUS,
-    STRONGHOLD_CAPTURE_HP_RATIO, STRONGHOLD_REGEN_DURATION,
+    STARVING_ATTRITION_HP_PER_SEC, STARVING_SIEGE_MULTIPLIER, STRONGHOLD_CAPTURE_HP_RATIO,
+    STRONGHOLD_REGEN_DURATION, SUPPLY_RESERVE_MAX_SEC, SUPPLY_RESERVE_REFILL_RATE,
+    UNSUPPLIED_SIEGE_MULTIPLIER, UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::flow_field::FlowField;
@@ -10,7 +12,7 @@ use crate::map::grid::{FactionId, MapGrid, RegionKind};
 use crate::map::types_terrain::DISEMBARK_DEBUFF_DURATION;
 use crate::sim::ai::{resolve_intercept_orders, step_micro_ai};
 use crate::sim::army::{NationState, recompute_army_supply};
-use crate::sim::ecs::{CombatState, UnitPools};
+use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 use crate::sim::events::GameEvent;
 
 const SEP_GRID_CELL: f32 = 12.0;
@@ -34,6 +36,7 @@ pub struct CombatWorld {
     expired_debuffs: Vec<EntityId>,
     enemy_in_region: Vec<bool>,
     besiegers: Vec<[u16; MAX_FACTIONS]>,
+    besieger_weight: Vec<[f32; MAX_FACTIONS]>,
 }
 
 impl CombatWorld {
@@ -51,6 +54,7 @@ impl CombatWorld {
             expired_debuffs: Vec::with_capacity(64),
             enemy_in_region: Vec::with_capacity(64),
             besiegers: Vec::with_capacity(64),
+            besieger_weight: Vec::with_capacity(64),
         }
     }
 }
@@ -80,12 +84,22 @@ pub fn step_combat(
 ) {
     combat.tick = combat.tick.wrapping_add(1);
 
-    // 1. Update dynamic Intercept targets, Army supply status, and dirty flow fields.
+    // 1. Update dynamic Intercept targets, Army supply status, supply reserve timers, and dirty flow fields.
     resolve_intercept_orders(dt, map, nations, pools);
-    recompute_army_supply(map, nations);
+    recompute_army_supply(map, nations, pools);
 
     for nation in nations.iter_mut() {
+        if !nation.alive {
+            continue;
+        }
         for army in &mut nation.armies {
+            if army.supplied {
+                army.supply_reserve_sec =
+                    (army.supply_reserve_sec + dt * SUPPLY_RESERVE_REFILL_RATE)
+                        .min(SUPPLY_RESERVE_MAX_SEC);
+            } else {
+                army.supply_reserve_sec = (army.supply_reserve_sec - dt).max(0.0);
+            }
             if army.disengage_timer > 0.0 {
                 army.disengage_timer = (army.disengage_timer - dt).max(0.0);
             }
@@ -149,7 +163,7 @@ pub fn step_combat(
         }
     }
 
-    // 4. Apply combat damage, trigger hit flash, and despawn dead units.
+    // 4. Apply combat damage, trigger hit flash, apply starvation attrition, and despawn dead units.
     for dmg in combat.pending_damage.drain(..) {
         if let Some(hp) = pools.health.get_mut(dmg.target) {
             hp.hp -= dmg.amount;
@@ -159,14 +173,37 @@ pub fn step_combat(
             }
         }
     }
+    if STARVING_ATTRITION_HP_PER_SEC > 0.0 {
+        let attrition = STARVING_ATTRITION_HP_PER_SEC * dt;
+        for &id in &combat.live_ids {
+            let Some(unit) = pools.units.get(id) else {
+                continue;
+            };
+            let Some(ArmyLink::Army(a_idx)) = pools.army_links.get(id).copied() else {
+                continue;
+            };
+            let starving = nations
+                .get(unit.faction.index())
+                .and_then(|n| n.armies.get(a_idx))
+                .is_some_and(|a| a.is_starving());
+            if starving && let Some(hp) = pools.health.get_mut(id) {
+                hp.hp -= attrition;
+                if hp.hp <= 0.0 {
+                    pools.queue_despawn(id);
+                }
+            }
+        }
+    }
     pools.flush_despawns();
 
-    // 5. Stronghold siege, capture (30% HP reset), and 20s regen when region is clear.
+    // 5. Stronghold siege, capture (30% HP reset), and 20s regen when supplied and clear.
     let region_count = map.regions.len();
     combat.enemy_in_region.clear();
     combat.enemy_in_region.resize(region_count, false);
     combat.besiegers.clear();
     combat.besiegers.resize(region_count, [0; MAX_FACTIONS]);
+    combat.besieger_weight.clear();
+    combat.besieger_weight.resize(region_count, [0.0; MAX_FACTIONS]);
 
     for (id, unit) in pools.units.iter() {
         let Some(&pos) = pools.positions.get(id) else {
@@ -188,8 +225,24 @@ pub fn step_combat(
             {
                 let fi = unit.faction.index();
                 if fi < MAX_FACTIONS {
+                    let siege_mult = match pools.army_links.get(id).copied() {
+                        Some(ArmyLink::Army(a_idx)) => nations
+                            .get(fi)
+                            .and_then(|n| n.armies.get(a_idx))
+                            .map_or(1.0, |a| {
+                                if a.supplied {
+                                    1.0
+                                } else if a.is_starving() {
+                                    STARVING_SIEGE_MULTIPLIER
+                                } else {
+                                    UNSUPPLIED_SIEGE_MULTIPLIER
+                                }
+                            }),
+                        _ => 1.0,
+                    };
                     combat.besiegers[rid as usize][fi] =
                         combat.besiegers[rid as usize][fi].saturating_add(1);
+                    combat.besieger_weight[rid as usize][fi] += siege_mult;
                 }
             }
         }
@@ -198,16 +251,23 @@ pub fn step_combat(
     let mut supply_dirty = false;
     for rid in 0..region_count {
         let counts = combat.besiegers[rid];
-        let mut attacker: Option<(FactionId, u16)> = None;
-        for (fi, &c) in counts.iter().enumerate() {
-            if c > 0 && attacker.is_none_or(|(_, best)| c > best) {
-                attacker = Some((FactionId(fi as u8), c));
+        let weights = combat.besieger_weight[rid];
+        let mut attacker: Option<(FactionId, u16, f32)> = None;
+        for fi in 0..MAX_FACTIONS {
+            let c = counts[fi];
+            let w = weights[fi];
+            if c > 0 && w > 0.0 && attacker.is_none_or(|(_, _, best_w)| w > best_w) {
+                attacker = Some((FactionId(fi as u8), c, w));
             }
         }
 
-        if let Some((new_owner, count)) = attacker {
+        if let Some((new_owner, count, eff_weight)) = attacker {
             let reg = &mut map.regions[rid];
-            let dmg = (count as f32 * SIEGE_DPS_PER_UNIT).min(SIEGE_DPS_CAP) * dt;
+            let avg_mult = eff_weight / count as f32;
+            let mut dmg = (count as f32 * SIEGE_DPS_PER_UNIT).min(SIEGE_DPS_CAP) * avg_mult * dt;
+            if reg.owner.is_some() && !reg.supplied {
+                dmg *= UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT;
+            }
             reg.stronghold_hp -= dmg;
             if reg.stronghold_hp <= 0.0 {
                 let old_owner = reg.owner;
@@ -232,6 +292,7 @@ pub fn step_combat(
         } else {
             let reg = &mut map.regions[rid];
             if reg.owner.is_some()
+                && reg.supplied
                 && !combat.enemy_in_region[rid]
                 && reg.stronghold_hp < reg.stronghold_max_hp
             {
@@ -245,7 +306,7 @@ pub fn step_combat(
 
     if supply_dirty {
         map.recompute_supply();
-        recompute_army_supply(map, nations);
+        recompute_army_supply(map, nations, pools);
         events.send(GameEvent::SupplyUpdated);
     }
 }
@@ -355,7 +416,12 @@ mod tests {
         let mut combat = CombatWorld::new(map.world_width(), map.world_height());
         let mut events = EventQueue::new();
 
-        let target = map.regions.iter().find(|r| r.owner.is_none()).unwrap().id;
+        // Pick a neutral neighbor of Faction 0's Capital so it becomes supplied on capture.
+        let cap0 = nations[0].capital_region;
+        let target = map
+            .navigable_neighbors(cap0)
+            .find(|&n| map.region(n).owner.is_none())
+            .expect("capital has a neutral neighbor");
         let center = map.region(target).center_world;
         move_banner(&mut nations[0], 0, target, &map);
 
@@ -385,6 +451,7 @@ mod tests {
             Some(FactionId(0)),
             "stronghold should be captured"
         );
+        assert!(reg.supplied, "captured neighbor of capital must be supplied");
         assert!(
             (reg.stronghold_hp - reg.stronghold_max_hp * 0.30).abs() < 2.0,
             "captured stronghold should reset to ~30% HP"
@@ -396,7 +463,24 @@ mod tests {
             GameEvent::RegionCaptured { region_id, new_owner: FactionId(0), .. } if *region_id == target
         )));
 
-        // Region is now owned and clear of enemies, so regen 20s.
+        // Cut-off owned strongholds must NOT regenerate HP.
+        map.region_mut(target).supplied = false;
+        let hp_while_cut = map.region(target).stronghold_hp;
+        step_combat(
+            1.0,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+        assert!(
+            (map.region(target).stronghold_hp - hp_while_cut).abs() < 1e-3,
+            "unsupplied stronghold must not regenerate HP"
+        );
+
+        // Reconnect supply: region is owned, supplied, and clear of enemies, so regen over 20s.
+        map.region_mut(target).supplied = true;
         let dt = 0.5;
         for _ in 0..42 {
             step_combat(
@@ -411,7 +495,7 @@ mod tests {
         let reg_after = map.region(target);
         assert!(
             (reg_after.stronghold_hp - reg_after.stronghold_max_hp).abs() < 0.01,
-            "stronghold should regenerate to 100% HP after ~20s with no enemies"
+            "supplied stronghold should regenerate to 100% HP after ~20s with no enemies"
         );
     }
 
@@ -1013,5 +1097,202 @@ mod tests {
         pools2.queue_despawn(u_deep);
         pools2.flush_despawns();
         pools2.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_encirclement_reserve_drains_into_lethal_starvation_and_penalties() {
+        use crate::balance::{
+            STARVING_ATTRITION_HP_PER_SEC, STARVING_DAMAGE_MULTIPLIER, STARVING_MOVE_SPEED_MULT,
+            STARVING_SIEGE_MULTIPLIER, SUPPLY_RESERVE_MAX_SEC, UNSUPPLIED_SIEGE_MULTIPLIER,
+            UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT,
+        };
+        use crate::sim::ecs::{SOLDIER_ATTACK_DAMAGE, SOLDIER_MAX_HP, SOLDIER_MOVE_SPEED};
+
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        // Pick an enemy region unreachable from Faction 0's supply (so Faction 0 army is Cut Off).
+        let cap0 = nations[0].capital_region;
+        let cap0_neighbors: Vec<_> = map.navigable_neighbors(cap0).collect();
+        let pocket_reg = map
+            .regions
+            .iter()
+            .find(|r| {
+                r.id != cap0
+                    && !cap0_neighbors.contains(&r.id)
+                    && r.owner.is_none()
+                    && map.cell(r.center_cell.0, r.center_cell.1).terrain == Terrain::Plains
+            })
+            .expect("map has a plains neutral region out of faction 0 supply")
+            .id;
+
+        // Assign pocket_reg to Faction 1 as an unsupplied owned stronghold so we also verify 1.5x siege taken.
+        map.region_mut(pocket_reg).owner = Some(FactionId(1));
+        map.region_mut(pocket_reg).supplied = false;
+        map.region_mut(pocket_reg).stronghold_max_hp = 500.0;
+        map.region_mut(pocket_reg).stronghold_hp = 500.0;
+
+        let pocket_pos = map.region(pocket_reg).center_world;
+        move_banner(&mut nations[0], 0, pocket_reg, &map);
+
+        let u0 = pools.spawn_unit(FactionId(0), pocket_pos, ArmyLink::Army(0));
+        let u1 = pools.spawn_unit(FactionId(0), pocket_pos + vec2(6.0, 0.0), ArmyLink::Army(0));
+        let dt = 0.05;
+
+        // Stage 1 (Cut Off, reserve > 0): no HP attrition, siege is scaled by UNSUPPLIED_SIEGE_MULTIPLIER * 1.5x taken.
+        let hp_before_stage1 = map.region(pocket_reg).stronghold_hp;
+        step_combat(
+            dt,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+        assert!(!nations[0].armies[0].supplied);
+        assert!(!nations[0].armies[0].is_starving());
+        assert!((pools.health.get(u0).unwrap().hp - SOLDIER_MAX_HP).abs() < 1e-4);
+        let stage1_siege_dmg = hp_before_stage1 - map.region(pocket_reg).stronghold_hp;
+        let expected_stage1_siege =
+            2.0 * SIEGE_DPS_PER_UNIT * UNSUPPLIED_SIEGE_MULTIPLIER * UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT * dt;
+        assert!(
+            (stage1_siege_dmg - expected_stage1_siege).abs() < 1e-3,
+            "stage 1 siege dmg={stage1_siege_dmg}, expected={expected_stage1_siege}"
+        );
+
+        // Drain the rest of Supply Reserve -> enters Stage 2 (Starving).
+        let drain_steps = ((SUPPLY_RESERVE_MAX_SEC) / dt).ceil() as usize;
+        for _ in 0..drain_steps {
+            step_combat(
+                dt,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+        assert!(nations[0].armies[0].is_starving());
+
+        // Starving siege drops to STARVING_SIEGE_MULTIPLIER * 1.5x taken, and HP drains by STARVING_ATTRITION_HP_PER_SEC.
+        let hp_before_starve = map.region(pocket_reg).stronghold_hp;
+        let unit_hp_before = pools.health.get(u0).unwrap().hp;
+        step_combat(
+            dt,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+        let starve_siege_dmg = hp_before_starve - map.region(pocket_reg).stronghold_hp;
+        let expected_starve_siege =
+            2.0 * SIEGE_DPS_PER_UNIT * STARVING_SIEGE_MULTIPLIER * UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT * dt;
+        assert!(
+            (starve_siege_dmg - expected_starve_siege).abs() < 1e-3,
+            "starving siege dmg={starve_siege_dmg}, expected={expected_starve_siege}"
+        );
+        let unit_hp_lost = unit_hp_before - pools.health.get(u0).unwrap().hp;
+        assert!(
+            (unit_hp_lost - STARVING_ATTRITION_HP_PER_SEC * dt).abs() < 1e-3,
+            "expected starvation attrition"
+        );
+
+        // Starving combat damage = STARVING_DAMAGE_MULTIPLIER, starving move speed = STARVING_MOVE_SPEED_MULT.
+        let target_enemy = pools.spawn_unit(
+            FactionId(2),
+            pocket_pos + vec2(8.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        pools.combat_states.insert(u1, CombatState::Fighting(target_enemy));
+        pools.attack_timers.insert(u1, 0.0);
+        let far_banner = map
+            .regions
+            .iter()
+            .find(|r| r.id != pocket_reg && r.id != cap0)
+            .unwrap()
+            .id;
+        move_banner(&mut nations[0], 0, far_banner, &map);
+        let (mut flat_map, _) = make_flat_combat_map(24, 12);
+        flat_map.nation_count = 2;
+        let mut flat_nations = init_nations(&flat_map);
+        flat_nations[0].armies[0].supplied = false;
+        flat_nations[0].armies[0].supply_reserve_sec = 0.0;
+        let mut flat_pools = UnitPools::new();
+        let mut flat_combat = CombatWorld::new(flat_map.world_width(), flat_map.world_height());
+        let runner = flat_pools.spawn_unit(
+            FactionId(0),
+            flat_map.cell_to_world_center(4, 6),
+            ArmyLink::Army(0),
+        );
+        let far_goal = flat_map.cell_to_world_center(20, 6);
+        flat_nations[0].armies[0].banner_world = far_goal;
+        flat_nations[0].armies[0].banner_cell = (20, 6);
+        flat_nations[0].armies[0].flow_dirty = true;
+        // Pick an isolated region id so recompute_army_supply keeps flat_nations[0] unsupplied.
+        flat_map.region_mut(0).owner = Some(FactionId(1));
+        flat_map.region_mut(0).supplied = false;
+        step_combat(
+            dt,
+            &mut flat_map,
+            &mut flat_nations,
+            &mut flat_pools,
+            &mut flat_combat,
+            &mut events,
+        );
+        let spd = flat_pools.velocities.get(runner).unwrap().length();
+        assert!(
+            (spd - SOLDIER_MOVE_SPEED * STARVING_MOVE_SPEED_MULT).abs() < 1.0,
+            "starving move speed={spd}, expected={}",
+            SOLDIER_MOVE_SPEED * STARVING_MOVE_SPEED_MULT
+        );
+
+        let fighter = flat_pools.spawn_unit(
+            FactionId(0),
+            flat_map.cell_to_world_center(10, 6),
+            ArmyLink::Army(0),
+        );
+        let foe = flat_pools.spawn_unit(
+            FactionId(1),
+            flat_map.cell_to_world_center(10, 6) + vec2(6.0, 0.0),
+            ArmyLink::Army(0),
+        );
+        flat_pools
+            .combat_states
+            .insert(fighter, CombatState::Fighting(foe));
+        step_combat(
+            dt,
+            &mut flat_map,
+            &mut flat_nations,
+            &mut flat_pools,
+            &mut flat_combat,
+            &mut events,
+        );
+        let foe_dmg = SOLDIER_MAX_HP - flat_pools.health.get(foe).unwrap().hp;
+        assert!(
+            (foe_dmg - SOLDIER_ATTACK_DAMAGE * STARVING_DAMAGE_MULTIPLIER).abs() < 0.05,
+            "starving combat dmg={foe_dmg}, expected={}",
+            SOLDIER_ATTACK_DAMAGE * STARVING_DAMAGE_MULTIPLIER
+        );
+
+        // Lethal attrition eventually despawns all trapped starving units cleanly.
+        let kill_steps = ((SOLDIER_MAX_HP / STARVING_ATTRITION_HP_PER_SEC) / dt).ceil() as usize + 5;
+        for _ in 0..kill_steps {
+            step_combat(
+                dt,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+        assert!(!pools.allocator.is_alive(u0));
+        assert!(!pools.allocator.is_alive(u1));
+        pools.audit_no_leaks();
+        flat_pools.audit_no_leaks();
     }
 }

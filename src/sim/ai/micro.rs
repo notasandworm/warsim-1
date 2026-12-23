@@ -5,7 +5,8 @@ use crate::balance::{
     CHASE_ORIGIN_LEASH, HOLD_DEFEND_AGGRO_RADIUS, HOLD_DEFEND_LEASH_RADIUS,
     HOLD_MARCH_AGGRO_RADIUS, HOLD_MARCH_DROP_RADIUS, MAX_CHASE_DISTANCE,
     MELEE_DISENGAGE_RANGE_MULT, SEPARATION_DIAMETER, SEPARATION_PUSH_STRENGTH,
-    TARGET_ACQUIRE_STRIDE_TICKS, UNSUPPLIED_DAMAGE_MULTIPLIER,
+    STARVING_DAMAGE_MULTIPLIER, STARVING_MOVE_SPEED_MULT, TARGET_ACQUIRE_STRIDE_TICKS,
+    UNSUPPLIED_DAMAGE_MULTIPLIER,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{MapGrid, Terrain};
@@ -97,6 +98,7 @@ pub fn step_micro_ai(
             flow_dir,
             flow_reachable,
             army_supplied,
+            army_starving,
             army_disengaging,
             effective_stance,
         ) = match link {
@@ -111,11 +113,12 @@ pub fn step_micro_ai(
                         army.flow_field.sample_world(map, pos),
                         army.flow_field.is_reachable_world(map, pos),
                         army.supplied,
+                        army.is_starving(),
                         army.disengage_timer > 0.0,
                         eff_stance,
                     )
                 } else {
-                    (pos, Vec2::ZERO, false, true, false, ArmyStance::Hold)
+                    (pos, Vec2::ZERO, false, true, false, false, ArmyStance::Hold)
                 }
             }
             ArmyLink::Reserve => {
@@ -124,7 +127,7 @@ pub fn step_micro_ai(
                     .map(|n| map.region(n.capital_region).center_world)
                     .unwrap_or(pos);
                 let dir = (cap_pos - pos).normalize_or_zero();
-                (cap_pos, dir, true, true, false, ArmyStance::Hold)
+                (cap_pos, dir, true, true, false, false, ArmyStance::Hold)
             }
         };
 
@@ -265,6 +268,9 @@ pub fn step_micro_ai(
         if unit_disembarking {
             speed *= DISEMBARK_MOVE_SPEED_MULT;
         }
+        if army_starving {
+            speed *= STARVING_MOVE_SPEED_MULT;
+        }
         let range = SOLDIER_ATTACK_RANGE;
 
         match state {
@@ -327,7 +333,9 @@ pub fn step_micro_ai(
                         if target_disembarking {
                             dmg *= DISEMBARK_DAMAGE_TAKEN_MULT;
                         }
-                        if !army_supplied {
+                        if army_starving {
+                            dmg *= STARVING_DAMAGE_MULTIPLIER;
+                        } else if !army_supplied {
                             dmg *= UNSUPPLIED_DAMAGE_MULTIPLIER;
                         }
                         combat.pending_damage.push(PendingDamage {

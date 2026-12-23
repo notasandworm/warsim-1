@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::balance::{PORT_BUILD_COST, ROAD_BUILD_COST};
+use crate::balance::{BUILD_ACTIVE_TRAIN_SPEED_MULT, PORT_BUILD_COST, ROAD_BUILD_COST};
 use crate::map::grid::{MapGrid, RegionKind};
 use crate::sim::army::{BuildOrder, NationState};
 use crate::sim::economy::POP_CAP_PER_REGION;
@@ -88,7 +88,7 @@ pub fn draw_top_bar(
 
     // Left: icon + scannable stat clusters.
     let mut x = top_rect.x + ui.px(14.0);
-    let gold_text = format!("{:.0} (+{:.1}/s)", player.gold, player.last_income_per_sec);
+    let gold_text = format!("{:.0} ({:+.1}/s)", player.gold, player.last_income_per_sec);
     let (gold_rect, gold_adv) = draw_stat_with_icon(
         x,
         top_rect.y,
@@ -106,8 +106,13 @@ pub fn draw_top_bar(
                 "Gold & Income",
                 theme.accent,
                 format!(
-                    "Current: {:.0}g (+{:.1}/s).\nAuto-trains soldiers at your Capital and funds Roads ({:.0}g) and Ports ({:.0}g).",
-                    player.gold, player.last_income_per_sec, ROAD_BUILD_COST, PORT_BUILD_COST
+                    "Current: {:.0}g ({:+.1}/s net | +{:.1}/s income, -{:.1}/s upkeep).\nAuto-trains soldiers at your Capital and funds Roads ({:.0}g) and Ports ({:.0}g).",
+                    player.gold,
+                    player.last_income_per_sec,
+                    player.last_gross_income_per_sec,
+                    player.last_upkeep_per_sec,
+                    ROAD_BUILD_COST,
+                    PORT_BUILD_COST
                 ),
             ),
             input,
@@ -377,9 +382,13 @@ pub fn draw_top_bar(
             }
             if resp.hovered {
                 let tip = if remaining_opt.is_some() {
-                    "Construction active: soldier auto-training pauses until built.\nClick to cancel and refund 100% Gold."
+                    if BUILD_ACTIVE_TRAIN_SPEED_MULT <= 0.0 {
+                        "Construction active: soldier auto-training pauses until built.\nClick to cancel and refund 100% Gold."
+                    } else {
+                        "Construction active: soldier auto-training runs at reduced speed until built.\nClick to cancel and refund 100% Gold."
+                    }
                 } else {
-                    "Build Queue active: soldier auto-training pauses until gold reaches the target cost and construction completes.\nClick to cancel the front build order."
+                    "Build Queue active: soldier auto-training pauses while saving Gold.\nClick to cancel the front build order."
                 };
                 tooltip.show(tip, input);
             }

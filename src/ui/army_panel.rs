@@ -237,10 +237,16 @@ pub fn draw_friendly_army_panel(
     );
 
     let (sup_label, sup_color, sup_icon) = if army.supplied {
-        ("Supplied", Color::from_rgba(92, 208, 132, 255), None)
+        ("Supplied".to_string(), Color::from_rgba(92, 208, 132, 255), None)
+    } else if army.is_starving() {
+        (
+            "STARVING".to_string(),
+            Color::from_rgba(255, 92, 82, 255),
+            Some(IconId::Cutoff),
+        )
     } else {
         (
-            "CUT OFF (-25% DMG)",
+            format!("CUT OFF ({:.0}s)", army.supply_reserve_sec.ceil()),
             Color::from_rgba(255, 130, 72, 255),
             Some(IconId::Cutoff),
         )
@@ -250,12 +256,12 @@ pub fn draw_friendly_army_panel(
     } else {
         0.0
     };
-    let sup_w = fonts.measure_text(sup_label, ui.font(11.5)).width + ui.px(18.0) + sup_icon_extra;
+    let sup_w = fonts.measure_text(&sup_label, ui.font(11.5)).width + ui.px(18.0) + sup_icon_extra;
     let sup_x = inner_x + title_w + ui.px(4.0);
     let sup_rect = Rect::new(sup_x, header_y + ui.px(2.0), sup_w, header_h - ui.px(4.0));
     draw_badge(
         sup_rect,
-        sup_label,
+        &sup_label,
         ui.font(11.5),
         sup_color,
         sup_color,
@@ -266,9 +272,11 @@ pub fn draw_friendly_army_panel(
     if sup_rect.contains(input.mouse_pos) {
         tooltip.show(
             if army.supplied {
-                "Supplied: Army fights at 100% strength."
+                "Supplied: Army fights at 100% strength and receives reinforcements."
+            } else if army.is_starving() {
+                "Starving: Supply reserve exhausted (-40% combat, -25% speed, -75% siege, taking HP attrition).\nReconnect to Capital/Port supply immediately."
             } else {
-                "Cut Off: Banner is out of Capital/Port supply (-25% combat damage).\nMove Banner into supplied territory or connect a Port."
+                "Cut Off: Army or Banner is out of Capital/Port supply (-25% combat, -50% siege, no reinforcements).\nReconnect before supply reserve runs out to avoid starvation attrition."
             },
             input,
         );
@@ -528,6 +536,8 @@ pub fn draw_enemy_army_panel(
 
     let (sup_label, sup_color, sup_icon) = if army.supplied {
         ("Supplied", Color::from_rgba(92, 208, 132, 255), None)
+    } else if army.is_starving() {
+        ("Starving", Color::from_rgba(255, 92, 82, 255), Some(IconId::Cutoff))
     } else {
         ("Cut Off", Color::from_rgba(255, 130, 72, 255), Some(IconId::Cutoff))
     };

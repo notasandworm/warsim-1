@@ -18,16 +18,17 @@
 | `Medium` (default) | `400x225` | `96` | `7` |
 | `Large` | `566x318` | `192` | `12` |
 
-* **Capitals & Mines:** Each active nation starts with 1 **Capital** spread across eligible landmasses (balanced for `TwinContinents`). Mines scale at **`MINE_RATIO = 0.42`** of total regions (20 on Small, 40 on Medium, 81 on Large).
-* **Gold Income:**
+* **Capitals & Mines:** Each active nation starts with 1 **Capital** spread across eligible landmasses (balanced for `TwinContinents`). Mines scale at **`MINE_RATIO = 0.28`** of total regions (13 on Small, 27 on Medium, 54 on Large).
+* **Gold Income & Upkeep:**
   * Your **Capital** provides a base trickle of **3.5 Gold/s** so a nation can always recover from early raids.
   * Supplied **Mine regions** provide up to **5.5 Gold/s** each. After a Mine region is captured, its output ramps up linearly from `0%` to `100%` over **10 seconds** (rewards holding territory, discourages drive-by flips).
+  * Each live Soldier costs **0.08 Gold/s** in upkeep, deducted from gross Gold income (Gold floors at `0.0` with no bankruptcy combat penalty).
 * **Population Cap:**
   * Every owned region increases a nation's combat unit cap: `40 + 10 * owned_regions`, soft-capped at **280 per nation**.
 * **Territory Supply Line Cutoffs (*Company of Heroes* rule):**
   * Whenever any region changes ownership or a Port is built, run a BFS on the Region Graph starting from each surviving nation's Capital.
   * Supply traverses land/bridge neighbors (`Land | Bridge`) and **Port-to-Port overseas links** (any two owned, built Ports sharing the same `WaterBodyId`). Raw amphibious beachheads without a built Port remain **Cut Off** (`!supplied`) until a Port is built on both shores.
-  * Any owned region without an unbroken path of owned supply links back to its Capital **dims visually**. Cut-off Mine regions stop generating Gold until reconnected, and reconnected regions immediately repaint back to full color (even while another region is playing a capture flood).
+  * Any owned region without an unbroken path of owned supply links back to its Capital **dims visually**. Cut-off Mine regions stop generating Gold until reconnected, cut-off Strongholds stop regenerating and take **1.5x** siege damage, and reconnected regions immediately repaint back to full color (even while another region is playing a capture flood).
 * **Cut for v0.1 (Miners):**
   * Physical Miner units are intentionally cut for v0.1 to keep the core loop focused on map tactics, supply cutoffs, and territory coloring.
   * *Optional v0.2+ economy sinks:* Upgradable Mines (1-click Tier 1 -> Tier 2 fortification/income boost) or autonomous Supply Convoys moving along the Region Graph.
@@ -55,10 +56,10 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Armies can cross `ShallowWater` and `DeepWater` freely as transport boats (no Port required to launch an invasion). High water path costs (`26` / `36` vs. `Plains: 10`) naturally prefer land detours around small bays and cross open water when shorter overall.
   * Stepping from water onto land applies a **`3.5s` `disembark_debuff`** (tracked via sparse set `UnitPools::disembark_debuff`): **`0.75x` move speed**, **`0.75x` damage dealt**, and **`1.35x` damage taken** while landing.
   * Landing on land inside a **friendly region with a built Port** immediately clears `disembark_debuff`.
-* **Ports (`60 Gold`, `8.0s`, `[P]`) & Unified FIFO Build Queue:**
+* **Ports (`150 Gold`, `60.0s`, `[P]`) & Unified FIFO Build Queue:**
   * Every coastal region receives an orthogonal `PortSite` (independent of `RegionKind`, so Capitals and Mines can also have Ports).
   * A Port can be built on **any owned coastal region, even when unsupplied**, so players can build home and beachhead Ports in either order to establish Port-to-Port overseas Supply across a shared `WaterBodyId`.
-  * `Pave Road` (`40 Gold`, `5.0s`, `[B]`) and `Build Port` (`60 Gold`, `8.0s`, `[P]`) share a unified FIFO `BuildOrder` queue. Once Gold covers the front order, Gold is deducted upfront and its construction timer ticks down. Soldier auto-training pauses while saving for or actively building any order, then resumes when complete. Repeating the hotkey or clicking cancel refunds 100% Gold for an active build; orders that lose ownership or become unbuildable are pruned and any paid Gold for an active build is forfeited.
+  * `Pave Road` (`40 Gold`, `5.0s`, `[B]`) and `Build Port` (`150 Gold`, `60.0s`, `[P]`) share a unified FIFO `BuildOrder` queue. Soldier auto-training pauses 100% while saving Gold for a queued order; once Gold covers the front order, Gold is deducted upfront, its construction timer ticks down, and Soldier auto-training runs at **0.35x** speed (`BUILD_ACTIVE_TRAIN_SPEED_MULT`) until built. Repeating the hotkey or clicking cancel refunds 100% Gold for an active build; orders that lose ownership or become unbuildable are pruned and any paid Gold for an active build is forfeited.
 * **Road Blueprints (`40 Gold`, `5.0s`, `[B]`):**
   * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. At match start, only blueprint cells strictly inside Capital regions begin paved; neighboring regions stay unpaved until claimed and paved individually.
   * Paving a region only stamps `TileOverlay::Road` on blueprint cells inside that region (stopping cleanly at the border, and granting road speed/pathing bonuses only on paved cells). Unbuilt blueprint cells are hidden in normal gameplay and viewable via the `[F3]` debug overlay.
@@ -76,7 +77,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
 
 * **Neutral Regions:** Start with an unguarded **60 HP** Stronghold so opening expansion is fast and contested (owned Standard/Mine Strongholds have **150 HP**; Capitals have **450 HP**).
 * **Capture Trigger:** March Soldiers within **44px** of an enemy or neutral Stronghold to besiege it (`4.5 DPS` per Soldier, capped at `36.0 DPS`). Once it falls, the region floods with your nation's color in a fast radial wave.
-* **Post-Capture Stronghold HP:** A newly captured Stronghold resets to **30% HP** and regenerates to **100% HP** over **20 seconds** while no enemy units are inside the region. This prevents a single stray soldier from instantly flipping it back while still rewarding rapid counterattacks.
+* **Post-Capture Stronghold HP:** A newly captured Stronghold resets to **30% HP** and regenerates to **100% HP** over **20 seconds** while **supplied** and clear of enemy units. Cut-off Strongholds do not regenerate and take **1.5x** siege damage. This prevents a single stray soldier from instantly flipping a supplied province back while still rewarding rapid counterattacks and encirclements.
 
 ---
 
@@ -111,9 +112,11 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Matches start at **`100/0`** so all initial recruits reinforce Army 1 and march directly to its rally point instead of idling at the Capital. Deploying the idle second Army out of the Capital automatically switches a `100/0` or `0/100` split to **`50/50`**.
   * Changing the ratio **immediately reassigns** excess live Soldiers from the over-allocated Army to the other Army, prioritizing non-fighting soldiers closest to the receiving Army's Banner (as long as the receiving Army is supplied).
   * Capital auto-training continuously spawns small squads (`4` Soldiers every `0.45s`) and routes them to whichever supplied Army is below its target share.
-* **Unsupplied Army Penalties:**
-  * An Army is **supplied** if its Banner is in an owned supplied region, or in a neutral/enemy region adjacent to at least one owned supplied region. Otherwise, it is **cut off (unsupplied)**.
-  * Cut-off Armies suffer **-25% combat damage** (`0.75x` multiplier) and receive **no reinforcements** (neither from Capital auto-training nor from Force Split transfers).
+* **Unsupplied Army Penalties & Two-Stage Encirclement:**
+  * An Army is **supplied** only if **both** its Banner region and its **dominant live unit region** are in an owned supplied region, or in a neutral/enemy region adjacent to at least one owned supplied region. Cutting off the region a marching Army physically occupies immediately marks it **Cut Off**.
+  * Each Army carries **`8.0s`** of **Supply Reserve** (refilling at `2.0x` rate while supplied).
+  * **Stage 1 (`Cut Off`, reserve > `0s`):** Deals **-25% combat damage** (`0.75x`), **-50% siege DPS** (`0.50x`), and receives **no reinforcements** (neither from Capital auto-training nor from Force Split transfers).
+  * **Stage 2 (`Starving`, reserve == `0s`):** Suffers **-40% combat damage** (`0.60x`), **-25% move speed** (`0.75x`), **-75% siege DPS** (`0.25x`), and lethal **2.0 HP/s** attrition down to `0 HP`.
   * Under mixed splits (`75/25`, `50/50`, `25/75`), new recruits overflow to the other supplied Army. Under `100/0` or `0/100` when the sole active Army is cut off (or when both Armies are cut off), recruits hold in the Capital **Reserve** and drain back automatically when supply is restored.
 * **Stance Toggle (`Hold` / `Chase`, `[H]`):**
   * Human Armies default to **`Hold`** so marched columns stay on course instead of peeling off mid-march; AI Armies default to **`Chase`** so rival forces actively interdict flanks.

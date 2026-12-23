@@ -11,6 +11,7 @@ use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 pub use crate::balance::{
     MOVE_DISENGAGE_DURATION, POP_CAP_BASE, POP_CAP_PER_REGION, PORT_BUILD_TIME_SEC,
     ROAD_BUILD_TIME_SEC, SPLIT_PRESETS, STARTING_ARMIES, STARTING_GOLD, STRONGHOLD_SNAP_RADIUS,
+    SUPPLY_RESERVE_MAX_SEC,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,10 +38,18 @@ pub struct Army {
     pub banner_cell: (usize, usize),
     pub current: u16,
     pub supplied: bool,
+    pub supply_reserve_sec: f32,
     pub disengage_timer: f32,
     pub intercept_repath_timer: f32,
     pub flow_dirty: bool,
     pub flow_field: FlowField,
+}
+
+impl Army {
+    #[inline]
+    pub fn is_starving(&self) -> bool {
+        !self.supplied && self.supply_reserve_sec <= 0.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +92,8 @@ pub struct NationState {
     pub alive: bool,
     pub capital_region: RegionId,
     pub gold: f32,
+    pub last_gross_income_per_sec: f32,
+    pub last_upkeep_per_sec: f32,
     pub last_income_per_sec: f32,
     pub pop_cap: usize,
     pub pop_used: usize,
@@ -171,6 +182,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
                 banner_cell: cap_cell,
                 current: 0,
                 supplied: true,
+                supply_reserve_sec: SUPPLY_RESERVE_MAX_SEC,
                 disengage_timer: 0.0,
                 intercept_repath_timer: 0.0,
                 flow_dirty: true,
@@ -183,6 +195,8 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             alive: true,
             capital_region: cap_region,
             gold: STARTING_GOLD,
+            last_gross_income_per_sec: 0.0,
+            last_upkeep_per_sec: 0.0,
             last_income_per_sec: 0.0,
             pop_cap: POP_CAP_BASE + POP_CAP_PER_REGION,
             pop_used: 0,
@@ -248,14 +262,62 @@ pub fn is_army_supplied(map: &MapGrid, faction: FactionId, banner_region: Region
 }
 
 /// Refreshes `army.supplied` for every Army belonging to an alive nation.
-pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState]) {
-    for nation in nations.iter_mut() {
+/// An Army is supplied only if both its Banner region and its dominant live land-unit
+/// region (if any live soldiers are on land) are supplied or 1-hop adjacent to owned supplied land.
+pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: &UnitPools) {
+    let region_count = map.regions.len();
+    let max_armies = nations.iter().map(|n| n.armies.len()).max().unwrap_or(0);
+    let mut region_counts = if region_count > 0 && max_armies > 0 {
+        vec![0u16; nations.len() * max_armies * region_count]
+    } else {
+        Vec::new()
+    };
+
+    if !region_counts.is_empty() {
+        for (id, unit) in pools.units.iter() {
+            let Some(slice_idx) = nations.iter().position(|n| n.faction == unit.faction) else {
+                continue;
+            };
+            if !nations[slice_idx].alive {
+                continue;
+            }
+            let Some(ArmyLink::Army(a_idx)) = pools.army_links.get(id).copied() else {
+                continue;
+            };
+            if a_idx >= nations[slice_idx].armies.len() {
+                continue;
+            }
+            let Some(&pos) = pools.positions.get(id) else {
+                continue;
+            };
+            let Some(rid) = map.region_at_world(pos) else {
+                continue;
+            };
+            let idx = (slice_idx * max_armies + a_idx) * region_count + rid as usize;
+            region_counts[idx] = region_counts[idx].saturating_add(1);
+        }
+    }
+
+    for (slice_idx, nation) in nations.iter_mut().enumerate() {
         if !nation.alive {
             continue;
         }
         let faction = nation.faction;
-        for army in &mut nation.armies {
-            army.supplied = is_army_supplied(map, faction, army.banner_region);
+        for (a_idx, army) in nation.armies.iter_mut().enumerate() {
+            let banner_ok = is_army_supplied(map, faction, army.banner_region);
+            let mut dominant_region: Option<RegionId> = None;
+            if !region_counts.is_empty() {
+                let base = (slice_idx * max_armies + a_idx) * region_count;
+                let mut best_count = 0u16;
+                for (rid_idx, &count) in region_counts[base..base + region_count].iter().enumerate() {
+                    if count > best_count {
+                        best_count = count;
+                        dominant_region = Some(rid_idx as RegionId);
+                    }
+                }
+            }
+            let units_ok = dominant_region.is_none_or(|rid| is_army_supplied(map, faction, rid));
+            army.supplied = banner_ok && units_ok;
         }
     }
 }
@@ -615,5 +677,42 @@ mod tests {
         );
         assert!(pools.engage_origins.get(engaging_near).is_none());
         assert!(pools.engage_timers.get(engaging_near).is_none());
+    }
+
+    #[test]
+    fn test_army_supply_checks_dominant_unit_region_not_just_banner() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        let cap = nations[0].capital_region;
+        let cap_neighbors: Vec<_> = map.navigable_neighbors(cap).collect();
+        let cutoff_reg = map
+            .regions
+            .iter()
+            .find(|r| r.id != cap && !cap_neighbors.contains(&r.id) && r.owner.is_none())
+            .expect("map has a region beyond 1-hop supply from capital")
+            .id;
+        map.recompute_supply();
+
+        // Banner is inside supplied Capital, but majority of live soldiers are cut off in cutoff_reg.
+        move_banner(&mut nations[0], 0, cap, &map);
+        let cap_pos = map.region(cap).center_world;
+        let cut_pos = map.region(cutoff_reg).center_world;
+        pools.spawn_unit(FactionId(0), cap_pos, ArmyLink::Army(0));
+        pools.spawn_unit(FactionId(0), cut_pos, ArmyLink::Army(0));
+        pools.spawn_unit(FactionId(0), cut_pos + vec2(4.0, 0.0), ArmyLink::Army(0));
+
+        recompute_army_supply(&map, &mut nations, &pools);
+        assert!(
+            !nations[0].armies[0].supplied,
+            "army whose dominant live unit region is out of supply must be marked cut off"
+        );
+
+        // Once the cut-off region becomes adjacent/owned supplied, army becomes supplied again.
+        map.region_mut(cutoff_reg).owner = Some(FactionId(0));
+        map.region_mut(cutoff_reg).supplied = true;
+        recompute_army_supply(&map, &mut nations, &pools);
+        assert!(nations[0].armies[0].supplied);
     }
 }

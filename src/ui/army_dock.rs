@@ -122,11 +122,21 @@ pub fn draw_army_dock(
             Some(fonts),
         );
 
-        // Line 2: plain status + optional Cut Off / Intercept icon.
-        let (status_icon, status_text, status_color) = if !army.supplied {
+        // Line 2: plain status + optional Cut Off / Starving / Intercept icon.
+        let (status_icon, status_text, status_color) = if army.is_starving() {
             (
                 Some(IconId::Cutoff),
-                format!("Cut Off (R{})", army.banner_region),
+                format!("Starving (R{})", army.banner_region),
+                Color::from_rgba(255, 92, 82, 255),
+            )
+        } else if !army.supplied {
+            (
+                Some(IconId::Cutoff),
+                format!(
+                    "Cut Off {:.0}s (R{})",
+                    army.supply_reserve_sec.ceil(),
+                    army.banner_region
+                ),
                 Color::from_rgba(255, 148, 84, 255),
             )
         } else {

@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::balance::{PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC};
+use crate::balance::{BUILD_ACTIVE_TRAIN_SPEED_MULT, PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC};
 use crate::map::grid::{
     MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, RegionKind, accent_color,
 };
@@ -237,7 +237,7 @@ pub fn draw_province_panel(
         draw_pill(sup_rect, sup_label, ui.font(11.0), sup_color, sup_color, fonts);
         if is_cutoff && sup_rect.contains(input.mouse_pos) {
             tooltip.show(
-                "Cut Off from Capital supply (land or Port).\nMines yield 0g/s and Stronghold regen stops.",
+                "Cut Off from Capital supply (land or Port).\nMines yield 0g/s, Stronghold regen stops, and Stronghold takes 1.5x siege damage.",
                 input,
             );
         }
@@ -396,12 +396,17 @@ pub fn draw_province_panel(
             "Requires a supplied province connected to your Capital.".to_string(),
         )
     } else if !player.has_pending_builds() && player.gold >= ROAD_BUILD_COST {
+        let train_note = if BUILD_ACTIVE_TRAIN_SPEED_MULT <= 0.0 {
+            "Pauses soldier auto-training until completed."
+        } else {
+            "Slows soldier auto-training while building."
+        };
         (
             format!("{:.0}g", ROAD_BUILD_COST),
             road_buildable,
             format!(
-                "Build roads touching R{} ({:.0}g, {:.0}s). Pauses soldier auto-training until completed.",
-                reg.id, ROAD_BUILD_COST, ROAD_BUILD_TIME_SEC
+                "Build roads touching R{} ({:.0}g, {:.0}s). {}",
+                reg.id, ROAD_BUILD_COST, ROAD_BUILD_TIME_SEC, train_note
             ),
         )
     } else {
@@ -409,7 +414,7 @@ pub fn draw_province_panel(
             format!("Q {:.0}g", ROAD_BUILD_COST),
             road_buildable,
             format!(
-                "Queue Road on R{} ({:.0}g, {:.0}s). Queuing pauses auto-training until built.",
+                "Queue Road on R{} ({:.0}g, {:.0}s). Pauses training while saving Gold; slows training while building.",
                 reg.id, ROAD_BUILD_COST, ROAD_BUILD_TIME_SEC
             ),
         )
@@ -474,13 +479,18 @@ pub fn draw_province_panel(
                     "Port built: enables overseas supply and removes landing debuff.".to_string(),
                 )
             } else if !player.has_pending_builds() && player.gold >= PORT_BUILD_COST {
+                let train_note = if BUILD_ACTIVE_TRAIN_SPEED_MULT <= 0.0 {
+                    "Pauses soldier auto-training until completed."
+                } else {
+                    "Slows soldier auto-training while building."
+                };
                 (
                     format!("{:.0}g", PORT_BUILD_COST),
                     buildable,
                     false,
                     format!(
-                        "Build Port on R{} ({:.0}g, {:.0}s): links overseas supply and clears landing debuff. Pauses soldier auto-training until completed.",
-                        reg.id, PORT_BUILD_COST, PORT_BUILD_TIME_SEC
+                        "Build Port on R{} ({:.0}g, {:.0}s): links overseas supply and clears landing debuff. {}",
+                        reg.id, PORT_BUILD_COST, PORT_BUILD_TIME_SEC, train_note
                     ),
                 )
             } else {
@@ -489,7 +499,7 @@ pub fn draw_province_panel(
                     buildable,
                     false,
                     format!(
-                        "Queue Port on R{} ({:.0}g, {:.0}s). Queuing pauses auto-training until built.",
+                        "Queue Port on R{} ({:.0}g, {:.0}s). Pauses training while saving Gold; slows training while building.",
                         reg.id, PORT_BUILD_COST, PORT_BUILD_TIME_SEC
                     ),
                 )

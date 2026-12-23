@@ -7,8 +7,9 @@ use crate::sim::army::{
 use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SQUAD_SIZE, UnitPools};
 
 pub use crate::balance::{
-    BASE_CAPITAL_GOLD_PER_SEC, MINE_MAX_GOLD_PER_SEC, MINE_RAMP_DURATION_SEC, POP_CAP_BASE,
-    POP_CAP_PER_REGION, POP_CAP_SOFT_MAX, TRAIN_INTERVAL_SEC,
+    BASE_CAPITAL_GOLD_PER_SEC, BUILD_ACTIVE_TRAIN_SPEED_MULT, MINE_MAX_GOLD_PER_SEC,
+    MINE_RAMP_DURATION_SEC, POP_CAP_BASE, POP_CAP_PER_REGION, POP_CAP_SOFT_MAX,
+    SOLDIER_UPKEEP_PER_SEC, TRAIN_INTERVAL_SEC,
 };
 
 fn pick_passable_spawn_pos(map: &MapGrid, center: Vec2, rng: &mut SimpleRng) -> Vec2 {
@@ -116,20 +117,28 @@ pub fn update_economy(
         }
     }
 
+    recount_rosters(nations, pools);
+
     for (fi, nation) in nations.iter_mut().enumerate() {
         if !nation.alive {
+            nation.last_gross_income_per_sec = 0.0;
+            nation.last_upkeep_per_sec = 0.0;
             nation.last_income_per_sec = 0.0;
             continue;
         }
+        let gross = income_per_sec[fi];
+        let upkeep = nation.pop_used as f32 * SOLDIER_UPKEEP_PER_SEC;
+        let net = gross - upkeep;
         nation.pop_cap =
             (POP_CAP_BASE + POP_CAP_PER_REGION * owned_counts[fi]).min(POP_CAP_SOFT_MAX);
-        nation.last_income_per_sec = income_per_sec[fi];
-        nation.gold += income_per_sec[fi] * dt;
+        nation.last_gross_income_per_sec = gross;
+        nation.last_upkeep_per_sec = upkeep;
+        nation.last_income_per_sec = net;
+        nation.gold = (nation.gold + net * dt).max(0.0);
     }
 
     // 3. Refresh Army supply and auto-reinforce according to Force Split Ratio.
-    recompute_army_supply(map, nations);
-    recount_rosters(nations, pools);
+    recompute_army_supply(map, nations, pools);
 
     let mut any_built = false;
     let mut any_port_built = false;
@@ -231,12 +240,21 @@ pub fn update_economy(
             }
         }
 
-        // Pause Soldier auto-training while saving for or constructing a queued order.
-        if nation.has_pending_builds() {
+        // Pause Soldier auto-training 100% while saving for a queued order;
+        // while an active build timer counts down, apply `BUILD_ACTIVE_TRAIN_SPEED_MULT`.
+        if nation.active_build.is_none() && !nation.build_queue.is_empty() {
+            continue;
+        }
+        let train_speed_mult = if nation.active_build.is_some() {
+            BUILD_ACTIVE_TRAIN_SPEED_MULT
+        } else {
+            1.0
+        };
+        if train_speed_mult <= 0.0 {
             continue;
         }
 
-        nation.train_cooldown -= dt;
+        nation.train_cooldown -= dt * train_speed_mult;
         if nation.train_cooldown > 0.0 {
             continue;
         }
@@ -271,7 +289,7 @@ pub fn update_economy(
     }
 
     if any_port_built {
-        recompute_army_supply(map, nations);
+        recompute_army_supply(map, nations, pools);
     }
 
     if any_built {
@@ -313,18 +331,23 @@ mod tests {
         let start_gold = nations[0].gold;
         update_economy(1.0, &mut map, &mut nations, &mut pools, &mut rng);
         assert_eq!(map.region(mine_id).mine_ramp, 0.0);
-        // Auto-training spawned 1 squad (4 soldiers) on that tick, so check income rate directly.
+        // Auto-training spawned 1 squad (4 soldiers) on that tick after income/upkeep were tallied.
+        assert!((nations[0].last_gross_income_per_sec - BASE_CAPITAL_GOLD_PER_SEC).abs() < 1e-3);
+        assert!((nations[0].last_upkeep_per_sec - 0.0).abs() < 1e-3);
         assert!((nations[0].last_income_per_sec - BASE_CAPITAL_GOLD_PER_SEC).abs() < 1e-3);
         assert!(nations[0].gold < start_gold + BASE_CAPITAL_GOLD_PER_SEC);
         recount_rosters(&mut nations, &pools);
         assert_eq!(nations[0].pop_used, SQUAD_SIZE as usize);
 
-        // Reconnect supply: over 5 seconds mine ramps to 0.5 and income increases.
+        // Reconnect supply: over 5 seconds mine ramps to 0.5 and income increases minus soldier upkeep.
         map.region_mut(mine_id).supplied = true;
         update_economy(5.0, &mut map, &mut nations, &mut pools, &mut rng);
         assert!((map.region(mine_id).mine_ramp - 0.5).abs() < 1e-3);
-        let expected_income = BASE_CAPITAL_GOLD_PER_SEC + MINE_MAX_GOLD_PER_SEC * 0.5;
-        assert!((nations[0].last_income_per_sec - expected_income).abs() < 0.1);
+        let expected_gross = BASE_CAPITAL_GOLD_PER_SEC + MINE_MAX_GOLD_PER_SEC * 0.5;
+        let expected_upkeep = SQUAD_SIZE as f32 * SOLDIER_UPKEEP_PER_SEC;
+        assert!((nations[0].last_gross_income_per_sec - expected_gross).abs() < 0.1);
+        assert!((nations[0].last_upkeep_per_sec - expected_upkeep).abs() < 0.05);
+        assert!((nations[0].last_income_per_sec - (expected_gross - expected_upkeep)).abs() < 0.1);
 
         // Move both Armies to an unreachable (unsupplied) neutral/enemy region -> recruits go to Reserve.
         let cap = nations[0].capital_region;
@@ -457,27 +480,28 @@ mod tests {
         assert!(nations[0].is_road_queued(target_rid));
         assert!(nations[0].active_build.is_none());
 
-        // Once Gold crosses ROAD_BUILD_COST, Gold is deducted upfront and build timer starts,
-        // keeping auto-training paused even if extra Gold is available.
-        nations[0].gold = ROAD_BUILD_COST + 50.0;
-        let half_dt = ROAD_BUILD_TIME_SEC * 0.5;
-        let built_mid = update_economy(half_dt, &mut map, &mut nations, &mut pools, &mut rng);
+        // Once Gold crosses ROAD_BUILD_COST, Gold is deducted upfront and build timer starts.
+        // Auto-training slows down by BUILD_ACTIVE_TRAIN_SPEED_MULT during active construction.
+        nations[0].gold = ROAD_BUILD_COST + 120.0;
+        nations[0].train_cooldown = TRAIN_INTERVAL_SEC;
+        let active_dt = (ROAD_BUILD_TIME_SEC * 0.4).min(TRAIN_INTERVAL_SEC * 2.0);
+        let built_mid = update_economy(active_dt, &mut map, &mut nations, &mut pools, &mut rng);
         assert!(!built_mid);
         assert!(nations[0].active_build.is_some());
         assert!(map.has_unbuilt_road(target_rid));
         assert!(
-            nations[0].gold < ROAD_BUILD_COST + 50.0,
+            nations[0].gold < ROAD_BUILD_COST + 120.0,
             "gold should be deducted upfront when construction starts"
         );
-        assert_eq!(
-            f0_count(&pools),
-            units_before,
-            "auto-training should remain paused during active construction timer"
+        let expected_rem_cd = TRAIN_INTERVAL_SEC - active_dt * BUILD_ACTIVE_TRAIN_SPEED_MULT;
+        assert!(
+            (nations[0].train_cooldown - expected_rem_cd).abs() < 1e-3,
+            "train cooldown should advance at BUILD_ACTIVE_TRAIN_SPEED_MULT while building"
         );
 
         // Completing the remaining build time paves the road, clears active_build, and sets flow_dirty.
         let built_now = update_economy(
-            ROAD_BUILD_TIME_SEC - half_dt + 0.05,
+            ROAD_BUILD_TIME_SEC - active_dt + 0.05,
             &mut map,
             &mut nations,
             &mut pools,
@@ -488,14 +512,50 @@ mod tests {
         assert!(!nations[0].has_pending_builds());
         assert!(nations[0].armies[0].flow_dirty);
 
-        // Next tick with enough Gold resumes Soldier auto-training for faction 0.
-        nations[0].gold = 30.0;
+        // Next tick with enough Gold resumes full-speed Soldier auto-training for faction 0.
+        let units_after_build = f0_count(&pools);
+        nations[0].gold = 40.0;
         nations[0].train_cooldown = 0.0;
         update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
         assert!(
-            f0_count(&pools) > units_before,
-            "auto-training should resume after road construction completes"
+            f0_count(&pools) > units_after_build,
+            "auto-training should resume at full speed after road construction completes"
         );
+    }
+
+    #[test]
+    fn test_soldier_upkeep_drains_gold_and_floors_at_zero() {
+        let mut map = generate_map(1337);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut rng = SimpleRng::new(5);
+
+        // Isolate faction 0 from mines and spawn enough soldiers that upkeep exceeds base 3.5g/s.
+        for r in &mut map.regions {
+            if r.owner == Some(FactionId(0)) && r.kind != RegionKind::Capital {
+                r.owner = None;
+            }
+        }
+        let cap_pos = map.region(nations[0].capital_region).center_world;
+        for _ in 0..100 {
+            pools.spawn_unit(FactionId(0), cap_pos, ArmyLink::Army(0));
+        }
+
+        // Prevent new spawns so we observe pure net upkeep drain down to 0.0 Gold.
+        nations[0].train_cooldown = 100.0;
+        nations[0].gold = 5.0;
+        update_economy(0.5, &mut map, &mut nations, &mut pools, &mut rng);
+
+        let expected_upkeep = 100.0 * SOLDIER_UPKEEP_PER_SEC;
+        let expected_net = BASE_CAPITAL_GOLD_PER_SEC - expected_upkeep;
+        assert!(expected_net < 0.0);
+        assert!((nations[0].last_upkeep_per_sec - expected_upkeep).abs() < 1e-2);
+        assert!((nations[0].last_income_per_sec - expected_net).abs() < 1e-2);
+        assert!(nations[0].gold < 5.0 && nations[0].gold > 0.0);
+
+        // Further upkeep ticks clamp Gold cleanly at 0.0 without going negative.
+        update_economy(5.0, &mut map, &mut nations, &mut pools, &mut rng);
+        assert_eq!(nations[0].gold, 0.0);
     }
 
     #[test]

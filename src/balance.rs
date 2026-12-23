@@ -10,8 +10,12 @@ pub const MINE_RAMP_DURATION_SEC: f32 = 10.0;
 pub const TRAIN_INTERVAL_SEC: f32 = 0.45;
 pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const ROAD_BUILD_TIME_SEC: f32 = 5.0;
-pub const PORT_BUILD_COST: f32 = 60.0;
-pub const PORT_BUILD_TIME_SEC: f32 = 8.0;
+pub const PORT_BUILD_COST: f32 = 150.0;
+pub const PORT_BUILD_TIME_SEC: f32 = 60.0;
+/// Soldier auto-training speed multiplier while an active build timer is counting down.
+/// Saving Gold for a queued build still pauses training 100%; set to 0.0 for full pause during construction.
+pub const BUILD_ACTIVE_TRAIN_SPEED_MULT: f32 = 0.35;
+pub const SOLDIER_UPKEEP_PER_SEC: f32 = 0.08;
 
 // --- Population Cap ---
 
@@ -41,6 +45,13 @@ pub const SOLDIER_ATTACK_RANGE: f32 = 12.0;
 pub const SOLDIER_ATTACK_COOLDOWN: f32 = 0.80;
 pub const SOLDIER_AGGRO_RADIUS: f32 = 76.0;
 pub const UNSUPPLIED_DAMAGE_MULTIPLIER: f32 = 0.75;
+pub const UNSUPPLIED_SIEGE_MULTIPLIER: f32 = 0.50;
+pub const SUPPLY_RESERVE_MAX_SEC: f32 = 8.0;
+pub const SUPPLY_RESERVE_REFILL_RATE: f32 = 2.0;
+pub const STARVING_DAMAGE_MULTIPLIER: f32 = 0.60;
+pub const STARVING_MOVE_SPEED_MULT: f32 = 0.75;
+pub const STARVING_SIEGE_MULTIPLIER: f32 = 0.25;
+pub const STARVING_ATTRITION_HP_PER_SEC: f32 = 2.0;
 pub const MAX_CHASE_DISTANCE: f32 = 96.0;
 pub const HOLD_MARCH_AGGRO_RADIUS: f32 = 26.0;
 pub const HOLD_MARCH_DROP_RADIUS: f32 = 30.0;
@@ -66,6 +77,7 @@ pub const STRONGHOLD_CAPTURE_HP_RATIO: f32 = 0.30;
 pub const NEUTRAL_STRONGHOLD_HP: f32 = 60.0;
 pub const DEFAULT_STRONGHOLD_MAX_HP: f32 = 150.0;
 pub const CAPITAL_MAX_HP: f32 = 450.0;
+pub const UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT: f32 = 1.50;
 pub const CAPITULATION_REGION_RATIO: f32 = 0.15;
 pub const EXPANSION_OVER_NEUTRAL_RATIO: f32 = 1.0 / 3.0;
 
@@ -162,4 +174,4 @@ pub const RIVER_PROBABILITY: f32 = 0.70;
 pub const FOREST_BLOB_COUNT: usize = 20;
 pub const HILLS_BLOB_COUNT: usize = 14;
 pub const ROAD_EXTRA_EDGE_SHARE: f32 = 0.15;
-pub const MINE_RATIO: f32 = 0.42;
+pub const MINE_RATIO: f32 = 0.28;

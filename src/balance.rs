@@ -12,11 +12,13 @@ pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const ROAD_BUILD_TIME_SEC: f32 = 5.0;
 pub const PORT_BUILD_COST: f32 = 150.0;
 pub const PORT_BUILD_TIME_SEC: f32 = 24.0;
+pub const PORT_RAZED_ON_CAPTURE: bool = true;
 pub const FORT_BUILD_COST: f32 = 180.0;
 pub const FORT_BUILD_TIME_SEC: f32 = 28.0;
 pub const FORT_UPKEEP_PER_SEC: f32 = 1.5;
 pub const FORT_MAX_PER_NATION: usize = 3;
 pub const FORT_MIN_HOP_DISTANCE: u32 = 2;
+pub const FORT_RAZED_ON_CAPTURE: bool = true;
 /// Soldier auto-training speed multiplier while an active build timer is counting down.
 /// Saving Gold for a queued build still pauses training 100%; set to 0.0 for full pause during construction.
 pub const BUILD_ACTIVE_TRAIN_SPEED_MULT: f32 = 0.35;

@@ -1,7 +1,8 @@
 use coffeebean::toolkit::prelude::EventQueue;
 
 use crate::balance::{
-    CAPITULATION_REGION_RATIO, EXPANSION_OVER_NEUTRAL_RATIO, NEUTRAL_STRONGHOLD_HP,
+    CAPITULATION_REGION_RATIO, EXPANSION_OVER_NEUTRAL_RATIO, FORT_RAZED_ON_CAPTURE,
+    NEUTRAL_STRONGHOLD_HP, PORT_RAZED_ON_CAPTURE,
 };
 use crate::map::grid::{FactionId, MapGrid, RegionKind};
 use crate::sim::army::{NationState, recompute_army_supply};
@@ -31,7 +32,17 @@ fn eliminate_nation(
         if region.owner == Some(faction) {
             region.owner = None;
             region.supplied = false;
-            region.fort = false;
+            if region.kind == RegionKind::Capital {
+                region.kind = RegionKind::Standard;
+            }
+            if FORT_RAZED_ON_CAPTURE {
+                region.fort = false;
+            }
+            if PORT_RAZED_ON_CAPTURE
+                && let Some(ref mut port) = region.port
+            {
+                port.built = false;
+            }
             region.mine_ramp = 0.0;
             region.stronghold_max_hp = NEUTRAL_STRONGHOLD_HP;
             region.stronghold_hp = NEUTRAL_STRONGHOLD_HP;
@@ -216,5 +227,55 @@ mod tests {
             !nations[2].alive,
             "AI nation with 0 mines and <15% map should still capitulate"
         );
+    }
+
+    #[test]
+    fn test_capitulation_downgrades_capital_and_razes_abandoned_ports() {
+        let mut map = generate_map(55);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut events = EventQueue::new();
+
+        let f2_cap = nations[2].capital_region;
+        let port_rid = map
+            .regions
+            .iter()
+            .find(|r| r.id != f2_cap && r.kind != RegionKind::Capital && r.kind != RegionKind::Mine && r.port.is_some())
+            .expect("map has a coastal non-mine non-capital port region")
+            .id;
+        map.region_mut(port_rid).owner = Some(FactionId(2));
+        assert_eq!(map.build_port_for_region(port_rid), 1);
+        assert!(map.region(port_rid).port.unwrap().built);
+
+        for r in &mut map.regions {
+            if r.id != f2_cap && r.id != port_rid && r.owner.is_none() {
+                r.owner = Some(FactionId(0));
+            }
+        }
+
+        check_eliminations(
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut events,
+            Some(FactionId(0)),
+        );
+        assert!(!nations[2].alive);
+        assert_eq!(map.region(f2_cap).owner, None);
+        assert_eq!(
+            map.region(f2_cap).kind,
+            RegionKind::Standard,
+            "abandoned capital of capitulated nation must downgrade to Standard"
+        );
+        let abandoned_port = map
+            .region(port_rid)
+            .port
+            .expect("coastal PortSite must persist");
+        assert_eq!(
+            abandoned_port.built,
+            !PORT_RAZED_ON_CAPTURE,
+            "abandoned built port must be razed when PORT_RAZED_ON_CAPTURE is enabled"
+        );
+        pools.audit_no_leaks();
     }
 }

@@ -11,7 +11,7 @@ pub const TRAIN_INTERVAL_SEC: f32 = 0.45;
 pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const ROAD_BUILD_TIME_SEC: f32 = 5.0;
 pub const PORT_BUILD_COST: f32 = 150.0;
-pub const PORT_BUILD_TIME_SEC: f32 = 60.0;
+pub const PORT_BUILD_TIME_SEC: f32 = 24.0;
 /// Soldier auto-training speed multiplier while an active build timer is counting down.
 /// Saving Gold for a queued build still pauses training 100%; set to 0.0 for full pause during construction.
 pub const BUILD_ACTIVE_TRAIN_SPEED_MULT: f32 = 0.35;

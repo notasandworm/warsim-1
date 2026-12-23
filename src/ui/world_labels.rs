@@ -103,63 +103,55 @@ fn draw_reinforce_badge(
         2 => "++",
         _ => "+++",
     };
-    let font_size = ui.font(11.0);
+    let font_size = ui.font(11.5);
     let dims = fonts.measure_text(plus_text, font_size);
     let heart_sz = ui.px(9.5);
-    let gap = ui.px(3.0);
-    let pad_x = ui.px(5.0);
-    let pad_y = ui.px(2.0);
-    let pill_w = (heart_sz + gap + dims.width + pad_x * 2.0).round();
-    let pill_h = (font_size + pad_y * 2.0).max(ui.px(14.0)).round();
-    let pill_rect = Rect::new(
-        (bottom_center.x - pill_w * 0.5).round(),
-        (bottom_center.y - pill_h).round(),
-        pill_w,
-        pill_h,
-    );
+    let gap = ui.px(2.5);
+    let total_w = (heart_sz + gap + dims.width).round();
+    let total_h = (font_size + ui.px(2.0)).max(ui.px(13.0)).round();
+    let badge_x = (bottom_center.x - total_w * 0.5).round();
+    let badge_y = (bottom_center.y - total_h).round();
 
-    let border_color = if contested {
-        Color::from_rgba(232, 186, 86, 255)
-    } else {
-        Color::from_rgba(88, 224, 124, 255)
-    };
-    draw_panel(
-        pill_rect,
-        &PanelStyle {
-            bg_color: Color::from_rgba(14, 22, 18, 232),
-            border_color,
-            border_thickness: 1.25,
-            shadow_offset: vec2(1.0, 1.0),
-            shadow_color: Color::from_rgba(0, 0, 0, 150),
-            decor: FrameDecor::Plain,
-        },
-    );
-
-    // Draw procedural green heart.
+    let shadow_color = Color::from_rgba(10, 14, 12, 210);
     let heart_color = Color::from_rgba(88, 224, 124, 255);
-    let hx = pill_rect.x + pad_x + heart_sz * 0.5;
-    let hy = pill_rect.y + pill_rect.h * 0.5;
-    let r = heart_sz * 0.44;
-    draw_circle(hx - r * 0.50, hy - r * 0.25, r * 0.58, heart_color);
-    draw_circle(hx + r * 0.50, hy - r * 0.25, r * 0.58, heart_color);
-    draw_triangle(
-        vec2(hx - r * 1.04, hy - r * 0.06),
-        vec2(hx + r * 1.04, hy - r * 0.06),
-        vec2(hx, hy + r * 1.04),
-        heart_color,
-    );
+    let plus_color = if contested {
+        Color::from_rgba(240, 194, 88, 255)
+    } else {
+        Color::from_rgba(220, 255, 228, 255)
+    };
 
-    let text_x = pill_rect.x + pad_x + heart_sz + gap;
+    // Draw procedural borderless green heart with a 1px dark drop-shadow.
+    let hx = badge_x + heart_sz * 0.5;
+    let hy = badge_y + total_h * 0.5;
+    let r = heart_sz * 0.44;
+    let draw_heart = |ox: f32, oy: f32, col: Color| {
+        draw_circle(hx + ox - r * 0.50, hy + oy - r * 0.25, r * 0.58, col);
+        draw_circle(hx + ox + r * 0.50, hy + oy - r * 0.25, r * 0.58, col);
+        draw_triangle(
+            vec2(hx + ox - r * 1.04, hy + oy - r * 0.06),
+            vec2(hx + ox + r * 1.04, hy + oy - r * 0.06),
+            vec2(hx + ox, hy + oy + r * 1.04),
+            col,
+        );
+    };
+    draw_heart(1.0, 1.0, shadow_color);
+    draw_heart(0.0, 0.0, heart_color);
+
+    let text_x = badge_x + heart_sz + gap;
+    let text_w = (dims.width + ui.px(4.0)).max(ui.px(8.0));
     draw_ui_text_in_rect(
         plus_text,
-        Rect::new(
-            text_x,
-            pill_rect.y,
-            (pill_rect.x + pill_rect.w - pad_x - text_x).max(ui.px(8.0)),
-            pill_rect.h,
-        ),
+        Rect::new(text_x + 1.0, badge_y + 1.0, text_w, total_h),
         font_size,
-        Color::from_rgba(220, 255, 228, 255),
+        shadow_color,
+        TextAlign::Left,
+        Some(fonts),
+    );
+    draw_ui_text_in_rect(
+        plus_text,
+        Rect::new(text_x, badge_y, text_w, total_h),
+        font_size,
+        plus_color,
         TextAlign::Left,
         Some(fonts),
     );

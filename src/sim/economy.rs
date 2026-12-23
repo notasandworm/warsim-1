@@ -13,33 +13,58 @@ pub use crate::balance::{
     POP_CAP_SOFT_MAX, SOLDIER_UPKEEP_PER_SEC, TRAIN_INTERVAL_SEC,
 };
 
+fn sample_passable_ring_in_region(
+    map: &MapGrid,
+    region_id: RegionId,
+    center: Vec2,
+    min_radius: f32,
+    max_radius: f32,
+    attempts: usize,
+    rng: &mut SimpleRng,
+) -> Option<Vec2> {
+    for _ in 0..attempts {
+        let angle = rng.gen_range_f32(0.0, std::f32::consts::TAU);
+        let radius = rng.gen_range_f32(min_radius, max_radius);
+        let candidate = center + vec2(angle.cos() * radius, angle.sin() * radius);
+        if let Some((cx, cy)) = map.world_to_cell(candidate)
+            && map.cell(cx, cy).is_passable()
+            && map.cell(cx, cy).region_id == Some(region_id)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn pick_passable_spawn_pos_in_region(
     map: &MapGrid,
     region_id: RegionId,
     anchor: Vec2,
     rng: &mut SimpleRng,
 ) -> Vec2 {
-    for _ in 0..10 {
-        let angle = rng.gen_range_f32(0.0, std::f32::consts::TAU);
-        let radius = rng.gen_range_f32(8.0, 24.0);
-        let candidate = anchor + vec2(angle.cos() * radius, angle.sin() * radius);
-        if let Some((cx, cy)) = map.world_to_cell(candidate)
+    let hub = map.region(region_id).center_world;
+    // When the Banner stands away from the province Stronghold, levy fresh squads from
+    // around the Stronghold so they visibly march out to reinforce the Banner.
+    if anchor.distance(hub) > 36.0 {
+        if let Some(pos) = sample_passable_ring_in_region(map, region_id, hub, 14.0, 32.0, 12, rng)
+        {
+            return pos;
+        }
+        if let Some((cx, cy)) = map.world_to_cell(hub)
             && map.cell(cx, cy).is_passable()
             && map.cell(cx, cy).region_id == Some(region_id)
         {
-            return candidate;
+            return hub;
         }
     }
-    let reg_center = map.region(region_id).center_world;
-    for _ in 0..6 {
-        let angle = rng.gen_range_f32(0.0, std::f32::consts::TAU);
-        let radius = rng.gen_range_f32(4.0, 14.0);
-        let candidate = reg_center + vec2(angle.cos() * radius, angle.sin() * radius);
-        if let Some((cx, cy)) = map.world_to_cell(candidate)
-            && map.cell(cx, cy).is_passable()
-            && map.cell(cx, cy).region_id == Some(region_id)
+
+    // When the Banner stands on or near the Stronghold, levy from a wider ring inside
+    // the same region so fresh squads march in instead of popping directly on the pin.
+    for (min_r, max_r, attempts) in [(40.0, 72.0, 14), (24.0, 40.0, 10), (8.0, 24.0, 8)] {
+        if let Some(pos) =
+            sample_passable_ring_in_region(map, region_id, anchor, min_r, max_r, attempts, rng)
         {
-            return candidate;
+            return pos;
         }
     }
     if let Some((cx, cy)) = map.world_to_cell(anchor)
@@ -48,7 +73,7 @@ fn pick_passable_spawn_pos_in_region(
     {
         return anchor;
     }
-    reg_center
+    hub
 }
 
 /// Chooses which Army receives field reinforcements: picks the eligible Army (`can_reinforce()`
@@ -1040,5 +1065,60 @@ mod tests {
         assert_eq!(nations[0].armies[1].current, 12);
         assert_eq!(nations[0].pop_used, 37);
         assert!(!crate::sim::army::is_army_actively_reinforcing(&nations[0], 0));
+    }
+
+    #[test]
+    fn test_reinforce_spawn_emerges_from_hub_or_outer_ring_inside_region() {
+        let mut map = generate_map(42);
+        let mut rng = SimpleRng::new(99);
+        let cap = map
+            .regions
+            .iter()
+            .find(|r| r.kind == RegionKind::Capital)
+            .expect("map has capital")
+            .id;
+        map.recompute_supply();
+        let hub = map.region(cap).center_world;
+
+        // 1) When Banner sits on Stronghold, spawns stay strictly passable inside `cap`
+        //    and emerge away from the Banner pin (outer ring when space permits).
+        let mut outer_hits = 0usize;
+        for _ in 0..20 {
+            let pos = pick_passable_spawn_pos_in_region(&map, cap, hub, &mut rng);
+            let cell = map.world_to_cell(pos).expect("spawn inside map bounds");
+            assert!(map.cell(cell.0, cell.1).is_passable());
+            assert_eq!(map.cell(cell.0, cell.1).region_id, Some(cap));
+            if pos.distance(hub) >= 24.0 {
+                outer_hits += 1;
+            }
+        }
+        assert!(
+            outer_hits > 0,
+            "spawns around stronghold Banner should emerge in outer ring"
+        );
+
+        // 2) When Banner stands >36px away inside the same region, fresh spawns emerge near the Stronghold hub.
+        let far_anchor = (0..map.height)
+            .flat_map(|y| (0..map.width).map(move |x| (x, y)))
+            .filter_map(|(x, y)| {
+                let c = map.cell(x, y);
+                if c.region_id == Some(cap) && c.is_passable() {
+                    let w = map.cell_to_world_center(x, y);
+                    (w.distance(hub) > 40.0).then_some(w)
+                } else {
+                    None
+                }
+            })
+            .next()
+            .expect("capital has passable cell >40px from hub");
+        let spawned = pick_passable_spawn_pos_in_region(&map, cap, far_anchor, &mut rng);
+        let sc = map.world_to_cell(spawned).expect("spawn inside map");
+        assert!(map.cell(sc.0, sc.1).is_passable());
+        assert_eq!(map.cell(sc.0, sc.1).region_id, Some(cap));
+        assert!(
+            spawned.distance(hub) <= 34.0,
+            "when Banner is away from Stronghold, levied squad should spawn near Stronghold (dist={})",
+            spawned.distance(hub)
+        );
     }
 }

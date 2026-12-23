@@ -1,9 +1,11 @@
 use coffeebean::toolkit::prelude::{Rect, Vec2, vec2};
 
 use crate::balance::{
-    CHASE_ENGAGE_TIMEOUT, CHASE_ORIGIN_LEASH, HOLD_DEFEND_AGGRO_RADIUS, HOLD_DEFEND_LEASH_RADIUS,
+    BANNER_HOLD_RADIUS, BANNER_SETTLE_RADIUS, BANNER_SETTLE_SPEED_MULT, CHASE_ENGAGE_TIMEOUT,
+    CHASE_ORIGIN_LEASH, HOLD_DEFEND_AGGRO_RADIUS, HOLD_DEFEND_LEASH_RADIUS,
     HOLD_MARCH_AGGRO_RADIUS, HOLD_MARCH_DROP_RADIUS, MAX_CHASE_DISTANCE,
-    UNSUPPLIED_DAMAGE_MULTIPLIER,
+    MELEE_DISENGAGE_RANGE_MULT, SEPARATION_DIAMETER, SEPARATION_PUSH_STRENGTH,
+    TARGET_ACQUIRE_STRIDE_TICKS, UNSUPPLIED_DAMAGE_MULTIPLIER,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{MapGrid, Terrain};
@@ -16,9 +18,6 @@ use crate::sim::ecs::{
     ArmyLink, CombatState, SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE,
     SOLDIER_ATTACK_RANGE, SOLDIER_MOVE_SPEED, UnitPools,
 };
-
-const SEPARATION_DIAMETER: f32 = 7.0;
-const BANNER_HOLD_RADIUS: f32 = 42.0;
 
 pub(crate) fn is_passable_world(map: &MapGrid, pos: Vec2) -> bool {
     match map.world_to_cell(pos) {
@@ -196,7 +195,8 @@ pub fn step_micro_ai(
         // Staggered target acquisition (every 10 ticks per entity slot).
         let should_acquire = !army_disengaging
             && state == CombatState::Marching
-            && (combat.tick % 10 == (id.index as u64 % 10));
+            && (combat.tick % TARGET_ACQUIRE_STRIDE_TICKS
+                == (id.index as u64 % TARGET_ACQUIRE_STRIDE_TICKS));
         if should_acquire {
             let at_banner =
                 pos.distance_squared(anchor_pos) <= BANNER_HOLD_RADIUS * BANNER_HOLD_RADIUS;
@@ -280,8 +280,8 @@ pub fn step_micro_ai(
                         Vec2::ZERO
                     };
                     desired_vel = dir * speed;
-                } else if flow_reachable && dist > 12.0 {
-                    desired_vel = to_anchor.normalize_or_zero() * (speed * 0.35);
+                } else if flow_reachable && dist > BANNER_SETTLE_RADIUS {
+                    desired_vel = to_anchor.normalize_or_zero() * (speed * BANNER_SETTLE_SPEED_MULT);
                 }
             }
             CombatState::Engaging(target) => {
@@ -304,7 +304,7 @@ pub fn step_micro_ai(
                 if let Some(&tpos) = pools.positions.get(target) {
                     let to_target = tpos - pos;
                     let dist = to_target.length();
-                    if dist > range * 1.25 {
+                    if dist > range * MELEE_DISENGAGE_RANGE_MULT {
                         state = CombatState::Engaging(target);
                         pools.engage_origins.insert(id, pos);
                         pools.engage_timers.insert(id, 0.0);
@@ -366,7 +366,7 @@ pub fn step_micro_ai(
             if dist_sq > 0.001 && dist_sq < SEPARATION_DIAMETER * SEPARATION_DIAMETER {
                 let dist = dist_sq.sqrt();
                 let push = (SEPARATION_DIAMETER - dist) / SEPARATION_DIAMETER;
-                sep += (diff / dist) * push * 42.0;
+                sep += (diff / dist) * push * SEPARATION_PUSH_STRENGTH;
             }
         }
 

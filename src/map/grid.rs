@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use coffeebean::toolkit::prelude::{Color, Vec2, vec2};
 
+pub use crate::balance::BRIDGE_WIDTH_CELLS;
 use crate::balance::MINE_RATIO;
 use crate::config::{FACTION_STYLES, MapSize, MatchSettings};
 pub use crate::map::types_terrain::{
@@ -10,7 +11,6 @@ pub use crate::map::types_terrain::{
 };
 
 pub const CELL_SIZE: f32 = 12.0;
-pub const BRIDGE_WIDTH_CELLS: usize = 5;
 
 pub type RegionId = u16;
 pub type LandmassId = u16;

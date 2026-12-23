@@ -1,7 +1,9 @@
 use coffeebean::toolkit::prelude::{EntityId, SimpleRng, Vec2, vec2};
 
 use crate::map::grid::{CELL_SIZE, MapGrid, RegionKind};
-use crate::sim::army::{BuildOrder, NationState, recompute_army_supply, recount_rosters};
+use crate::sim::army::{
+    ActiveBuild, BuildOrder, NationState, recompute_army_supply, recount_rosters,
+};
 use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SQUAD_SIZE, UnitPools};
 
 pub use crate::balance::{
@@ -66,6 +68,13 @@ pub fn pick_reinforce_link(nation: &NationState) -> ArmyLink {
     }
 }
 
+fn is_order_valid(map: &MapGrid, faction: crate::map::grid::FactionId, order: BuildOrder) -> bool {
+    match order {
+        BuildOrder::Road(rid) => map.is_road_buildable(rid, faction),
+        BuildOrder::Port(rid) => map.is_port_buildable(rid, faction),
+    }
+}
+
 /// Updates Mine income ramp-up, Population Cap, Gold income, queued road paving,
 /// and Capital auto-training. Returns `true` if any queued road was paved this tick.
 pub fn update_economy(
@@ -127,47 +136,71 @@ pub fn update_economy(
 
     for nation in nations.iter_mut() {
         if !nation.alive {
+            nation.active_build = None;
             nation.build_queue.clear();
             continue;
         }
 
-        // Prune queued orders whose region lost ownership, supply, or buildability.
+        // Prune active/queued orders whose region lost ownership, supply, or buildability.
+        // Active builds that become invalid forfeit their already-paid Gold.
         let faction = nation.faction;
-        nation.build_queue.retain(|&order| match order {
-            BuildOrder::Road(rid) => map.is_road_buildable(rid, faction),
-            BuildOrder::Port(rid) => map.is_port_buildable(rid, faction),
-        });
+        if let Some(ab) = nation.active_build
+            && !is_order_valid(map, faction, ab.order)
+        {
+            nation.active_build = None;
+        }
+        nation
+            .build_queue
+            .retain(|&order| is_order_valid(map, faction, order));
 
-        // Process queued orders in strict FIFO order before Soldier auto-training spends Gold.
-        while let Some(&order) = nation.build_queue.front() {
-            let cost = order.cost();
-            if nation.gold < cost {
-                break;
+        // Process queued orders in strict FIFO order with upfront payment and build timers.
+        let mut remaining_dt = dt;
+        loop {
+            if nation.active_build.is_none() {
+                let Some(&order) = nation.build_queue.front() else {
+                    break;
+                };
+                let cost = order.cost();
+                if nation.gold < cost {
+                    break;
+                }
+                nation.build_queue.pop_front();
+                if !is_order_valid(map, faction, order) {
+                    continue;
+                }
+                nation.gold -= cost;
+                let total_sec = order.build_time().max(0.0);
+                nation.active_build = Some(ActiveBuild {
+                    order,
+                    remaining_sec: total_sec,
+                    total_sec,
+                });
             }
-            match order {
-                BuildOrder::Road(rid) => {
-                    if !map.has_unbuilt_road(rid) {
-                        nation.build_queue.pop_front();
-                        continue;
+
+            let Some(ref mut ab) = nation.active_build else {
+                break;
+            };
+            let step = remaining_dt.min(ab.remaining_sec);
+            ab.remaining_sec -= step;
+            remaining_dt -= step;
+
+            if ab.remaining_sec <= 1e-6 {
+                let completed = nation.active_build.take().unwrap().order;
+                match completed {
+                    BuildOrder::Road(rid) => {
+                        if map.build_roads_for_region(rid) > 0 {
+                            any_built = true;
+                        }
                     }
-                    nation.gold -= cost;
-                    nation.build_queue.pop_front();
-                    if map.build_roads_for_region(rid) > 0 {
-                        any_built = true;
+                    BuildOrder::Port(rid) => {
+                        if map.build_port_for_region(rid) > 0 {
+                            any_built = true;
+                            any_port_built = true;
+                        }
                     }
                 }
-                BuildOrder::Port(rid) => {
-                    if !map.is_port_buildable(rid, faction) {
-                        nation.build_queue.pop_front();
-                        continue;
-                    }
-                    nation.gold -= cost;
-                    nation.build_queue.pop_front();
-                    if map.build_port_for_region(rid) > 0 {
-                        any_built = true;
-                        any_port_built = true;
-                    }
-                }
+            } else {
+                break;
             }
         }
 
@@ -198,8 +231,8 @@ pub fn update_economy(
             }
         }
 
-        // Pause Soldier auto-training while a queued order waits for Gold.
-        if !nation.build_queue.is_empty() {
+        // Pause Soldier auto-training while saving for or constructing a queued order.
+        if nation.has_pending_builds() {
             continue;
         }
 
@@ -290,7 +323,8 @@ mod tests {
         map.region_mut(mine_id).supplied = true;
         update_economy(5.0, &mut map, &mut nations, &mut pools, &mut rng);
         assert!((map.region(mine_id).mine_ramp - 0.5).abs() < 1e-3);
-        assert!(nations[0].last_income_per_sec > BASE_CAPITAL_GOLD_PER_SEC + 3.0);
+        let expected_income = BASE_CAPITAL_GOLD_PER_SEC + MINE_MAX_GOLD_PER_SEC * 0.5;
+        assert!((nations[0].last_income_per_sec - expected_income).abs() < 0.1);
 
         // Move both Armies to an unreachable (unsupplied) neutral/enemy region -> recruits go to Reserve.
         let cap = nations[0].capital_region;
@@ -382,6 +416,9 @@ mod tests {
 
     #[test]
     fn test_road_queue_pauses_training_then_paves_and_resumes() {
+        use crate::balance::ROAD_BUILD_TIME_SEC;
+        use crate::map::grid::ROAD_BUILD_COST;
+
         let mut map = generate_map(1337);
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
@@ -415,25 +452,49 @@ mod tests {
         assert_eq!(
             f0_count(&pools),
             units_before,
-            "auto-training should pause for queued road"
+            "auto-training should pause while saving for queued road"
         );
         assert!(nations[0].is_road_queued(target_rid));
+        assert!(nations[0].active_build.is_none());
 
-        // Once Gold crosses 40g, the road paves, queue clears, and flow fields mark dirty.
-        nations[0].gold = crate::map::grid::ROAD_BUILD_COST;
-        let built_now = update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
+        // Once Gold crosses ROAD_BUILD_COST, Gold is deducted upfront and build timer starts,
+        // keeping auto-training paused even if extra Gold is available.
+        nations[0].gold = ROAD_BUILD_COST + 50.0;
+        let half_dt = ROAD_BUILD_TIME_SEC * 0.5;
+        let built_mid = update_economy(half_dt, &mut map, &mut nations, &mut pools, &mut rng);
+        assert!(!built_mid);
+        assert!(nations[0].active_build.is_some());
+        assert!(map.has_unbuilt_road(target_rid));
+        assert!(
+            nations[0].gold < ROAD_BUILD_COST + 50.0,
+            "gold should be deducted upfront when construction starts"
+        );
+        assert_eq!(
+            f0_count(&pools),
+            units_before,
+            "auto-training should remain paused during active construction timer"
+        );
+
+        // Completing the remaining build time paves the road, clears active_build, and sets flow_dirty.
+        let built_now = update_economy(
+            ROAD_BUILD_TIME_SEC - half_dt + 0.05,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng,
+        );
         assert!(built_now);
         assert!(!map.has_unbuilt_road(target_rid));
-        assert!(nations[0].build_queue.is_empty());
+        assert!(!nations[0].has_pending_builds());
         assert!(nations[0].armies[0].flow_dirty);
 
         // Next tick with enough Gold resumes Soldier auto-training for faction 0.
-        nations[0].gold = 20.0;
+        nations[0].gold = 30.0;
         nations[0].train_cooldown = 0.0;
         update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
         assert!(
             f0_count(&pools) > units_before,
-            "auto-training should resume after road is paved"
+            "auto-training should resume after road construction completes"
         );
     }
 
@@ -470,11 +531,98 @@ mod tests {
         map.region_mut(r1).owner = Some(FactionId(1));
         let built = update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
         assert!(!built);
-        assert!(nations[0].build_queue.is_empty());
+        assert!(!nations[0].has_pending_builds());
+    }
+
+    #[test]
+    fn test_active_build_manual_cancel_refunds_and_capture_forfeits_gold() {
+        use crate::balance::{PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC};
+        use crate::map::grid::{PORT_BUILD_COST, ROAD_BUILD_COST};
+
+        let mut map = generate_map(1337);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut rng = SimpleRng::new(9);
+
+        let road_rid = map
+            .regions
+            .iter()
+            .find(|r| r.kind == RegionKind::Standard && map.has_unbuilt_road(r.id))
+            .expect("map has unbuilt standard road region")
+            .id;
+        let port_rid = map
+            .regions
+            .iter()
+            .find(|r| r.kind == RegionKind::Standard && r.id != road_rid && r.port.is_some())
+            .expect("map has standard coastal port site")
+            .id;
+
+        map.region_mut(road_rid).owner = Some(FactionId(0));
+        map.region_mut(road_rid).supplied = true;
+        map.region_mut(port_rid).owner = Some(FactionId(0));
+        map.region_mut(port_rid).supplied = true;
+
+        // Keep income isolated to verify exact Gold deduction, refund, and forfeiture.
+        let cap_rid = nations[0].capital_region;
+        map.region_mut(cap_rid).owner = None;
+        nations[0].gold = ROAD_BUILD_COST;
+        assert!(nations[0].toggle_road_queue(road_rid));
+
+        // Start active road construction: upfront Gold deducted.
+        update_economy(
+            ROAD_BUILD_TIME_SEC * 0.4,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng,
+        );
+        assert!(nations[0].active_build.is_some());
+        assert!((nations[0].gold - 0.0).abs() < 1e-3);
+
+        // Manual cancel via toggle refunds 100% Gold and clears active build.
+        assert!(!nations[0].toggle_road_queue(road_rid));
+        assert!(nations[0].active_build.is_none());
+        assert!((nations[0].gold - ROAD_BUILD_COST).abs() < 1e-3);
+
+        // Start active port construction, then test cancel_front_build_order refund.
+        nations[0].gold = PORT_BUILD_COST;
+        assert!(nations[0].toggle_port_queue(port_rid));
+        update_economy(
+            PORT_BUILD_TIME_SEC * 0.3,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng,
+        );
+        assert!(nations[0].active_build.is_some());
+        assert!((nations[0].gold - 0.0).abs() < 1e-3);
+        assert!(nations[0].cancel_front_build_order());
+        assert!(nations[0].active_build.is_none());
+        assert!((nations[0].gold - PORT_BUILD_COST).abs() < 1e-3);
+
+        // Re-start active road construction, then lose ownership -> active_build pruned & Gold forfeited.
+        nations[0].gold = ROAD_BUILD_COST;
+        assert!(nations[0].toggle_road_queue(road_rid));
+        update_economy(
+            ROAD_BUILD_TIME_SEC * 0.3,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng,
+        );
+        assert!(nations[0].active_build.is_some());
+        assert!((nations[0].gold - 0.0).abs() < 1e-3);
+
+        map.region_mut(road_rid).owner = Some(FactionId(1));
+        let built = update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
+        assert!(!built);
+        assert!(nations[0].active_build.is_none());
+        assert!((nations[0].gold - 0.0).abs() < 1e-3);
     }
 
     #[test]
     fn test_unified_build_queue_executes_road_then_port_fifo() {
+        use crate::balance::{PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC};
         use crate::map::r#gen::generate_map_with;
         use crate::map::grid::{MapArchetype, PORT_BUILD_COST, ROAD_BUILD_COST};
 
@@ -504,17 +652,35 @@ mod tests {
         assert!(nations[0].toggle_road_queue(road_rid));
         assert!(nations[0].toggle_port_queue(port_rid));
 
-        // With 45g, only the front Road (40g) builds; Port (60g) stays queued.
+        // With 45g, Road (40g) starts active build; Port (60g) stays queued.
         nations[0].gold = ROAD_BUILD_COST + 5.0;
         nations[0].armies[0].flow_dirty = false;
+        assert!(!update_economy(
+            ROAD_BUILD_TIME_SEC * 0.5,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng
+        ));
+        assert_eq!(
+            nations[0].active_build.map(|ab| ab.order),
+            Some(BuildOrder::Road(road_rid))
+        );
+        assert_eq!(
+            nations[0].build_queue.front(),
+            Some(&BuildOrder::Port(port_rid))
+        );
+
+        // Complete Road build timer; Port still waits for Gold.
         assert!(update_economy(
-            0.01,
+            ROAD_BUILD_TIME_SEC,
             &mut map,
             &mut nations,
             &mut pools,
             &mut rng
         ));
         assert!(!map.has_unbuilt_road(road_rid));
+        assert!(nations[0].active_build.is_none());
         assert!(map.is_port_buildable(port_rid, FactionId(0)));
         assert_eq!(
             nations[0].build_queue.front(),
@@ -522,11 +688,22 @@ mod tests {
         );
         assert!(nations[0].armies[0].flow_dirty);
 
-        // Once Gold reaches 60g, the Port builds even while unsupplied.
+        // Once Gold reaches 60g, the Port starts and completes after PORT_BUILD_TIME_SEC even while unsupplied.
         nations[0].gold = PORT_BUILD_COST;
         nations[0].armies[0].flow_dirty = false;
+        assert!(!update_economy(
+            PORT_BUILD_TIME_SEC * 0.5,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut rng
+        ));
+        assert_eq!(
+            nations[0].active_build.map(|ab| ab.order),
+            Some(BuildOrder::Port(port_rid))
+        );
         assert!(update_economy(
-            0.01,
+            PORT_BUILD_TIME_SEC,
             &mut map,
             &mut nations,
             &mut pools,
@@ -534,7 +711,7 @@ mod tests {
         ));
         assert!(!map.is_port_buildable(port_rid, FactionId(0)));
         assert!(map.region(port_rid).port.is_some_and(|p| p.built));
-        assert!(nations[0].build_queue.is_empty());
+        assert!(!nations[0].has_pending_builds());
         assert!(nations[0].armies[0].flow_dirty);
     }
 }

@@ -1,55 +1,19 @@
-//! Single source of truth for base terrain types, tile overlays, and tuning constants.
+//! Terrain types, tile overlays, and property resolution.
 //!
-//! Gameplay model:
-//! - Every map cell has a base `Terrain` and an optional `TileOverlay`.
-//! - `effective_props` starts from the base `Terrain` and overrides individual fields
-//!   wherever the `TileOverlay` specifies `Some(...)`.
-//! - This lets a `Road` through a `Forest` override speed/path cost while preserving
-//!   the Forest's defensive cover, and lets a `Bridge` override passability over a `River`.
+//! Tuning constants are centralized in `crate::balance` and re-exported here
+//! for backward-compatible module imports.
 
-// --- Base Terrain Tuning Constants ---
-
-pub const PLAINS_PATH_COST: u32 = 10;
-pub const PLAINS_MOVE_SPEED_MULT: f32 = 1.0;
-pub const PLAINS_DAMAGE_DEALT_MULT: f32 = 1.0;
-pub const PLAINS_DAMAGE_TAKEN_MULT: f32 = 1.0;
-
-pub const FOREST_PATH_COST: u32 = 14;
-pub const FOREST_MOVE_SPEED_MULT: f32 = 0.75;
-pub const FOREST_DAMAGE_DEALT_MULT: f32 = 1.0;
-pub const FOREST_DAMAGE_TAKEN_MULT: f32 = 0.80;
-
-pub const HILLS_PATH_COST: u32 = 13;
-pub const HILLS_MOVE_SPEED_MULT: f32 = 0.80;
-pub const HILLS_DAMAGE_DEALT_MULT: f32 = 1.20;
-pub const HILLS_DAMAGE_TAKEN_MULT: f32 = 1.0;
-
-pub const IMPASSABLE_PATH_COST: u32 = u32::MAX;
-pub const IMPASSABLE_MOVE_SPEED_MULT: f32 = 0.0;
-
-// --- Tile Overlay Tuning Constants ---
-
-pub const ROAD_PATH_COST: u32 = 7;
-pub const ROAD_MOVE_SPEED_MULT: f32 = 1.30;
-pub const ROAD_BUILD_COST: f32 = 40.0;
-
-pub const BRIDGE_PATH_COST: u32 = 10;
-pub const BRIDGE_MOVE_SPEED_MULT: f32 = 1.0;
-
-// --- Naval & Disembark Tuning Constants ---
-
-pub const PORT_BUILD_COST: f32 = 60.0;
-pub const SHALLOW_WATER_PATH_COST: u32 = 26;
-pub const SHALLOW_WATER_MOVE_SPEED_MULT: f32 = 0.55;
-pub const DEEP_WATER_PATH_COST: u32 = 36;
-pub const DEEP_WATER_MOVE_SPEED_MULT: f32 = 0.50;
-pub const WATER_DAMAGE_DEALT_MULT: f32 = 0.40;
-pub const WATER_DAMAGE_TAKEN_MULT: f32 = 1.60;
-
-pub const DISEMBARK_DEBUFF_DURATION: f32 = 3.5;
-pub const DISEMBARK_MOVE_SPEED_MULT: f32 = 0.75;
-pub const DISEMBARK_DAMAGE_DEALT_MULT: f32 = 0.75;
-pub const DISEMBARK_DAMAGE_TAKEN_MULT: f32 = 1.35;
+pub use crate::balance::{
+    BRIDGE_MOVE_SPEED_MULT, BRIDGE_PATH_COST, DEEP_WATER_MOVE_SPEED_MULT, DEEP_WATER_PATH_COST,
+    DISEMBARK_DAMAGE_DEALT_MULT, DISEMBARK_DAMAGE_TAKEN_MULT, DISEMBARK_DEBUFF_DURATION,
+    DISEMBARK_MOVE_SPEED_MULT, FOREST_DAMAGE_DEALT_MULT, FOREST_DAMAGE_TAKEN_MULT,
+    FOREST_MOVE_SPEED_MULT, FOREST_PATH_COST, HILLS_DAMAGE_DEALT_MULT, HILLS_DAMAGE_TAKEN_MULT,
+    HILLS_MOVE_SPEED_MULT, HILLS_PATH_COST, IMPASSABLE_MOVE_SPEED_MULT, IMPASSABLE_PATH_COST,
+    PLAINS_DAMAGE_DEALT_MULT, PLAINS_DAMAGE_TAKEN_MULT, PLAINS_MOVE_SPEED_MULT, PLAINS_PATH_COST,
+    PORT_BUILD_COST, ROAD_BUILD_COST, ROAD_MOVE_SPEED_MULT, ROAD_PATH_COST,
+    SHALLOW_WATER_MOVE_SPEED_MULT, SHALLOW_WATER_PATH_COST, WATER_DAMAGE_DEALT_MULT,
+    WATER_DAMAGE_TAKEN_MULT,
+};
 
 /// Base ground layer stored on every map cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

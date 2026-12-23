@@ -9,9 +9,9 @@ use crate::map::grid::{
 use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
 
 pub use crate::balance::{
-    MOVE_DISENGAGE_DURATION, STARTING_ARMIES, STARTING_GOLD, STRONGHOLD_SNAP_RADIUS,
+    MOVE_DISENGAGE_DURATION, POP_CAP_BASE, POP_CAP_PER_REGION, PORT_BUILD_TIME_SEC,
+    ROAD_BUILD_TIME_SEC, SPLIT_PRESETS, STARTING_ARMIES, STARTING_GOLD, STRONGHOLD_SNAP_RADIUS,
 };
-pub const SPLIT_PRESETS: [u8; 5] = [100, 75, 50, 25, 0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmyStance {
@@ -57,11 +57,25 @@ impl BuildOrder {
         }
     }
 
+    pub const fn build_time(self) -> f32 {
+        match self {
+            BuildOrder::Road(_) => ROAD_BUILD_TIME_SEC,
+            BuildOrder::Port(_) => PORT_BUILD_TIME_SEC,
+        }
+    }
+
     pub const fn region_id(self) -> RegionId {
         match self {
             BuildOrder::Road(rid) | BuildOrder::Port(rid) => rid,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActiveBuild {
+    pub order: BuildOrder,
+    pub remaining_sec: f32,
+    pub total_sec: f32,
 }
 
 pub struct NationState {
@@ -76,22 +90,43 @@ pub struct NationState {
     pub split_a1_pct: u8,
     pub reserve: u16,
     pub train_cooldown: f32,
+    pub active_build: Option<ActiveBuild>,
     pub build_queue: VecDeque<BuildOrder>,
 }
 
 impl NationState {
-    pub fn is_order_queued(&self, order: BuildOrder) -> bool {
-        self.build_queue.contains(&order)
+    pub fn has_pending_builds(&self) -> bool {
+        self.active_build.is_some() || !self.build_queue.is_empty()
     }
 
-    /// Toggles `order` in the unified FIFO build queue. Returns `true` if queued, `false` if cancelled.
+    pub fn is_order_queued(&self, order: BuildOrder) -> bool {
+        self.active_build.is_some_and(|ab| ab.order == order) || self.build_queue.contains(&order)
+    }
+
+    /// Toggles `order` in the unified FIFO build queue. Cancelling an active build
+    /// refunds 100% of its Gold cost. Returns `true` if queued, `false` if cancelled.
     pub fn toggle_build_order(&mut self, order: BuildOrder) -> bool {
+        if self.active_build.is_some_and(|ab| ab.order == order) {
+            self.active_build = None;
+            self.gold += order.cost();
+            return false;
+        }
         if let Some(pos) = self.build_queue.iter().position(|&o| o == order) {
             self.build_queue.remove(pos);
             false
         } else {
             self.build_queue.push_back(order);
             true
+        }
+    }
+
+    /// Cancels the active build (refunding 100% Gold) or drops the front queued order.
+    pub fn cancel_front_build_order(&mut self) -> bool {
+        if let Some(ab) = self.active_build.take() {
+            self.gold += ab.order.cost();
+            true
+        } else {
+            self.build_queue.pop_front().is_some()
         }
     }
 
@@ -149,12 +184,13 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
             capital_region: cap_region,
             gold: STARTING_GOLD,
             last_income_per_sec: 0.0,
-            pop_cap: 80,
+            pop_cap: POP_CAP_BASE + POP_CAP_PER_REGION,
             pop_used: 0,
             armies,
             split_a1_pct: 100,
             reserve: 0,
             train_cooldown: 0.0,
+            active_build: None,
             build_queue: VecDeque::new(),
         });
     }
@@ -253,24 +289,33 @@ pub fn rebalance_armies(nation: &mut NationState, pools: &mut UnitPools) {
         return;
     }
 
-    let candidates: Vec<EntityId> = pools
+    let dst_pos = nation.armies[dst_idx].banner_world;
+    let mut candidates: Vec<(EntityId, bool, f32)> = pools
         .units
         .iter()
         .filter_map(|(id, unit)| {
             if unit.faction == nation.faction
                 && pools.army_links.get(id) == Some(&ArmyLink::Army(src_idx))
             {
-                Some(id)
+                let is_fighting =
+                    matches!(pools.combat_states.get(id), Some(CombatState::Fighting(_)));
+                let dist_sq = pools
+                    .positions
+                    .get(id)
+                    .map_or(f32::INFINITY, |p| p.distance_squared(dst_pos));
+                Some((id, is_fighting, dist_sq))
             } else {
                 None
             }
         })
-        .take(move_count)
         .collect();
+    candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
 
-    for id in candidates {
+    for (id, _, _) in candidates.into_iter().take(move_count) {
         pools.army_links.insert(id, ArmyLink::Army(dst_idx));
         pools.combat_states.insert(id, CombatState::Marching);
+        pools.engage_origins.remove(id);
+        pools.engage_timers.remove(id);
         nation.armies[src_idx].current = nation.armies[src_idx].current.saturating_sub(1);
         nation.armies[dst_idx].current = nation.armies[dst_idx].current.saturating_add(1);
     }
@@ -519,5 +564,56 @@ mod tests {
         recount_rosters(&mut nations, &pools);
         assert_eq!(nations[0].armies[0].current, 6);
         assert_eq!(nations[0].armies[1].current, 2);
+    }
+
+    #[test]
+    fn test_rebalance_prefers_non_fighting_closest_to_receiving_banner_and_clears_chase() {
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        nations[0].armies[0].banner_world = vec2(100.0, 100.0);
+        nations[0].armies[1].banner_world = vec2(500.0, 100.0);
+        nations[0].armies[1].supplied = true;
+
+        let enemy = pools.spawn_unit(FactionId(1), vec2(490.0, 100.0), ArmyLink::Army(0));
+
+        // 1) Fighting unit right next to Army 2's banner.
+        let fighting_near = pools.spawn_unit(FactionId(0), vec2(485.0, 100.0), ArmyLink::Army(0));
+        pools
+            .combat_states
+            .insert(fighting_near, CombatState::Fighting(enemy));
+
+        // 2) Non-fighting unit far from Army 2's banner.
+        let marching_far = pools.spawn_unit(FactionId(0), vec2(110.0, 100.0), ArmyLink::Army(0));
+        pools.engage_origins.insert(marching_far, vec2(110.0, 100.0));
+        pools.engage_timers.insert(marching_far, 1.2);
+
+        // 3) Non-fighting units near Army 2's banner (one Engaging with chase state).
+        let engaging_near = pools.spawn_unit(FactionId(0), vec2(430.0, 100.0), ArmyLink::Army(0));
+        pools
+            .combat_states
+            .insert(engaging_near, CombatState::Engaging(enemy));
+        pools.engage_origins.insert(engaging_near, vec2(420.0, 100.0));
+        pools.engage_timers.insert(engaging_near, 0.8);
+        let marching_near = pools.spawn_unit(FactionId(0), vec2(460.0, 100.0), ArmyLink::Army(0));
+
+        // 4 units in Army 0 -> split 50/50 moves 2 units to Army 1.
+        // Should pick marching_near (40px away, non-fighting) and engaging_near (70px away, non-fighting),
+        // leaving fighting_near in melee and marching_far behind.
+        set_force_split(&mut nations[0], 50, &mut pools);
+
+        assert_eq!(pools.army_links.get(marching_near), Some(&ArmyLink::Army(1)));
+        assert_eq!(pools.army_links.get(engaging_near), Some(&ArmyLink::Army(1)));
+        assert_eq!(pools.army_links.get(fighting_near), Some(&ArmyLink::Army(0)));
+        assert_eq!(pools.army_links.get(marching_far), Some(&ArmyLink::Army(0)));
+
+        // Reassigned engaging unit must be reset to Marching with chase tracking cleared.
+        assert_eq!(
+            pools.combat_states.get(engaging_near),
+            Some(&CombatState::Marching)
+        );
+        assert!(pools.engage_origins.get(engaging_near).is_none());
+        assert!(pools.engage_timers.get(engaging_near).is_none());
     }
 }

@@ -3,9 +3,8 @@ use std::collections::BinaryHeap;
 
 use coffeebean::toolkit::prelude::{Vec2, vec2};
 
+use crate::balance::WALL_ADJACENT_PENALTY;
 use crate::map::grid::{MapGrid, RegionId};
-
-const WALL_ADJACENT_PENALTY: u32 = 20;
 
 /// Dijkstra flow field over the `MapGrid` cell grid pointing toward a region's center.
 /// Uses per-cell weighted terrain `path_cost` plus a +20 penalty on cells adjacent to

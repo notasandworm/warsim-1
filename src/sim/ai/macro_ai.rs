@@ -3,9 +3,17 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::Timer;
 
 use crate::balance::{
-    AI_AMPHIBIOUS_PENALTY, AI_HOP_DISTANCE_WEIGHT, AI_SIEGE_COMMIT_BONUS,
-    AI_SUPPLY_CUTOFF_MAX_BONUS, AI_SUPPLY_CUTOFF_MINE_BONUS, AI_SUPPLY_CUTOFF_REGION_BONUS,
-    AI_TARGET_COMMIT_BONUS, AI_UNREACHABLE_HOPS, MOVE_DISENGAGE_DURATION,
+    AI_AMPHIBIOUS_PENALTY, AI_BASE_PERSONALITIES, AI_DEFEND_BORDER_BASE,
+    AI_DEFEND_BORDER_MINE_BONUS, AI_DEFEND_CAPITAL_BONUS, AI_DEFEND_ENEMY_UNIT_WEIGHT,
+    AI_DEFEND_MINE_BONUS, AI_DEFEND_THREAT_BASE, AI_ENEMY_CAPITAL_SCORE,
+    AI_ENEMY_MINE_AGGRO_WEIGHT, AI_ENEMY_MINE_GREED_WEIGHT, AI_ENEMY_STANDARD_SCORE,
+    AI_FALLBACK_MAX_UNITS, AI_FALLBACK_OUTNUMBER_RATIO, AI_HOP_DISTANCE_WEIGHT,
+    AI_NEUTRAL_CAPITAL_SCORE, AI_NEUTRAL_MINE_SCORE, AI_NEUTRAL_STANDARD_SCORE,
+    AI_OFFENSE_ENEMY_PENALTY, AI_OFFENSE_FRIENDLY_BONUS, AI_OPPORTUNISM_BONUS,
+    AI_PERSONALITY_JITTER, AI_PERSONALITY_MIN, AI_SIEGE_COMMIT_BONUS, AI_SIEGE_COMMIT_HP_RATIO,
+    AI_SPLIT_HEAVY_THREAT_ENEMIES, AI_SUPPLY_CUTOFF_MAX_BONUS, AI_SUPPLY_CUTOFF_MINE_BONUS,
+    AI_SUPPLY_CUTOFF_REGION_BONUS, AI_TARGET_COMMIT_BONUS, AI_TICK_INTERVALS, AI_UNREACHABLE_HOPS,
+    MOVE_DISENGAGE_DURATION,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{FactionId, MapGrid, RegionId, RegionKind};
@@ -32,28 +40,14 @@ pub struct MacroAiState {
     pub brains: Vec<AiBrain>,
 }
 
-const BASE_PERSONALITIES: [AiPersonality; 4] = [
+fn base_personality(index: usize) -> AiPersonality {
+    let (aggression, greed, opportunism) = AI_BASE_PERSONALITIES[index % AI_BASE_PERSONALITIES.len()];
     AiPersonality {
-        aggression: 1.05,
-        greed: 1.0,
-        opportunism: 1.0,
-    },
-    AiPersonality {
-        aggression: 1.25,
-        greed: 0.9,
-        opportunism: 1.15,
-    },
-    AiPersonality {
-        aggression: 0.9,
-        greed: 1.3,
-        opportunism: 1.05,
-    },
-    AiPersonality {
-        aggression: 1.0,
-        greed: 1.05,
-        opportunism: 1.3,
-    },
-];
+        aggression,
+        greed,
+        opportunism,
+    }
+}
 
 fn hash_jitter(seed: u64, faction_idx: usize, salt: u64) -> f32 {
     let mut x = seed
@@ -64,30 +58,31 @@ fn hash_jitter(seed: u64, faction_idx: usize, salt: u64) -> f32 {
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^= x >> 31;
     let unit = ((x >> 40) as f32) / ((1u32 << 24) as f32);
-    (unit * 2.0 - 1.0) * 0.1
+    (unit * 2.0 - 1.0) * AI_PERSONALITY_JITTER
 }
 
 impl MacroAiState {
     /// Initializes `nation_count` nation brains with staggered 1.55s..2.00s utility-scoring timers.
     /// Pass `Some(FactionId(0))` for normal play, or `None` for an all-AI skirmish.
     pub fn new(human_faction: Option<FactionId>, nation_count: usize, seed: u64) -> Self {
-        let intervals = [1.55f32, 1.70, 1.85, 2.00];
         let count = nation_count.min(MAX_FACTIONS);
 
         let brains = (0..count)
             .map(|i| {
                 let faction = FactionId(i as u8);
-                let interval = intervals[i % 4];
+                let interval = AI_TICK_INTERVALS[i % AI_TICK_INTERVALS.len()];
                 let mut timer = Timer::repeating(interval);
                 timer.elapsed = (0.15 + 0.40 * i as f32) % interval;
-                let base = BASE_PERSONALITIES[i % 4];
-                let personality = if i < 4 {
+                let base = base_personality(i);
+                let personality = if i < AI_BASE_PERSONALITIES.len() {
                     base
                 } else {
                     AiPersonality {
-                        aggression: (base.aggression + hash_jitter(seed, i, 1)).max(0.5),
-                        greed: (base.greed + hash_jitter(seed, i, 2)).max(0.5),
-                        opportunism: (base.opportunism + hash_jitter(seed, i, 3)).max(0.5),
+                        aggression: (base.aggression + hash_jitter(seed, i, 1))
+                            .max(AI_PERSONALITY_MIN),
+                        greed: (base.greed + hash_jitter(seed, i, 2)).max(AI_PERSONALITY_MIN),
+                        opportunism: (base.opportunism + hash_jitter(seed, i, 3))
+                            .max(AI_PERSONALITY_MIN),
                     }
                 };
                 AiBrain {
@@ -337,16 +332,16 @@ pub fn update_macro_ai(
 
                 let mut score = 0.0;
                 if enemy_units > 0.0 {
-                    score += 35.0 + enemy_units * 3.5;
+                    score += AI_DEFEND_THREAT_BASE + enemy_units * AI_DEFEND_ENEMY_UNIT_WEIGHT;
                     if region.kind == RegionKind::Capital {
-                        score += 65.0;
+                        score += AI_DEFEND_CAPITAL_BONUS;
                     } else if region.kind == RegionKind::Mine {
-                        score += 30.0 * p.greed;
+                        score += AI_DEFEND_MINE_BONUS * p.greed;
                     }
                 } else if is_border {
-                    score += 8.0;
+                    score += AI_DEFEND_BORDER_BASE;
                     if region.kind == RegionKind::Mine {
-                        score += 12.0 * p.greed;
+                        score += AI_DEFEND_BORDER_MINE_BONUS * p.greed;
                     }
                 }
                 candidates.push((rid, score));
@@ -367,18 +362,21 @@ pub fn update_macro_ai(
 
                 let mut score = match region.owner {
                     None => match region.kind {
-                        RegionKind::Mine => 48.0 * p.greed,
-                        RegionKind::Capital => 30.0,
-                        RegionKind::Standard => 28.0,
+                        RegionKind::Mine => AI_NEUTRAL_MINE_SCORE * p.greed,
+                        RegionKind::Capital => AI_NEUTRAL_CAPITAL_SCORE,
+                        RegionKind::Standard => AI_NEUTRAL_STANDARD_SCORE,
                     },
                     Some(enemy_faction) => {
                         let base = match region.kind {
-                            RegionKind::Capital => 56.0 * p.aggression,
-                            RegionKind::Mine => 42.0 * p.greed + 10.0 * p.aggression,
-                            RegionKind::Standard => 22.0 * p.aggression,
+                            RegionKind::Capital => AI_ENEMY_CAPITAL_SCORE * p.aggression,
+                            RegionKind::Mine => {
+                                AI_ENEMY_MINE_GREED_WEIGHT * p.greed
+                                    + AI_ENEMY_MINE_AGGRO_WEIGHT * p.aggression
+                            }
+                            RegionKind::Standard => AI_ENEMY_STANDARD_SCORE * p.aggression,
                         };
                         let opp_bonus = if fighting_third_party[enemy_faction.index()] {
-                            18.0 * p.opportunism
+                            AI_OPPORTUNISM_BONUS * p.opportunism
                         } else {
                             0.0
                         };
@@ -393,12 +391,12 @@ pub fn update_macro_ai(
                     // Land-first penalty so amphibious raids are opportunistic rather than constant.
                     score -= AI_AMPHIBIOUS_PENALTY;
                 }
-                score -= enemy_units * 1.4;
-                score += my_units * 0.6;
+                score -= enemy_units * AI_OFFENSE_ENEMY_PENALTY;
+                score += my_units * AI_OFFENSE_FRIENDLY_BONUS;
                 score -= dist * AI_HOP_DISTANCE_WEIGHT;
                 if cur_targets.contains(&rid) {
                     score += AI_TARGET_COMMIT_BONUS;
-                    if region.stronghold_hp < region.stronghold_max_hp * 0.95 {
+                    if region.stronghold_hp < region.stronghold_max_hp * AI_SIEGE_COMMIT_HP_RATIO {
                         score += AI_SIEGE_COMMIT_BONUS;
                     }
                 }
@@ -467,8 +465,8 @@ pub fn update_macro_ai(
 
                 if real_rid != my_cap
                     && my_here > 0
-                    && my_here < 6
-                    && enemy_here > my_here.saturating_mul(2)
+                    && my_here < AI_FALLBACK_MAX_UNITS
+                    && enemy_here > my_here.saturating_mul(AI_FALLBACK_OUTNUMBER_RATIO)
                 {
                     let fallback_rid = map
                         .navigable_neighbors(real_rid)
@@ -522,7 +520,7 @@ pub fn update_macro_ai(
             .sum();
         let desired_split = if army1_target == army2_target {
             100
-        } else if cap_enemy > 0 || target_enemy >= 12 {
+        } else if cap_enemy > 0 || target_enemy >= AI_SPLIT_HEAVY_THREAT_ENEMIES {
             75
         } else {
             50
@@ -532,7 +530,7 @@ pub fn update_macro_ai(
         // Queue a Port build order on both shores to establish Port-to-Port overseas Supply:
         // 1. Prioritize an unsupplied coastal beachhead with an unbuilt Port.
         // 2. Otherwise build a home coastal Port when crossing a WaterBodyId or flush with Gold.
-        if nation.build_queue.is_empty() {
+        if !nation.has_pending_builds() {
             let my_landmasses: Vec<u16> = map
                 .regions
                 .iter()
@@ -808,16 +806,16 @@ mod tests {
             assert!(brain.enabled);
         }
 
-        for i in 0..4 {
-            assert_eq!(
-                a.brains[i].personality.aggression,
-                BASE_PERSONALITIES[i].aggression
-            );
-            assert_eq!(a.brains[i].personality.greed, BASE_PERSONALITIES[i].greed);
-            assert_eq!(
-                a.brains[i].personality.opportunism,
-                BASE_PERSONALITIES[i].opportunism
-            );
+        for (i, brain) in a
+            .brains
+            .iter()
+            .enumerate()
+            .take(AI_BASE_PERSONALITIES.len())
+        {
+            let base = base_personality(i);
+            assert_eq!(brain.personality.aggression, base.aggression);
+            assert_eq!(brain.personality.greed, base.greed);
+            assert_eq!(brain.personality.opportunism, base.opportunism);
         }
 
         for i in 4..12 {

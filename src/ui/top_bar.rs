@@ -1,5 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
+use crate::balance::{PORT_BUILD_COST, ROAD_BUILD_COST};
 use crate::map::grid::{MapGrid, RegionKind};
 use crate::sim::army::{BuildOrder, NationState};
 use crate::sim::economy::POP_CAP_PER_REGION;
@@ -105,8 +106,8 @@ pub fn draw_top_bar(
                 "Gold & Income",
                 theme.accent,
                 format!(
-                    "Current: {:.0}g (+{:.1}/s).\nAuto-trains soldiers at your Capital and funds Roads (40g) and Ports (60g).",
-                    player.gold, player.last_income_per_sec
+                    "Current: {:.0}g (+{:.1}/s).\nAuto-trains soldiers at your Capital and funds Roads ({:.0}g) and Ports ({:.0}g).",
+                    player.gold, player.last_income_per_sec, ROAD_BUILD_COST, PORT_BUILD_COST
                 ),
             ),
             input,
@@ -296,28 +297,35 @@ pub fn draw_top_bar(
     let pill_h = ui.px(28.0);
     let pill_y = top_rect.y + (top_rect.h - pill_h) * 0.5;
 
-    if let Some(&front) = player.build_queue.front() {
+    let front_display = if let Some(active) = player.active_build {
+        Some((active.order, Some(active.remaining_sec), player.build_queue.len()))
+    } else {
+        player
+            .build_queue
+            .front()
+            .map(|&order| (order, None, player.build_queue.len().saturating_sub(1)))
+    };
+
+    if let Some((front, remaining_opt, queued_more)) = front_display {
         let (kind_str, icon_id) = match front {
             BuildOrder::Road(_) => ("Road", IconId::Road),
             BuildOrder::Port(_) => ("Port", IconId::Port),
         };
-        let label = if player.build_queue.len() > 1 {
-            format!(
-                "QUEUE: {} R{} ({:.0}/{:.0}g) [+{}]  [x]",
-                kind_str,
-                front.region_id(),
-                player.gold,
-                front.cost(),
-                player.build_queue.len() - 1
-            )
+        let status_part = if let Some(rem) = remaining_opt {
+            format!("BUILD: {} R{} ({:.1}s)", kind_str, front.region_id(), rem.max(0.0))
         } else {
             format!(
-                "QUEUE: {} R{} ({:.0}/{:.0}g)  [x]",
+                "QUEUE: {} R{} ({:.0}/{:.0}g)",
                 kind_str,
                 front.region_id(),
                 player.gold,
                 front.cost()
             )
+        };
+        let label = if queued_more > 0 {
+            format!("{} [+{}]  [x]", status_part, queued_more)
+        } else {
+            format!("{}  [x]", status_part)
         };
         let icon_pad = if icons.is_some() { ui.px(20.0) } else { 0.0 };
         let pill_w = fonts.measure_text(&label, ui.font(12.0)).width + ui.px(22.0) + icon_pad;
@@ -368,10 +376,12 @@ pub fn draw_top_bar(
                 commands.push(HudCommand::CancelFrontBuildOrder);
             }
             if resp.hovered {
-                tooltip.show(
-                    "Build Queue active: soldier auto-training pauses until gold reaches the target cost.\nClick to cancel the front build order.",
-                    input,
-                );
+                let tip = if remaining_opt.is_some() {
+                    "Construction active: soldier auto-training pauses until built.\nClick to cancel and refund 100% Gold."
+                } else {
+                    "Build Queue active: soldier auto-training pauses until gold reaches the target cost and construction completes.\nClick to cancel the front build order."
+                };
+                tooltip.show(tip, input);
             }
             px += pill_w + ui.px(8.0);
         }

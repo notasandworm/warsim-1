@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use coffeebean::toolkit::prelude::SimpleRng;
 
 use crate::balance::{
-    BARRIER_RATIO, CAPITAL_HP, FOREST_BLOB_COUNT, HILLS_BLOB_COUNT, NEUTRAL_HP, RIVER_PROBABILITY,
-    ROAD_EXTRA_EDGE_SHARE,
+    BARRIER_RATIO, CAPITAL_MAX_HP, FOREST_BLOB_COUNT, HILLS_BLOB_COUNT, NEUTRAL_STRONGHOLD_HP,
+    RIVER_PROBABILITY, ROAD_EXTRA_EDGE_SHARE,
 };
 use crate::config::{MapSize, MatchSettings};
 use crate::map::grid::{
@@ -584,8 +584,8 @@ fn allocate_sites_and_geodesic_voronoi(
                 kind: RegionKind::Standard,
                 owner: None,
                 supplied: false,
-                stronghold_hp: NEUTRAL_HP,
-                stronghold_max_hp: NEUTRAL_HP,
+                stronghold_hp: NEUTRAL_STRONGHOLD_HP,
+                stronghold_max_hp: NEUTRAL_STRONGHOLD_HP,
                 mine_ramp: 0.0,
                 cell_count: counts[i],
                 landmass_id: lid,
@@ -924,8 +924,8 @@ fn assign_capitals_and_mines(
         reg.kind = RegionKind::Capital;
         reg.owner = Some(FactionId(faction_idx as u8));
         reg.supplied = true;
-        reg.stronghold_hp = CAPITAL_HP;
-        reg.stronghold_max_hp = CAPITAL_HP;
+        reg.stronghold_hp = CAPITAL_MAX_HP;
+        reg.stronghold_max_hp = CAPITAL_MAX_HP;
     }
     map.nation_count = capital_ids.len();
 

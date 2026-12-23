@@ -1,15 +1,28 @@
-// Economy
-pub const BASE_CAPITAL_GOLD_PER_SEC: f32 = 3.5;
-pub const MINE_MAX_GOLD_PER_SEC: f32 = 8.0;
-pub const MINE_RAMP_DURATION_SEC: f32 = 10.0;
-pub const POP_CAP_BASE: usize = 60;
-pub const POP_CAP_PER_REGION: usize = 20;
-pub const POP_CAP_SOFT_MAX: usize = 280;
-pub const TRAIN_INTERVAL_SEC: f32 = 0.45;
+//! Single source of truth for gameplay balance, terrain/naval tuning, combat,
+//! Macro AI weights, and map generation constants.
 
-// Army
+// --- Economy & Build Queue ---
+
 pub const STARTING_GOLD: f32 = 120.0;
+pub const BASE_CAPITAL_GOLD_PER_SEC: f32 = 3.5;
+pub const MINE_MAX_GOLD_PER_SEC: f32 = 5.5;
+pub const MINE_RAMP_DURATION_SEC: f32 = 10.0;
+pub const TRAIN_INTERVAL_SEC: f32 = 0.45;
+pub const ROAD_BUILD_COST: f32 = 40.0;
+pub const ROAD_BUILD_TIME_SEC: f32 = 5.0;
+pub const PORT_BUILD_COST: f32 = 60.0;
+pub const PORT_BUILD_TIME_SEC: f32 = 8.0;
+
+// --- Population Cap ---
+
+pub const POP_CAP_BASE: usize = 40;
+pub const POP_CAP_PER_REGION: usize = 10;
+pub const POP_CAP_SOFT_MAX: usize = 280;
+
+// --- Army & Orders ---
+
 pub const STARTING_ARMIES: usize = 2;
+pub const SPLIT_PRESETS: [u8; 5] = [100, 75, 50, 25, 0];
 pub const MOVE_DISENGAGE_DURATION: f32 = 2.0;
 pub const STRONGHOLD_SNAP_RADIUS: f32 = 36.0;
 pub const INTERCEPT_CLUSTER_RADIUS: f32 = 140.0;
@@ -17,17 +30,16 @@ pub const INTERCEPT_CLUSTER_BREAK_RADIUS: f32 = 280.0;
 pub const INTERCEPT_REPATH_DIST: f32 = 40.0;
 pub const INTERCEPT_REPATH_COOLDOWN: f32 = 0.5;
 
-// Soldier
+// --- Soldier & Micro Combat ---
+
 pub const SQUAD_SIZE: u16 = 4;
-pub const SOLDIER_COST: f32 = 5.0;
+pub const SOLDIER_COST: f32 = 6.0;
 pub const SOLDIER_MAX_HP: f32 = 45.0;
 pub const SOLDIER_MOVE_SPEED: f32 = 50.0;
 pub const SOLDIER_ATTACK_DAMAGE: f32 = 9.0;
 pub const SOLDIER_ATTACK_RANGE: f32 = 12.0;
 pub const SOLDIER_ATTACK_COOLDOWN: f32 = 0.80;
 pub const SOLDIER_AGGRO_RADIUS: f32 = 76.0;
-
-// Combat
 pub const UNSUPPLIED_DAMAGE_MULTIPLIER: f32 = 0.75;
 pub const MAX_CHASE_DISTANCE: f32 = 96.0;
 pub const HOLD_MARCH_AGGRO_RADIUS: f32 = 26.0;
@@ -36,31 +48,117 @@ pub const HOLD_DEFEND_AGGRO_RADIUS: f32 = 56.0;
 pub const HOLD_DEFEND_LEASH_RADIUS: f32 = 64.0;
 pub const CHASE_ENGAGE_TIMEOUT: f32 = 2.5;
 pub const CHASE_ORIGIN_LEASH: f32 = 110.0;
+pub const SEPARATION_DIAMETER: f32 = 7.0;
+pub const SEPARATION_PUSH_STRENGTH: f32 = 42.0;
+pub const BANNER_HOLD_RADIUS: f32 = 42.0;
+pub const BANNER_SETTLE_RADIUS: f32 = 12.0;
+pub const BANNER_SETTLE_SPEED_MULT: f32 = 0.35;
+pub const MELEE_DISENGAGE_RANGE_MULT: f32 = 1.25;
+pub const TARGET_ACQUIRE_STRIDE_TICKS: u64 = 10;
+
+// --- Strongholds, Siege & Match Rules ---
+
 pub const SIEGE_RADIUS: f32 = 44.0;
 pub const SIEGE_DPS_PER_UNIT: f32 = 4.5;
 pub const SIEGE_DPS_CAP: f32 = 36.0;
 pub const STRONGHOLD_REGEN_DURATION: f32 = 20.0;
 pub const STRONGHOLD_CAPTURE_HP_RATIO: f32 = 0.30;
-pub const DEFAULT_STRONGHOLD_MAX_HP: f32 = 100.0;
-pub const CAPITAL_MAX_HP: f32 = 200.0;
-
-// AI
-pub const CAPITULATION_REGION_RATIO: f32 = 0.15;
 pub const NEUTRAL_STRONGHOLD_HP: f32 = 60.0;
+pub const DEFAULT_STRONGHOLD_MAX_HP: f32 = 150.0;
+pub const CAPITAL_MAX_HP: f32 = 450.0;
+pub const CAPITULATION_REGION_RATIO: f32 = 0.15;
+pub const EXPANSION_OVER_NEUTRAL_RATIO: f32 = 1.0 / 3.0;
+
+// --- Terrain, Overlays & Naval/Disembark ---
+
+pub const PLAINS_PATH_COST: u32 = 10;
+pub const PLAINS_MOVE_SPEED_MULT: f32 = 1.0;
+pub const PLAINS_DAMAGE_DEALT_MULT: f32 = 1.0;
+pub const PLAINS_DAMAGE_TAKEN_MULT: f32 = 1.0;
+
+pub const FOREST_PATH_COST: u32 = 14;
+pub const FOREST_MOVE_SPEED_MULT: f32 = 0.75;
+pub const FOREST_DAMAGE_DEALT_MULT: f32 = 1.0;
+pub const FOREST_DAMAGE_TAKEN_MULT: f32 = 0.80;
+
+pub const HILLS_PATH_COST: u32 = 13;
+pub const HILLS_MOVE_SPEED_MULT: f32 = 0.80;
+pub const HILLS_DAMAGE_DEALT_MULT: f32 = 1.20;
+pub const HILLS_DAMAGE_TAKEN_MULT: f32 = 1.0;
+
+pub const IMPASSABLE_PATH_COST: u32 = u32::MAX;
+pub const IMPASSABLE_MOVE_SPEED_MULT: f32 = 0.0;
+
+pub const ROAD_PATH_COST: u32 = 7;
+pub const ROAD_MOVE_SPEED_MULT: f32 = 1.30;
+
+pub const BRIDGE_PATH_COST: u32 = 10;
+pub const BRIDGE_MOVE_SPEED_MULT: f32 = 1.0;
+pub const BRIDGE_WIDTH_CELLS: usize = 5;
+
+pub const SHALLOW_WATER_PATH_COST: u32 = 26;
+pub const SHALLOW_WATER_MOVE_SPEED_MULT: f32 = 0.55;
+pub const DEEP_WATER_PATH_COST: u32 = 36;
+pub const DEEP_WATER_MOVE_SPEED_MULT: f32 = 0.50;
+pub const WATER_DAMAGE_DEALT_MULT: f32 = 0.40;
+pub const WATER_DAMAGE_TAKEN_MULT: f32 = 1.60;
+
+pub const DISEMBARK_DEBUFF_DURATION: f32 = 3.5;
+pub const DISEMBARK_MOVE_SPEED_MULT: f32 = 0.75;
+pub const DISEMBARK_DAMAGE_DEALT_MULT: f32 = 0.75;
+pub const DISEMBARK_DAMAGE_TAKEN_MULT: f32 = 1.35;
+
+pub const WALL_ADJACENT_PENALTY: u32 = 20;
+
+// --- Macro AI Scoring, Thresholds & Personalities ---
+
+pub const AI_TICK_INTERVALS: [f32; 4] = [1.55, 1.70, 1.85, 2.00];
+/// Base `(aggression, greed, opportunism)` multipliers assigned across AI factions.
+pub const AI_BASE_PERSONALITIES: [(f32, f32, f32); 4] = [
+    (1.05, 1.00, 1.00),
+    (1.25, 0.90, 1.15),
+    (0.90, 1.30, 1.05),
+    (1.00, 1.05, 1.30),
+];
+pub const AI_PERSONALITY_JITTER: f32 = 0.10;
+pub const AI_PERSONALITY_MIN: f32 = 0.50;
+
 pub const AI_HOP_DISTANCE_WEIGHT: f32 = 1.5;
 pub const AI_UNREACHABLE_HOPS: f32 = 16.0;
 pub const AI_TARGET_COMMIT_BONUS: f32 = 14.0;
 pub const AI_SIEGE_COMMIT_BONUS: f32 = 16.0;
+pub const AI_SIEGE_COMMIT_HP_RATIO: f32 = 0.95;
 pub const AI_AMPHIBIOUS_PENALTY: f32 = 18.0;
 pub const AI_SUPPLY_CUTOFF_REGION_BONUS: f32 = 7.0;
 pub const AI_SUPPLY_CUTOFF_MINE_BONUS: f32 = 12.0;
 pub const AI_SUPPLY_CUTOFF_MAX_BONUS: f32 = 28.0;
 
-// Map generation
+pub const AI_DEFEND_THREAT_BASE: f32 = 35.0;
+pub const AI_DEFEND_ENEMY_UNIT_WEIGHT: f32 = 3.5;
+pub const AI_DEFEND_CAPITAL_BONUS: f32 = 65.0;
+pub const AI_DEFEND_MINE_BONUS: f32 = 30.0;
+pub const AI_DEFEND_BORDER_BASE: f32 = 8.0;
+pub const AI_DEFEND_BORDER_MINE_BONUS: f32 = 12.0;
+
+pub const AI_NEUTRAL_MINE_SCORE: f32 = 48.0;
+pub const AI_NEUTRAL_CAPITAL_SCORE: f32 = 30.0;
+pub const AI_NEUTRAL_STANDARD_SCORE: f32 = 28.0;
+pub const AI_ENEMY_CAPITAL_SCORE: f32 = 56.0;
+pub const AI_ENEMY_MINE_GREED_WEIGHT: f32 = 42.0;
+pub const AI_ENEMY_MINE_AGGRO_WEIGHT: f32 = 10.0;
+pub const AI_ENEMY_STANDARD_SCORE: f32 = 22.0;
+pub const AI_OPPORTUNISM_BONUS: f32 = 18.0;
+pub const AI_OFFENSE_ENEMY_PENALTY: f32 = 1.4;
+pub const AI_OFFENSE_FRIENDLY_BONUS: f32 = 0.6;
+
+pub const AI_FALLBACK_MAX_UNITS: u16 = 6;
+pub const AI_FALLBACK_OUTNUMBER_RATIO: u16 = 2;
+pub const AI_SPLIT_HEAVY_THREAT_ENEMIES: u16 = 12;
+
+// --- Map Generation ---
+
 pub const BARRIER_RATIO: f32 = 0.20;
 pub const RIVER_PROBABILITY: f32 = 0.70;
-pub const CAPITAL_HP: f32 = 200.0;
-pub const NEUTRAL_HP: f32 = 60.0;
 pub const FOREST_BLOB_COUNT: usize = 20;
 pub const HILLS_BLOB_COUNT: usize = 14;
 pub const ROAD_EXTRA_EDGE_SHARE: f32 = 0.15;

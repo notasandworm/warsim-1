@@ -1,6 +1,8 @@
 use coffeebean::toolkit::prelude::EventQueue;
 
-use crate::balance::{CAPITULATION_REGION_RATIO, NEUTRAL_STRONGHOLD_HP};
+use crate::balance::{
+    CAPITULATION_REGION_RATIO, EXPANSION_OVER_NEUTRAL_RATIO, NEUTRAL_STRONGHOLD_HP,
+};
 use crate::map::grid::{FactionId, MapGrid, RegionKind};
 use crate::sim::army::{NationState, recompute_army_supply};
 use crate::sim::ecs::UnitPools;
@@ -59,7 +61,8 @@ pub fn check_eliminations(
 ) -> Option<FactionId> {
     let total_regions = map.regions.len().max(1);
     let neutral_count = map.regions.iter().filter(|r| r.owner.is_none()).count();
-    let expansion_over = neutral_count <= total_regions / 3;
+    let expansion_over =
+        (neutral_count as f32) <= (total_regions as f32) * EXPANSION_OVER_NEUTRAL_RATIO;
 
     let mut any_eliminated = false;
 

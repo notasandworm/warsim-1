@@ -21,9 +21,9 @@
 * **Capitals & Mines:** Each active nation starts with 1 **Capital** spread across eligible landmasses (balanced for `TwinContinents`). Mines scale at **`MINE_RATIO = 0.42`** of total regions (20 on Small, 40 on Medium, 81 on Large).
 * **Gold Income:**
   * Your **Capital** provides a base trickle of **3.5 Gold/s** so a nation can always recover from early raids.
-  * Supplied **Mine regions** provide up to **8.0 Gold/s** each. After a Mine region is captured, its output ramps up linearly from `0%` to `100%` over **10 seconds** (rewards holding territory, discourages drive-by flips).
+  * Supplied **Mine regions** provide up to **5.5 Gold/s** each. After a Mine region is captured, its output ramps up linearly from `0%` to `100%` over **10 seconds** (rewards holding territory, discourages drive-by flips).
 * **Population Cap:**
-  * Every owned region increases a nation's combat unit cap: `60 + 20 * owned_regions`, soft-capped at **280 per nation**.
+  * Every owned region increases a nation's combat unit cap: `40 + 10 * owned_regions`, soft-capped at **280 per nation**.
 * **Territory Supply Line Cutoffs (*Company of Heroes* rule):**
   * Whenever any region changes ownership or a Port is built, run a BFS on the Region Graph starting from each surviving nation's Capital.
   * Supply traverses land/bridge neighbors (`Land | Bridge`) and **Port-to-Port overseas links** (any two owned, built Ports sharing the same `WaterBodyId`). Raw amphibious beachheads without a built Port remain **Cut Off** (`!supplied`) until a Port is built on both shores.
@@ -55,11 +55,11 @@ All tuning constants live in `src/map/types_terrain.rs`:
   * Armies can cross `ShallowWater` and `DeepWater` freely as transport boats (no Port required to launch an invasion). High water path costs (`26` / `36` vs. `Plains: 10`) naturally prefer land detours around small bays and cross open water when shorter overall.
   * Stepping from water onto land applies a **`3.5s` `disembark_debuff`** (tracked via sparse set `UnitPools::disembark_debuff`): **`0.75x` move speed**, **`0.75x` damage dealt**, and **`1.35x` damage taken** while landing.
   * Landing on land inside a **friendly region with a built Port** immediately clears `disembark_debuff`.
-* **Ports (`60 Gold`, `[P]`) & Unified FIFO Build Queue:**
+* **Ports (`60 Gold`, `8.0s`, `[P]`) & Unified FIFO Build Queue:**
   * Every coastal region receives an orthogonal `PortSite` (independent of `RegionKind`, so Capitals and Mines can also have Ports).
   * A Port can be built on **any owned coastal region, even when unsupplied**, so players can build home and beachhead Ports in either order to establish Port-to-Port overseas Supply across a shared `WaterBodyId`.
-  * `Pave Road` (`40 Gold`, `[B]`) and `Build Port` (`60 Gold`, `[P]`) share a unified FIFO `BuildOrder` queue. While any order is queued, Soldier auto-training pauses until Gold covers the front order, executes it, refreshes supply/flow fields, and resumes auto-training. Repeating the hotkey on a queued region cancels it. Queued orders that lose ownership or become unbuildable are pruned automatically.
-* **Road Blueprints (`40 Gold`, `[B]`):**
+  * `Pave Road` (`40 Gold`, `5.0s`, `[B]`) and `Build Port` (`60 Gold`, `8.0s`, `[P]`) share a unified FIFO `BuildOrder` queue. Once Gold covers the front order, Gold is deducted upfront and its construction timer ticks down. Soldier auto-training pauses while saving for or actively building any order, then resumes when complete. Repeating the hotkey or clicking cancel refunds 100% Gold for an active build; orders that lose ownership or become unbuildable are pruned and any paid Gold for an active build is forfeited.
+* **Road Blueprints (`40 Gold`, `5.0s`, `[B]`):**
   * Maps generate a 1-cell-wide road blueprint network along 8-neighbor A* paths connecting Capitals, Mines, and Bridges. At match start, only blueprint cells strictly inside Capital regions begin paved; neighboring regions stay unpaved until claimed and paved individually.
   * Paving a region only stamps `TileOverlay::Road` on blueprint cells inside that region (stopping cleanly at the border, and granting road speed/pathing bonuses only on paved cells). Unbuilt blueprint cells are hidden in normal gameplay and viewable via the `[F3]` debug overlay.
 * **Impassable Voronoi Shoreline Barriers:**
@@ -74,7 +74,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
 
 ## 2. Capturing Regions & Strongholds
 
-* **Neutral Regions:** Start with an unguarded **60 HP** Stronghold so opening expansion is fast and contested (owned Standard/Mine Strongholds have **100 HP**; Capitals have **200 HP**).
+* **Neutral Regions:** Start with an unguarded **60 HP** Stronghold so opening expansion is fast and contested (owned Standard/Mine Strongholds have **150 HP**; Capitals have **450 HP**).
 * **Capture Trigger:** March Soldiers within **44px** of an enemy or neutral Stronghold to besiege it (`4.5 DPS` per Soldier, capped at `36.0 DPS`). Once it falls, the region floods with your nation's color in a fast radial wave.
 * **Post-Capture Stronghold HP:** A newly captured Stronghold resets to **30% HP** and regenerates to **100% HP** over **20 seconds** while no enemy units are inside the region. This prevents a single stray soldier from instantly flipping it back while still rewarding rapid counterattacks.
 
@@ -109,7 +109,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
 * **Force Split Ratio:**
   * Instead of managing per-unit-type counts, your two Armies share a **Force Split Ratio** (`100/0`, `75/25`, `50/50`, `25/75`, `0/100`).
   * Matches start at **`100/0`** so all initial recruits reinforce Army 1 and march directly to its rally point instead of idling at the Capital. Deploying the idle second Army out of the Capital automatically switches a `100/0` or `0/100` split to **`50/50`**.
-  * Changing the ratio **immediately reassigns** excess live Soldiers from the over-allocated Army to the other Army (as long as the receiving Army is supplied).
+  * Changing the ratio **immediately reassigns** excess live Soldiers from the over-allocated Army to the other Army, prioritizing non-fighting soldiers closest to the receiving Army's Banner (as long as the receiving Army is supplied).
   * Capital auto-training continuously spawns small squads (`4` Soldiers every `0.45s`) and routes them to whichever supplied Army is below its target share.
 * **Unsupplied Army Penalties:**
   * An Army is **supplied** if its Banner is in an owned supplied region, or in a neutral/enemy region adjacent to at least one owned supplied region. Otherwise, it is **cut off (unsupplied)**.
@@ -128,7 +128,7 @@ All tuning constants live in `src/map/types_terrain.rs`:
 ## 5. Combat Unit & Micro AI
 
 ### Single Universal Unit: Soldier
-All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage, `50` move speed, `12` attack range, `0.80s` cooldown, `76` max aggro radius, `5` Gold per unit). Tactical depth comes from positioning, force split, bridge chokepoints, and supply cutoffs rather than rock-paper-scissors unit counters.
+All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage, `50` move speed, `12` attack range, `0.80s` cooldown, `76` max aggro radius, `6` Gold per unit). Tactical depth comes from positioning, force split, bridge chokepoints, and supply cutoffs rather than rock-paper-scissors unit counters.
 
 ### Micro AI (3-State Native Rust `enum` FSM in `src/sim/ai/micro.rs`)
 * **`Marching`:** Follow the assigned Army Banner's flow field toward the target cell (skipping aggro scans while the Army's `2.0s` move-order disengage timer is active).

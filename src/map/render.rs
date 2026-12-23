@@ -177,6 +177,7 @@ impl MapRenderer {
 
     /// Recomputes pixels for a single region if it is not currently animating a capture flood.
     /// Returns `false` if the region is flooding and the caller should schedule a later rebuild.
+    #[allow(dead_code)]
     pub fn rebuild_region(&mut self, map: &MapGrid, region_id: RegionId) -> bool {
         if self.floods.iter().any(|f| f.region_id == region_id) {
             return false;

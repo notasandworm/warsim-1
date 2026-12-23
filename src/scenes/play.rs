@@ -3,9 +3,7 @@ use coffeebean::toolkit::prelude::*;
 use crate::app::{GameAction, GameCtx};
 use crate::config::MatchSettings;
 use crate::map::r#gen::generate_map_from;
-use crate::map::grid::{
-    FactionId, MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, accent_color,
-};
+use crate::map::grid::{FactionId, MapGrid, RegionId, accent_color};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, RmbOrderTarget, resolve_rmb_target, update_macro_ai};
 use crate::sim::army::{
@@ -223,7 +221,7 @@ impl PlayScene {
                     self.toggle_or_build_port(region_id);
                 }
                 HudCommand::CancelFrontBuildOrder => {
-                    self.nations[PLAYER_FACTION].build_queue.pop_front();
+                    self.nations[PLAYER_FACTION].cancel_front_build_order();
                 }
                 HudCommand::PanCameraTo(world_pos) => {
                     ctx.camera.target = world_pos;
@@ -287,48 +285,30 @@ impl PlayScene {
 
     fn toggle_or_build_road(&mut self, region_id: RegionId) -> bool {
         let player = &mut self.nations[PLAYER_FACTION];
-        if !player.alive || !self.map.is_road_buildable(region_id, player.faction) {
+        if !player.alive {
             return false;
         }
         if player.is_road_queued(region_id) {
             player.toggle_road_queue(region_id);
             return true;
         }
-        if player.build_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
-            player.gold -= ROAD_BUILD_COST;
-            self.map.build_roads_for_region(region_id);
-            for nation in &mut self.nations {
-                for army in &mut nation.armies {
-                    army.flow_dirty = true;
-                }
-            }
-            if !self.renderer.rebuild_region(&self.map, region_id) {
-                self.pending_supply_rebuild = true;
-            }
-            return true;
+        if !self.map.is_road_buildable(region_id, player.faction) {
+            return false;
         }
         player.toggle_road_queue(region_id)
     }
 
     fn toggle_or_build_port(&mut self, region_id: RegionId) -> bool {
         let player = &mut self.nations[PLAYER_FACTION];
-        if !player.alive || !self.map.is_port_buildable(region_id, player.faction) {
+        if !player.alive {
             return false;
         }
         if player.is_port_queued(region_id) {
             player.toggle_port_queue(region_id);
             return true;
         }
-        if player.build_queue.is_empty() && player.gold >= PORT_BUILD_COST {
-            player.gold -= PORT_BUILD_COST;
-            self.map.build_port_for_region(region_id);
-            for nation in &mut self.nations {
-                for army in &mut nation.armies {
-                    army.flow_dirty = true;
-                }
-            }
-            self.renderer.rebuild_non_flooding(&self.map);
-            return true;
+        if !self.map.is_port_buildable(region_id, player.faction) {
+            return false;
         }
         player.toggle_port_queue(region_id)
     }

@@ -1,5 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
+use crate::balance::{PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC};
 use crate::map::grid::{
     MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, RegionKind, accent_color,
 };
@@ -394,13 +395,13 @@ pub fn draw_province_panel(
             false,
             "Requires a supplied province connected to your Capital.".to_string(),
         )
-    } else if player.build_queue.is_empty() && player.gold >= ROAD_BUILD_COST {
+    } else if !player.has_pending_builds() && player.gold >= ROAD_BUILD_COST {
         (
             format!("{:.0}g", ROAD_BUILD_COST),
             road_buildable,
             format!(
-                "Pave roads touching R{} for {:.0}g (boosts soldier march speed).",
-                reg.id, ROAD_BUILD_COST
+                "Build roads touching R{} ({:.0}g, {:.0}s). Pauses soldier auto-training until completed.",
+                reg.id, ROAD_BUILD_COST, ROAD_BUILD_TIME_SEC
             ),
         )
     } else {
@@ -408,8 +409,8 @@ pub fn draw_province_panel(
             format!("Q {:.0}g", ROAD_BUILD_COST),
             road_buildable,
             format!(
-                "Queue Road on R{} ({:.0}g). Queuing pauses auto-training until built.",
-                reg.id, ROAD_BUILD_COST
+                "Queue Road on R{} ({:.0}g, {:.0}s). Queuing pauses auto-training until built.",
+                reg.id, ROAD_BUILD_COST, ROAD_BUILD_TIME_SEC
             ),
         )
     };
@@ -472,14 +473,14 @@ pub fn draw_province_panel(
                     false,
                     "Port built: enables overseas supply and removes landing debuff.".to_string(),
                 )
-            } else if player.build_queue.is_empty() && player.gold >= PORT_BUILD_COST {
+            } else if !player.has_pending_builds() && player.gold >= PORT_BUILD_COST {
                 (
                     format!("{:.0}g", PORT_BUILD_COST),
                     buildable,
                     false,
                     format!(
-                        "Build Port on R{} for {:.0}g: links overseas supply and clears landing debuff.",
-                        reg.id, PORT_BUILD_COST
+                        "Build Port on R{} ({:.0}g, {:.0}s): links overseas supply and clears landing debuff. Pauses soldier auto-training until completed.",
+                        reg.id, PORT_BUILD_COST, PORT_BUILD_TIME_SEC
                     ),
                 )
             } else {
@@ -488,8 +489,8 @@ pub fn draw_province_panel(
                     buildable,
                     false,
                     format!(
-                        "Queue Port on R{} ({:.0}g). Queuing pauses auto-training until built.",
-                        reg.id, PORT_BUILD_COST
+                        "Queue Port on R{} ({:.0}g, {:.0}s). Queuing pauses auto-training until built.",
+                        reg.id, PORT_BUILD_COST, PORT_BUILD_TIME_SEC
                     ),
                 )
             }

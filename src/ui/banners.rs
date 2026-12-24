@@ -241,7 +241,7 @@ pub fn draw_units(
         let embarked = map
             .world_to_cell(pos)
             .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
-        let disembarking = !embarked && pools.disembark_debuff.get(id).is_some();
+        let disembarking = !embarked && pools.is_unit_disembarking(id);
         let selected = unit.faction.index() == player_faction
             && selected_army
                 .is_some_and(|sel| pools.army_links.get(id).is_some_and(|l| l.army_idx() == sel));

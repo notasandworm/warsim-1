@@ -11,7 +11,8 @@ use crate::balance::{
     AI_ENEMY_MINE_GREED_WEIGHT, AI_ENEMY_STANDARD_SCORE, AI_EXPAND_NEUTRAL_BONUS,
     AI_FALLBACK_MAX_UNITS, AI_FALLBACK_OUTNUMBER_RATIO, AI_FORT_GOLD_RESERVE,
     AI_FORT_MIN_FRONT_HOPS, AI_HOP_DISTANCE_WEIGHT, AI_MIN_SPLIT_SOLDIERS,
-    AI_NEUTRAL_CAPITAL_SCORE, AI_NEUTRAL_MINE_SCORE, AI_NEUTRAL_STANDARD_SCORE,
+    AI_NAVAL_DETECT_RADIUS, AI_NEUTRAL_CAPITAL_SCORE, AI_NEUTRAL_MINE_SCORE,
+    AI_NEUTRAL_STANDARD_SCORE,
     AI_OFFENSE_FORCE_RATIO_BONUS_CAP, AI_OFFENSE_LOCAL_COMMIT_CAP,
     AI_OFFENSE_LOCAL_COMMIT_WEIGHT, AI_OFFENSE_OUTNUMBERED_PENALTY_CAP, AI_OFFENSE_RATIO_WEIGHT,
     AI_OPENING_MUSTER_SOLDIERS, AI_OPPORTUNISM_BONUS, AI_PERSONALITY_JITTER, AI_PERSONALITY_MIN,
@@ -295,15 +296,25 @@ pub fn update_macro_ai(
             }
 
             // If a unit is crossing a Sea Lane (`region_at_world == None`), attribute it to its
-            // Army's `banner_region` so defending Macro AI detects incoming naval threats.
+            // Army's `banner_region` unconditionally for the owning AI, and for enemies only
+            // once within `AI_NAVAL_DETECT_RADIUS` of the target shore/banner.
             let rid_opt = land_rid.or_else(|| {
                 if !nations[ufi].alive {
                     return None;
                 }
-                match pools.army_links.get(id).copied() {
-                    Some(link) => nations[ufi].armies.get(link.army_idx()).map(|a| a.banner_region),
-                    _ => None,
+                let link = pools.army_links.get(id).copied()?;
+                let army = nations[ufi].armies.get(link.army_idx())?;
+                let target_rid = army.banner_region;
+                if ufi != fi {
+                    let detect_sq = AI_NAVAL_DETECT_RADIUS * AI_NAVAL_DETECT_RADIUS;
+                    let dist_sq = pos
+                        .distance_squared(map.region(target_rid).center_world)
+                        .min(pos.distance_squared(army.banner_world));
+                    if dist_sq > detect_sq {
+                        return None;
+                    }
                 }
+                Some(target_rid)
             });
             let Some(rid) = rid_opt else {
                 continue;
@@ -1923,6 +1934,113 @@ mod tests {
         nations[0].gold = 0.0;
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
         assert_eq!(nations[0].armies[0].banner_region, 2);
+    }
+
+    #[test]
+    fn test_macro_ai_naval_detection_respects_detect_radius() {
+        use crate::balance::AI_NAVAL_DETECT_RADIUS;
+        use crate::map::grid::{CELL_SIZE, ConnectionKind, Region, RegionConnection, Terrain};
+        use coffeebean::toolkit::prelude::vec2;
+
+        // Wide map so Faction 1's embarked raiders can sit beyond AI_NAVAL_DETECT_RADIUS
+        // of Faction 0's coastal Capital R0.
+        let mut map = MapGrid::new(60, 12);
+        for y in 0..12 {
+            for x in 0..60 {
+                map.cell_mut(x, y).terrain = Terrain::DeepWater;
+                map.cell_mut(x, y).region_id = None;
+            }
+        }
+        let mk_region = |id: RegionId,
+                         x_range: std::ops::Range<usize>,
+                         cell: (usize, usize),
+                         owner: Option<FactionId>,
+                         landmass_id: u16,
+                         neighbors: &[RegionId]| {
+            Region {
+                id,
+                center_cell: cell,
+                center_world: vec2(
+                    (cell.0 as f32 + 0.5) * CELL_SIZE,
+                    (cell.1 as f32 + 0.5) * CELL_SIZE,
+                ),
+                kind: RegionKind::Capital,
+                owner,
+                supplied: true,
+                road_supplied: false,
+                fort: false,
+                has_road: false,
+                stronghold_hp: 450.0,
+                stronghold_max_hp: 450.0,
+                mine_ramp: 0.0,
+                cell_count: (x_range.len()) * 12,
+                landmass_id,
+                is_coastal: true,
+                coastal_water_bodies: vec![0],
+                port: None,
+                connections: neighbors
+                    .iter()
+                    .map(|&neighbor| RegionConnection {
+                        neighbor,
+                        kind: ConnectionKind::Land,
+                    })
+                    .collect(),
+            }
+        };
+        map.regions = vec![
+            mk_region(0, 0..8, (4, 6), Some(FactionId(0)), 0, &[]),
+            mk_region(1, 52..60, (55, 6), Some(FactionId(1)), 1, &[]),
+        ];
+        for y in 0..12 {
+            for x in 0..8 {
+                map.cell_mut(x, y).terrain = Terrain::Plains;
+                map.cell_mut(x, y).region_id = Some(0);
+            }
+            for x in 52..60 {
+                map.cell_mut(x, y).terrain = Terrain::Plains;
+                map.cell_mut(x, y).region_id = Some(1);
+            }
+        }
+        map.nation_count = 2;
+        map.recompute_supply();
+
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, 2, 1);
+        ai.brains[0].enabled = true;
+        ai.brains[1].enabled = false;
+
+        // Faction 1 targets Faction 0's Capital R0, but ships are still far out at sea.
+        move_banner(&mut nations[1], 0, 0, &map);
+        let cap0_center = map.region(0).center_world;
+        let far_sea_pos = cap0_center + vec2(AI_NAVAL_DETECT_RADIUS + 60.0, 0.0);
+        assert!(far_sea_pos.distance(cap0_center) > AI_NAVAL_DETECT_RADIUS);
+        let raider = pools.spawn_maniple(
+            FactionId(1),
+            far_sea_pos,
+            ArmyLink::army_card(0, 0),
+            4,
+        );
+        // Also ensure Faction 0 is healthy and would otherwise stay in Attack (not Defend).
+        pools.spawn_maniple(FactionId(0), cap0_center, ArmyLink::army_card(0, 0), 4);
+
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_ne!(
+            ai.brains[0].state,
+            AiState::Defend,
+            "far embarked fleet beyond AI_NAVAL_DETECT_RADIUS must not trigger Defend"
+        );
+
+        // Once the fleet sails inside AI_NAVAL_DETECT_RADIUS, defending AI detects it and enters Defend.
+        let near_sea_pos = cap0_center + vec2(AI_NAVAL_DETECT_RADIUS - 30.0, 0.0);
+        assert!(map.region_at_world(near_sea_pos).is_none());
+        pools.positions.insert(raider, near_sea_pos);
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(
+            ai.brains[0].state,
+            AiState::Defend,
+            "approaching fleet inside AI_NAVAL_DETECT_RADIUS must trigger Defend"
+        );
     }
 
     #[test]

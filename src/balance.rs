@@ -14,8 +14,8 @@ pub const REINFORCE_TIER3_MULT: f32 = 1.15;
 pub const CONTESTED_REINFORCE_SPEED_MULT: f32 = 0.50;
 pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const ROAD_BUILD_TIME_SEC: f32 = 5.0;
-pub const PORT_BUILD_COST: f32 = 150.0;
-pub const PORT_BUILD_TIME_SEC: f32 = 24.0;
+pub const PORT_BUILD_COST: f32 = 200.0;
+pub const PORT_BUILD_TIME_SEC: f32 = 14.0;
 pub const PORT_RAZED_ON_CAPTURE: bool = true;
 pub const FORT_BUILD_COST: f32 = 180.0;
 pub const FORT_BUILD_TIME_SEC: f32 = 28.0;
@@ -66,12 +66,12 @@ pub const SOLDIER_ATTACK_COOLDOWN: f32 = 0.80;
 pub const SOLDIER_AGGRO_RADIUS: f32 = 76.0;
 pub const UNSUPPLIED_DAMAGE_MULTIPLIER: f32 = 0.75;
 pub const UNSUPPLIED_SIEGE_MULTIPLIER: f32 = 0.50;
-pub const SUPPLY_RESERVE_MAX_SEC: f32 = 8.0;
+pub const SUPPLY_RESERVE_MAX_SEC: f32 = 12.0;
 pub const SUPPLY_RESERVE_REFILL_RATE: f32 = 2.0;
 pub const STARVING_DAMAGE_MULTIPLIER: f32 = 0.60;
 pub const STARVING_MOVE_SPEED_MULT: f32 = 0.75;
 pub const STARVING_SIEGE_MULTIPLIER: f32 = 0.25;
-pub const STARVING_ATTRITION_HP_PER_SEC: f32 = 2.0;
+pub const STARVING_ATTRITION_HP_PER_SEC: f32 = 1.2;
 pub const MAX_CHASE_DISTANCE: f32 = 96.0;
 pub const HOLD_MARCH_AGGRO_RADIUS: f32 = 26.0;
 pub const HOLD_MARCH_DROP_RADIUS: f32 = 30.0;
@@ -136,10 +136,16 @@ pub const DEEP_WATER_MOVE_SPEED_MULT: f32 = 0.50;
 pub const WATER_DAMAGE_DEALT_MULT: f32 = 0.40;
 pub const WATER_DAMAGE_TAKEN_MULT: f32 = 1.60;
 
-pub const DISEMBARK_DEBUFF_DURATION: f32 = 3.5;
-pub const DISEMBARK_MOVE_SPEED_MULT: f32 = 0.75;
-pub const DISEMBARK_DAMAGE_DEALT_MULT: f32 = 0.75;
-pub const DISEMBARK_DAMAGE_TAKEN_MULT: f32 = 1.35;
+pub const DISEMBARK_DEBUFF_DURATION: f32 = 2.5;
+pub const DISEMBARK_MOVE_SPEED_MULT: f32 = 0.80;
+pub const DISEMBARK_DAMAGE_DEALT_MULT: f32 = 0.80;
+pub const DISEMBARK_DAMAGE_TAKEN_MULT: f32 = 1.25;
+/// Multiplier applied to supply reserve drain while a unit is embarked on water.
+/// `0.0` pauses reserve drain at sea; `1.0` uses the full land drain rate.
+pub const EMBARKED_SUPPLY_DRAIN_MULT: f32 = 0.0;
+pub const MIN_MOVE_SPEED_MULT: f32 = 0.35;
+pub const MIN_DAMAGE_DEALT_MULT: f32 = 0.30;
+pub const MAX_DAMAGE_TAKEN_MULT: f32 = 1.75;
 
 pub const WALL_ADJACENT_PENALTY: u32 = 20;
 
@@ -202,6 +208,7 @@ pub const AI_REINFORCE_EXIT_RATIO: f32 = 0.85;
 pub const AI_REINFORCE_MIN_GOLD: f32 = 24.0;
 pub const AI_REINFORCE_FINISH_SIEGE_HP_RATIO: f32 = 0.50;
 pub const AI_AMPHIBIOUS_MIN_SOLDIERS: u16 = 32;
+pub const AI_NAVAL_DETECT_RADIUS: f32 = 220.0;
 pub const AI_STARVING_FINISH_SIEGE_HP_RATIO: f32 = 0.35;
 
 pub const AI_FALLBACK_MAX_UNITS: u16 = 6;

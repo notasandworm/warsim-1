@@ -7,6 +7,7 @@ use crate::sim::army::{
     reinforce_speed_mult,
 };
 use crate::sim::ecs::UnitPools;
+use crate::sim::effects::StatusKind;
 use crate::ui::icons::{IconAtlas, IconId};
 use crate::ui::selection::{HudCommand, compute_army_breakdown};
 
@@ -346,12 +347,21 @@ pub fn draw_friendly_army_panel(
             )
         } else if !army.banner_supplied || army.is_starving() {
             if army.is_starving() || (!army.banner_supplied && army.supply_reserve_sec <= 0.0) {
-                "Starving: Supply reserve exhausted (-40% combat, -25% speed, -75% siege, taking HP attrition).\nReconnect to Capital/Port supply or pull Banner back to owned land.".to_string()
+                format!(
+                    "Starving: Supply reserve exhausted ({}).\nReconnect to Capital/Port supply or pull Banner back to owned land.",
+                    StatusKind::Starving.spec().format_effects()
+                )
             } else {
-                "Cut Off: Out of Capital/Port supply (-25% combat, -50% siege, no reinforcements).\nReconnect before supply reserve runs out to avoid starvation attrition.".to_string()
+                format!(
+                    "Cut Off: Out of Capital/Port supply ({}, no reinforcements).\nReconnect before supply reserve runs out to avoid starvation attrition.",
+                    StatusKind::CutOff.spec().format_effects()
+                )
             }
         } else if !army.supplied {
-            "Cut Off: Soldiers out of Capital/Port supply (-25% combat, -50% siege).\nPull units back into 1-hop supply before reserve runs out.".to_string()
+            format!(
+                "Cut Off: Soldiers out of Capital/Port supply ({}).\nPull units back into 1-hop supply before reserve runs out.",
+                StatusKind::CutOff.spec().format_effects()
+            )
         } else if !army.can_reinforce() {
             format!(
                 "Supplied (Hostile Territory): 1-hop offensive supply keeps soldiers at 100% combat strength.\nCapture this province or step back to owned supplied land to reinforce.{}",

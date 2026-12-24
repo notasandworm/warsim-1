@@ -271,8 +271,11 @@ pub fn draw_world_labels(
             );
 
             let show_reinforce = is_player && is_army_actively_reinforcing(nation, army.id);
-            let show_cutoff =
-                !army.banner_supplied || (!show_reinforce && (!army.supplied || army.is_starving()));
+            let show_cutoff = if army.current > 0 {
+                army.is_starving() || (!show_reinforce && army.is_cut_off())
+            } else {
+                !army.banner_supplied
+            };
             let count_text = if show_cutoff && icons.is_none() {
                 format!("{} CUT", army.current)
             } else {

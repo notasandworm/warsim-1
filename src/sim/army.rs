@@ -82,6 +82,9 @@ pub struct Army {
     pub banner_region: RegionId,
     pub banner_world: Vec2,
     pub banner_cell: (usize, usize),
+    pub physical_region: RegionId,
+    pub embarked_soldiers: u16,
+    pub disembarking_soldiers: u16,
     pub current: u16,
     pub cards: Vec<UnitCard>,
     pub has_had_units: bool,
@@ -113,6 +116,20 @@ impl Army {
     #[inline]
     pub fn has_open_card_cap(&self) -> bool {
         self.cards.iter().any(|c| c.current < c.cap)
+    }
+
+    #[inline]
+    pub fn is_mostly_embarked(&self) -> bool {
+        self.current > 0 && self.embarked_soldiers.saturating_mul(2) >= self.current
+    }
+
+    #[inline]
+    pub fn is_cut_off(&self) -> bool {
+        if self.current > 0 {
+            !self.supplied && !self.is_starving() && !self.is_mostly_embarked()
+        } else {
+            !self.banner_supplied && self.supply_reserve_sec > 0.0
+        }
     }
 
     #[inline]
@@ -347,6 +364,9 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
                 banner_region: cap_region,
                 banner_world: cap_world,
                 banner_cell: cap_cell,
+                physical_region: cap_region,
+                embarked_soldiers: 0,
+                disembarking_soldiers: 0,
                 current: 0,
                 cards: vec![UnitCard {
                     id: 0,
@@ -488,22 +508,30 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: 
         }
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     struct ArmySupplyAccum {
         live_total: u16,
         unsupplied_soldiers: u16,
         starving_soldiers: u16,
+        embarked_soldiers: u16,
+        disembarking_soldiers: u16,
         min_unsupplied_reserve: f32,
+        land_regions: Vec<(RegionId, u16)>,
     }
-    let mut accums = vec![
-        ArmySupplyAccum {
-            live_total: 0,
-            unsupplied_soldiers: 0,
-            starving_soldiers: 0,
-            min_unsupplied_reserve: SUPPLY_RESERVE_MAX_SEC,
-        };
-        nations.len() * max_armies
-    ];
+    impl ArmySupplyAccum {
+        fn new() -> Self {
+            Self {
+                live_total: 0,
+                unsupplied_soldiers: 0,
+                starving_soldiers: 0,
+                embarked_soldiers: 0,
+                disembarking_soldiers: 0,
+                min_unsupplied_reserve: SUPPLY_RESERVE_MAX_SEC,
+                land_regions: Vec::new(),
+            }
+        }
+    }
+    let mut accums = vec![ArmySupplyAccum::new(); nations.len() * max_armies];
 
     // Pass 2: evaluate per-Maniple `unit_supplied` and accumulate per-Army summaries.
     let ids: Vec<EntityId> = pools.units.iter().map(|(id, _)| id).collect();
@@ -527,11 +555,12 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: 
             continue;
         }
         let banner_region = nations[slice_idx].armies[a_idx].banner_region;
-        let check_region = pools
-            .positions
-            .get(id)
-            .and_then(|&pos| map.region_at_world(pos))
-            .unwrap_or(banner_region);
+        let pos_opt = pools.positions.get(id).copied();
+        let land_rid = pos_opt.and_then(|pos| map.region_at_world(pos));
+        let on_water = pos_opt
+            .and_then(|pos| map.world_to_cell(pos))
+            .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
+        let check_region = land_rid.unwrap_or(banner_region);
         let unit_ok = is_army_supplied(map, unit.faction, check_region);
         pools.unit_supplied.insert(id, unit_ok);
 
@@ -544,6 +573,19 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: 
 
         let acc = &mut accums[slice_idx * max_armies + a_idx];
         acc.live_total = acc.live_total.saturating_add(soldiers);
+        if on_water {
+            acc.embarked_soldiers = acc.embarked_soldiers.saturating_add(soldiers);
+        }
+        if pools.is_unit_disembarking(id) {
+            acc.disembarking_soldiers = acc.disembarking_soldiers.saturating_add(soldiers);
+        }
+        if let Some(rid) = land_rid {
+            if let Some((_, count)) = acc.land_regions.iter_mut().find(|(r, _)| *r == rid) {
+                *count = count.saturating_add(soldiers);
+            } else {
+                acc.land_regions.push((rid, soldiers));
+            }
+        }
         if !unit_ok {
             acc.unsupplied_soldiers = acc.unsupplied_soldiers.saturating_add(soldiers);
             acc.min_unsupplied_reserve = acc.min_unsupplied_reserve.min(reserve);
@@ -573,18 +615,24 @@ pub fn recompute_army_supply(map: &MapGrid, nations: &mut [NationState], pools: 
                 contested && reg.owner == Some(faction) && reg.supplied && reg.kind != RegionKind::Capital;
             army.reinforce_tier = map.region_reinforce_tier(army.banner_region, faction, contested);
 
-            let acc = if !accums.is_empty() {
-                accums[slice_idx * max_armies + a_idx]
-            } else {
-                ArmySupplyAccum {
-                    live_total: 0,
-                    unsupplied_soldiers: 0,
-                    starving_soldiers: 0,
-                    min_unsupplied_reserve: SUPPLY_RESERVE_MAX_SEC,
-                }
-            };
+            let empty_acc = ArmySupplyAccum::new();
+            let acc = accums
+                .get(slice_idx * max_armies + a_idx)
+                .unwrap_or(&empty_acc);
             army.unsupplied_soldiers = acc.unsupplied_soldiers;
             army.starving_soldiers = acc.starving_soldiers;
+            army.embarked_soldiers = acc.embarked_soldiers;
+            army.disembarking_soldiers = acc.disembarking_soldiers;
+            army.physical_region = acc
+                .land_regions
+                .iter()
+                .max_by(|(ra, ca), (rb, cb)| {
+                    ca.cmp(cb)
+                        .then_with(|| (*ra == army.banner_region).cmp(&(*rb == army.banner_region)))
+                        .then_with(|| rb.cmp(ra))
+                })
+                .map(|&(rid, _)| rid)
+                .unwrap_or(army.banner_region);
 
             if acc.live_total > 0 {
                 army.has_had_units = true;
@@ -739,6 +787,9 @@ pub fn split_army(
         banner_region: src_region,
         banner_world: new_world,
         banner_cell: new_cell,
+        physical_region: src_region,
+        embarked_soldiers: 0,
+        disembarking_soldiers: 0,
         current: 0,
         cards: vec![UnitCard {
             id: 0,
@@ -1621,19 +1672,39 @@ mod tests {
             ArmyLink::army_card(0, 0),
             4,
         );
+        recount_rosters(&mut nations, &pools);
         recompute_army_supply(&map, &mut nations, &mut pools);
         assert!(pools.is_unit_supplied(m));
+        assert_eq!(nations[0].armies[0].physical_region, cap);
         assert!(
             nations[0].armies[0].supplied,
             "army whose live units remain inside home supply stays supplied despite distant banner"
         );
+        assert!(!nations[0].armies[0].is_cut_off());
+        assert!(!nations[0].armies[0].is_mostly_embarked());
         assert!(!nations[0].armies[0].can_reinforce());
 
+        // Move units onto sea terrain: army is marked mostly embarked rather than cut off.
+        let sea_cell = (map.width / 2, map.height / 2);
+        map.cell_mut(sea_cell.0, sea_cell.1).terrain = crate::map::types_terrain::Terrain::DeepWater;
+        map.cell_mut(sea_cell.0, sea_cell.1).region_id = None;
+        pools
+            .positions
+            .insert(m, map.cell_to_world_center(sea_cell.0, sea_cell.1));
+        recompute_army_supply(&map, &mut nations, &mut pools);
+        assert!(nations[0].armies[0].is_mostly_embarked());
+        assert!(!nations[0].armies[0].is_cut_off());
+        assert_eq!(nations[0].armies[0].physical_region, distant_reg);
+
+        // Move units onto distant unsupplied land: army is physically in distant_reg and Cut Off.
         pools
             .positions
             .insert(m, map.region(distant_reg).center_world);
         recompute_army_supply(&map, &mut nations, &mut pools);
         assert!(!pools.is_unit_supplied(m));
+        assert!(!nations[0].armies[0].is_mostly_embarked());
+        assert_eq!(nations[0].armies[0].physical_region, distant_reg);
+        assert!(nations[0].armies[0].is_cut_off());
         assert!(
             !nations[0].armies[0].supplied,
             "army whose live units cross beyond 1-hop supply must be marked Cut Off"

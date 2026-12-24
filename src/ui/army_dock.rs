@@ -127,33 +127,25 @@ pub fn draw_army_dock(
             2 => "++",
             _ => "+++",
         };
-        let (status_icon, status_text, status_color) = if !army.banner_supplied
-            || (!actively_reinforcing && army.is_starving())
-        {
-            if army.is_starving() || (!army.banner_supplied && army.supply_reserve_sec <= 0.0) {
-                (
-                    Some(IconId::Cutoff),
-                    format!("Starving (R{})", army.banner_region),
-                    Color::from_rgba(255, 92, 82, 255),
-                )
-            } else {
-                (
-                    Some(IconId::Cutoff),
-                    format!(
-                        "Cut Off {:.0}s (R{})",
-                        army.supply_reserve_sec.ceil(),
-                        army.banner_region
-                    ),
-                    Color::from_rgba(255, 148, 84, 255),
-                )
-            }
-        } else if !actively_reinforcing && !army.supplied {
+        let (status_icon, status_text, status_color) = if army.is_starving() {
+            (
+                Some(IconId::Cutoff),
+                format!("Starving (R{})", army.physical_region),
+                Color::from_rgba(255, 92, 82, 255),
+            )
+        } else if army.is_mostly_embarked() {
+            (
+                None,
+                format!("At Sea -> R{}", army.banner_region),
+                Color::from_rgba(116, 212, 245, 255),
+            )
+        } else if !actively_reinforcing && army.is_cut_off() {
             (
                 Some(IconId::Cutoff),
                 format!(
                     "Cut Off {:.0}s (R{})",
                     army.supply_reserve_sec.ceil(),
-                    army.banner_region
+                    army.physical_region
                 ),
                 Color::from_rgba(255, 148, 84, 255),
             )
@@ -166,7 +158,7 @@ pub fn draw_army_dock(
             (None, text, Color::from_rgba(92, 224, 132, 255))
         } else {
             match army.order {
-                ArmyOrder::Region(rid) if rid == army.banner_region => (
+                ArmyOrder::Region(rid) if rid == army.physical_region => (
                     None,
                     format!("Holding R{}", rid),
                     theme.text_muted,
@@ -212,7 +204,7 @@ pub fn draw_army_dock(
             commands.push(HudCommand::SelectArmy(a_idx));
         }
         if btn_rect.contains(input.mouse_pos) {
-            let straggler_note = if army.starving_soldiers > 0 && army.banner_supplied {
+            let straggler_note = if army.starving_soldiers > 0 && !army.is_starving() {
                 format!("\n{} trapped stragglers starving out of supply.", army.starving_soldiers)
             } else {
                 String::new()

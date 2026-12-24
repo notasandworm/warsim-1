@@ -1590,6 +1590,9 @@ mod tests {
                 banner_region: 0,
                 banner_world: nations[0].armies[0].banner_world,
                 banner_cell: nations[0].armies[0].banner_cell,
+                physical_region: 0,
+                embarked_soldiers: 0,
+                disembarking_soldiers: 0,
                 current: 0,
                 cards: vec![crate::sim::army::UnitCard {
                     id: 0,

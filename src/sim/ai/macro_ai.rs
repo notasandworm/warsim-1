@@ -3,6 +3,8 @@ use std::collections::VecDeque;
 use coffeebean::toolkit::prelude::Timer;
 
 use crate::balance::{
+    AI_AMPHIBIOUS_ABORT_COOLDOWN_SEC, AI_AMPHIBIOUS_ABORT_MIN_SOLDIERS,
+    AI_AMPHIBIOUS_ABORT_OUTNUMBER_RATIO, AI_AMPHIBIOUS_ABORT_SURVIVOR_RATIO,
     AI_AMPHIBIOUS_MIN_SOLDIERS, AI_AMPHIBIOUS_PENALTY, AI_ATTACK_ENEMY_BONUS,
     AI_BASE_PERSONALITIES, AI_DEFEND_BORDER_BASE, AI_DEFEND_BORDER_MINE_BONUS,
     AI_DEFEND_CAPITAL_BONUS, AI_DEFEND_ENEMY_UNIT_WEIGHT, AI_DEFEND_FORT_BONUS,
@@ -12,8 +14,7 @@ use crate::balance::{
     AI_FALLBACK_MAX_UNITS, AI_FALLBACK_OUTNUMBER_RATIO, AI_FORT_GOLD_RESERVE,
     AI_FORT_MIN_FRONT_HOPS, AI_HOP_DISTANCE_WEIGHT, AI_MIN_SPLIT_SOLDIERS,
     AI_NAVAL_DETECT_RADIUS, AI_NEUTRAL_CAPITAL_SCORE, AI_NEUTRAL_MINE_SCORE,
-    AI_NEUTRAL_STANDARD_SCORE,
-    AI_OFFENSE_FORCE_RATIO_BONUS_CAP, AI_OFFENSE_LOCAL_COMMIT_CAP,
+    AI_NEUTRAL_STANDARD_SCORE, AI_OFFENSE_FORCE_RATIO_BONUS_CAP, AI_OFFENSE_LOCAL_COMMIT_CAP,
     AI_OFFENSE_LOCAL_COMMIT_WEIGHT, AI_OFFENSE_OUTNUMBERED_PENALTY_CAP, AI_OFFENSE_RATIO_WEIGHT,
     AI_OPENING_MUSTER_SOLDIERS, AI_OPPORTUNISM_BONUS, AI_PERSONALITY_JITTER, AI_PERSONALITY_MIN,
     AI_REGROUP_ENTER_MIN_SOLDIERS, AI_REGROUP_ENTER_POP_RATIO, AI_REGROUP_EXIT_MIN_SOLDIERS,
@@ -40,12 +41,30 @@ pub struct AiPersonality {
     pub opportunism: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmphibiousPhase {
+    Staging,
+    Assaulting,
+    SecuringPort,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmphibiousOp {
+    pub staging_region: RegionId,
+    pub target_region: RegionId,
+    pub water_body_id: u16,
+    pub phase: AmphibiousPhase,
+    pub launch_soldiers: u16,
+}
+
 pub struct AiBrain {
     pub faction: FactionId,
     pub enabled: bool,
     pub timer: Timer,
     pub personality: AiPersonality,
     pub state: AiState,
+    pub amphibious_op: Option<AmphibiousOp>,
+    pub amphibious_cooldown: f32,
 }
 
 pub struct MacroAiState {
@@ -103,6 +122,8 @@ impl MacroAiState {
                     timer,
                     personality,
                     state: AiState::Expand,
+                    amphibious_op: None,
+                    amphibious_cooldown: 0.0,
                 }
             })
             .collect();
@@ -247,6 +268,50 @@ fn supply_cutoff_bonus(
     bonus.min(AI_SUPPLY_CUTOFF_MAX_BONUS)
 }
 
+fn pick_coastal_staging_region(
+    map: &MapGrid,
+    faction: FactionId,
+    active_factions: usize,
+    units_in_region: &[[u16; MAX_FACTIONS]],
+    wb_filter: Option<u16>,
+    dist_from_cap: &[u32],
+    fallback: RegionId,
+) -> RegionId {
+    let fi = faction.index();
+    map.regions
+        .iter()
+        .filter(|r| {
+            r.owner == Some(faction)
+                && r.supplied
+                && r.is_coastal
+                && wb_filter.is_none_or(|wb| r.coastal_water_bodies.contains(&wb))
+        })
+        .max_by_key(|r| {
+            let enemy_here: u16 = (0..active_factions)
+                .filter(|&f| f != fi)
+                .map(|f| units_in_region[r.id as usize][f])
+                .sum();
+            let built_port = r.port.is_some_and(|p| p.built);
+            let shares_target_sea = map.regions.iter().any(|o| {
+                o.owner != Some(faction)
+                    && o.coastal_water_bodies.iter().any(|wb| {
+                        wb_filter.map_or_else(
+                            || r.coastal_water_bodies.contains(wb),
+                            |req| *wb == req && r.coastal_water_bodies.contains(&req),
+                        )
+                    })
+            });
+            (
+                enemy_here == 0,
+                built_port,
+                shares_target_sea,
+                std::cmp::Reverse(dist_from_cap[r.id as usize]),
+            )
+        })
+        .map(|r| r.id)
+        .unwrap_or(fallback)
+}
+
 /// Runs staggered utility-scoring Macro AI for each enabled, alive nation.
 pub fn update_macro_ai(
     dt: f32,
@@ -263,6 +328,7 @@ pub fn update_macro_ai(
         if fi >= nations.len() || !nations[fi].alive {
             continue;
         }
+        brain.amphibious_cooldown = (brain.amphibious_cooldown - dt).max(0.0);
         if !brain.timer.tick(dt) {
             continue;
         }
@@ -436,8 +502,91 @@ pub fn update_macro_ai(
         brain.state = next_state;
         nations[fi].ai_state = Some(next_state);
 
-        let can_launch_amphibious =
-            !has_land_expansion && total_my_soldiers >= AI_AMPHIBIOUS_MIN_SOLDIERS;
+        let can_launch_amphibious = !has_land_expansion
+            && total_my_soldiers >= AI_AMPHIBIOUS_MIN_SOLDIERS
+            && brain.amphibious_cooldown <= 0.0;
+
+        let mut aborted_recall_target: Option<RegionId> = None;
+        if cap_enemy > 0 {
+            if brain.amphibious_op.is_some() {
+                brain.amphibious_op = None;
+                brain.amphibious_cooldown = AI_AMPHIBIOUS_ABORT_COOLDOWN_SEC;
+            }
+        } else if let Some(mut op) = brain.amphibious_op {
+            let t_reg = map.region(op.target_region);
+            let target_enemies: u16 = (0..active_factions)
+                .filter(|&f| f != fi)
+                .map(|f| units_in_region[op.target_region as usize][f])
+                .sum();
+            let op_complete = t_reg.owner == Some(brain.faction)
+                && (t_reg.supplied || t_reg.port.is_none_or(|p| p.built));
+            if op_complete {
+                brain.amphibious_op = None;
+            } else {
+                match op.phase {
+                    AmphibiousPhase::Staging => {
+                        if has_land_expansion
+                            || next_state == AiState::Defend
+                            || next_state == AiState::Regroup
+                        {
+                            brain.amphibious_op = None;
+                        } else if can_launch_amphibious {
+                            op.phase = AmphibiousPhase::Assaulting;
+                            op.launch_soldiers = total_my_soldiers;
+                            brain.amphibious_op = Some(op);
+                        }
+                    }
+                    AmphibiousPhase::Assaulting => {
+                        if t_reg.owner == Some(brain.faction) {
+                            op.phase = AmphibiousPhase::SecuringPort;
+                            brain.amphibious_op = Some(op);
+                        } else {
+                            let finishing_siege = t_reg.stronghold_hp
+                                <= t_reg.stronghold_max_hp * AI_STARVING_FINISH_SIEGE_HP_RATIO;
+                            let too_few = total_my_soldiers < AI_AMPHIBIOUS_ABORT_MIN_SOLDIERS;
+                            let heavy_losses = target_enemies > 0
+                                && (total_my_soldiers as f32)
+                                    < (op.launch_soldiers as f32
+                                        * AI_AMPHIBIOUS_ABORT_SURVIVOR_RATIO);
+                            let heavily_outnumbered = target_enemies > 0
+                                && (target_enemies as f32)
+                                    > (total_my_soldiers as f32
+                                        * AI_AMPHIBIOUS_ABORT_OUTNUMBER_RATIO);
+                            if !finishing_siege && (too_few || heavy_losses || heavily_outnumbered)
+                            {
+                                brain.amphibious_op = None;
+                                brain.amphibious_cooldown = AI_AMPHIBIOUS_ABORT_COOLDOWN_SEC;
+                                let staging_ok = map.region(op.staging_region).owner
+                                    == Some(brain.faction)
+                                    && map.region(op.staging_region).supplied;
+                                aborted_recall_target = Some(if staging_ok {
+                                    op.staging_region
+                                } else {
+                                    my_cap
+                                });
+                            }
+                        }
+                    }
+                    AmphibiousPhase::SecuringPort => {
+                        let beachhead_lost = t_reg.owner != Some(brain.faction);
+                        let overwhelmed = total_my_soldiers < AI_AMPHIBIOUS_ABORT_MIN_SOLDIERS
+                            && target_enemies > total_my_soldiers.saturating_mul(2);
+                        if beachhead_lost || overwhelmed {
+                            brain.amphibious_op = None;
+                            brain.amphibious_cooldown = AI_AMPHIBIOUS_ABORT_COOLDOWN_SEC;
+                            let staging_ok = map.region(op.staging_region).owner
+                                == Some(brain.faction)
+                                && map.region(op.staging_region).supplied;
+                            aborted_recall_target = Some(if staging_ok {
+                                op.staging_region
+                            } else {
+                                my_cap
+                            });
+                        }
+                    }
+                }
+            }
+        }
 
         // Score every candidate region (owned border/threatened regions, land neighbors, and
         // overseas amphibious targets when no land expansion remains and force is ready).
@@ -570,12 +719,109 @@ pub fn update_macro_ai(
             && next_state != AiState::Regroup
             && !has_land_expansion
             && !can_launch_amphibious
+            && brain.amphibious_op.is_none()
             && candidates
                 .iter()
                 .all(|&(rid, _)| map.region(rid).owner == Some(brain.faction));
 
+        if aborted_recall_target.is_none()
+            && next_state != AiState::Defend
+            && next_state != AiState::Regroup
+        {
+            if let Some(op) = &mut brain.amphibious_op
+                && op.phase == AmphibiousPhase::Assaulting
+                && map.region(op.target_region).owner != Some(brain.faction)
+                && let Some(&(top0, _)) = candidates.first()
+            {
+                let top0_overseas = map.region(top0).owner != Some(brain.faction)
+                    && !map
+                        .land_neighbors(top0)
+                        .any(|n| map.region(n).owner == Some(brain.faction));
+                if top0_overseas && let Some(&wb) = map
+                    .region(top0)
+                    .coastal_water_bodies
+                    .iter()
+                    .find(|wb| my_coastal_wbs.contains(wb))
+                {
+                    op.target_region = top0;
+                    op.water_body_id = wb;
+                }
+            } else if brain.amphibious_op.is_none() && can_launch_amphibious {
+                if let Some(&(top0, _)) = candidates.first() {
+                    let top0_overseas = map.region(top0).owner != Some(brain.faction)
+                        && !map
+                            .land_neighbors(top0)
+                            .any(|n| map.region(n).owner == Some(brain.faction));
+                    if top0_overseas
+                        && let Some(&wb) = map
+                            .region(top0)
+                            .coastal_water_bodies
+                            .iter()
+                            .find(|wb| my_coastal_wbs.contains(wb))
+                    {
+                        let staging_region = pick_coastal_staging_region(
+                            map,
+                            brain.faction,
+                            active_factions,
+                            &units_in_region,
+                            Some(wb),
+                            &dist_from_cap,
+                            my_cap,
+                        );
+                        brain.amphibious_op = Some(AmphibiousOp {
+                            staging_region,
+                            target_region: top0,
+                            water_body_id: wb,
+                            phase: AmphibiousPhase::Assaulting,
+                            launch_soldiers: total_my_soldiers,
+                        });
+                    }
+                }
+            } else if brain.amphibious_op.is_none()
+                && pre_amphibious_staging
+                && brain.amphibious_cooldown <= 0.0
+            {
+                let stage_rid = pick_coastal_staging_region(
+                    map,
+                    brain.faction,
+                    active_factions,
+                    &units_in_region,
+                    None,
+                    &dist_from_cap,
+                    my_cap,
+                );
+                if let Some((overseas_rid, wb)) = map.regions.iter().find_map(|o| {
+                    if o.owner == Some(brain.faction) {
+                        return None;
+                    }
+                    let wb = o
+                        .coastal_water_bodies
+                        .iter()
+                        .copied()
+                        .find(|wb| map.region(stage_rid).coastal_water_bodies.contains(wb))?;
+                    Some((o.id, wb))
+                }) {
+                    brain.amphibious_op = Some(AmphibiousOp {
+                        staging_region: stage_rid,
+                        target_region: overseas_rid,
+                        water_body_id: wb,
+                        phase: AmphibiousPhase::Staging,
+                        launch_soldiers: total_my_soldiers,
+                    });
+                }
+            }
+        }
+
         let nation = &mut nations[fi];
-        let targets = if next_state == AiState::Regroup {
+        let targets = if let Some(recall_rid) = aborted_recall_target {
+            [recall_rid, recall_rid]
+        } else if let Some(op) = brain.amphibious_op {
+            let op_target = match op.phase {
+                AmphibiousPhase::Staging => op.staging_region,
+                AmphibiousPhase::Assaulting | AmphibiousPhase::SecuringPort => op.target_region,
+            };
+            [op_target, op_target]
+        } else if next_state == AiState::Regroup {
             let rally_rid = map
                 .regions
                 .iter()
@@ -600,31 +846,15 @@ pub fn update_macro_ai(
                 .unwrap_or(my_cap);
             [rally_rid, rally_rid]
         } else if pre_amphibious_staging {
-            let stage_rid = map
-                .regions
-                .iter()
-                .filter(|r| r.owner == Some(brain.faction) && r.supplied && r.is_coastal)
-                .max_by_key(|r| {
-                    let enemy_here: u16 = (0..active_factions)
-                        .filter(|&f| f != fi)
-                        .map(|f| units_in_region[r.id as usize][f])
-                        .sum();
-                    let built_port = r.port.is_some_and(|p| p.built);
-                    let shares_target_sea = map.regions.iter().any(|o| {
-                        o.owner != Some(brain.faction)
-                            && o.coastal_water_bodies
-                                .iter()
-                                .any(|wb| r.coastal_water_bodies.contains(wb))
-                    });
-                    (
-                        enemy_here == 0,
-                        built_port,
-                        shares_target_sea,
-                        std::cmp::Reverse(dist_from_cap[r.id as usize]),
-                    )
-                })
-                .map(|r| r.id)
-                .unwrap_or(my_cap);
+            let stage_rid = pick_coastal_staging_region(
+                map,
+                brain.faction,
+                active_factions,
+                &units_in_region,
+                None,
+                &dist_from_cap,
+                my_cap,
+            );
             [stage_rid, stage_rid]
         } else {
             // Assign Army 1 and Army 2 to the top two distinct targets while preserving
@@ -674,6 +904,8 @@ pub fn update_macro_ai(
 
         let want_single = next_state == AiState::Regroup
             || pre_amphibious_staging
+            || brain.amphibious_op.is_some()
+            || aborted_recall_target.is_some()
             || army1_target == army2_target
             || cap_enemy > 0;
 
@@ -702,9 +934,16 @@ pub fn update_macro_ai(
                     .map(|(rid, _)| rid as RegionId)
             });
 
+            let in_amphibious_commit = brain.amphibious_op.is_some_and(|op| {
+                matches!(
+                    op.phase,
+                    AmphibiousPhase::Assaulting | AmphibiousPhase::SecuringPort
+                )
+            });
+
             let mut ordered_target = target;
-            let mut triggered_fallback = false;
-            if nation.armies[a_idx].is_starving() {
+            let mut triggered_fallback = aborted_recall_target.is_some();
+            if aborted_recall_target.is_none() && !in_amphibious_commit && nation.armies[a_idx].is_starving() {
                 let t_reg = map.region(ordered_target);
                 let finishing_siege = t_reg.owner != Some(brain.faction)
                     && t_reg.stronghold_hp <= t_reg.stronghold_max_hp * AI_STARVING_FINISH_SIEGE_HP_RATIO;
@@ -802,7 +1041,9 @@ pub fn update_macro_ai(
                 );
             }
 
-            if !triggered_fallback {
+            if in_amphibious_commit {
+                nation.armies[a_idx].ai_reinforcing = false;
+            } else if !triggered_fallback {
                 if opening_muster && a_idx == 0 {
                     nation.armies[a_idx].ai_reinforcing = false;
                     ordered_target = my_cap;
@@ -905,11 +1146,16 @@ pub fn update_macro_ai(
                 .iter()
                 .any(|r| r.owner != Some(brain.faction) && my_landmasses.contains(&r.landmass_id));
 
-            let unsupplied_beachhead_port = map
-                .regions
-                .iter()
-                .find(|r| !r.supplied && map.is_port_buildable(r.id, brain.faction))
-                .map(|r| r.id);
+            let op_port_target = brain
+                .amphibious_op
+                .map(|op| op.target_region)
+                .filter(|&rid| map.is_port_buildable(rid, brain.faction));
+            let unsupplied_beachhead_port = op_port_target.or_else(|| {
+                map.regions
+                    .iter()
+                    .find(|r| !r.supplied && map.is_port_buildable(r.id, brain.faction))
+                    .map(|r| r.id)
+            });
 
             let home_port = if unsupplied_beachhead_port.is_none()
                 && (!has_local_expansion || nation.gold >= crate::map::grid::PORT_BUILD_COST)
@@ -935,7 +1181,16 @@ pub fn update_macro_ai(
                         if already_built_on_wb {
                             return None;
                         }
-                        let priority = if overseas_wbs.contains(&wb) { 2 } else { 1 };
+                        let priority = if brain
+                            .amphibious_op
+                            .is_some_and(|op| op.water_body_id == wb)
+                        {
+                            3
+                        } else if overseas_wbs.contains(&wb) {
+                            2
+                        } else {
+                            1
+                        };
                         Some((r.id, priority))
                     })
                     .max_by_key(|&(_, prio)| prio)
@@ -1934,6 +2189,230 @@ mod tests {
         nations[0].gold = 0.0;
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
         assert_eq!(nations[0].armies[0].banner_region, 2);
+    }
+
+    #[test]
+    fn test_macro_ai_amphibious_op_commits_through_capture_and_port_completion() {
+        use crate::map::grid::{ConnectionKind, PortSite, Region, RegionConnection};
+
+        let mut map = MapGrid::new(40, 20);
+        let mk_region = |id: RegionId,
+                         cell: (usize, usize),
+                         kind: RegionKind,
+                         owner: Option<FactionId>,
+                         landmass_id: u16,
+                         port: Option<PortSite>,
+                         neighbors: &[RegionId]| {
+            Region {
+                id,
+                center_cell: cell,
+                center_world: map.cell_to_world_center(cell.0, cell.1),
+                kind,
+                owner,
+                supplied: false,
+                road_supplied: false,
+                fort: false,
+                has_road: false,
+                stronghold_hp: 150.0,
+                stronghold_max_hp: 150.0,
+                mine_ramp: 0.0,
+                cell_count: 25,
+                landmass_id,
+                is_coastal: true,
+                coastal_water_bodies: vec![0],
+                port,
+                connections: neighbors
+                    .iter()
+                    .map(|&neighbor| RegionConnection {
+                        neighbor,
+                        kind: ConnectionKind::Land,
+                    })
+                    .collect(),
+            }
+        };
+
+        // Island 0: R0 (F0 coastal Cap with built Port).
+        // Island 1 across sea wb=0: R1 (Neutral coastal Mine with unbuilt PortSite).
+        map.regions = vec![
+            mk_region(
+                0,
+                (6, 10),
+                RegionKind::Capital,
+                Some(FactionId(0)),
+                0,
+                Some(PortSite {
+                    cell: (6, 10),
+                    world: map.cell_to_world_center(6, 10),
+                    water_body_id: 0,
+                    built: true,
+                }),
+                &[],
+            ),
+            mk_region(
+                1,
+                (32, 10),
+                RegionKind::Mine,
+                None,
+                1,
+                Some(PortSite {
+                    cell: (32, 10),
+                    world: map.cell_to_world_center(32, 10),
+                    water_body_id: 0,
+                    built: false,
+                }),
+                &[],
+            ),
+        ];
+        stamp_region_cells(&mut map);
+        map.nation_count = 1;
+        map.recompute_supply();
+
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, 1, 1);
+
+        for _ in 0..9 {
+            pools.spawn_maniple(
+                FactionId(0),
+                map.region(0).center_world,
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+
+        // 1. Launch starts Assaulting op toward R1.
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(
+            ai.brains[0].amphibious_op.map(|op| (op.phase, op.target_region)),
+            Some((AmphibiousPhase::Assaulting, 1))
+        );
+        assert_eq!(nations[0].armies[0].banner_region, 1);
+
+        // 2. Capture R1 (still unsupplied until Port completes) and simulate starving units:
+        // SecuringPort must hold R1 and queue BuildOrder::Port(1) instead of starving-recalling.
+        map.region_mut(1).owner = Some(FactionId(0));
+        map.recompute_supply();
+        assert!(!map.region(1).supplied);
+        for (id, _) in pools.units.iter() {
+            pools.positions.insert(id, map.region(1).center_world);
+            pools.supply_reserves.insert(id, 0.0);
+        }
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(
+            ai.brains[0].amphibious_op.map(|op| op.phase),
+            Some(AmphibiousPhase::SecuringPort)
+        );
+        assert_eq!(
+            nations[0].armies[0].banner_region, 1,
+            "SecuringPort must commit at the beachhead instead of starving-recalling home"
+        );
+        assert!(nations[0].is_port_queued(1));
+
+        // 3. Complete Port in R1 -> beachhead becomes supplied and op completes cleanly.
+        assert_eq!(map.build_port_for_region(1), 1);
+        assert!(map.region(1).supplied);
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(ai.brains[0].amphibious_op, None);
+    }
+
+    #[test]
+    fn test_macro_ai_amphibious_op_aborts_on_heavy_losses_and_sets_cooldown() {
+        use crate::map::grid::{ConnectionKind, Region, RegionConnection};
+
+        let mut map = MapGrid::new(40, 20);
+        let mk_region = |id: RegionId,
+                         cell: (usize, usize),
+                         kind: RegionKind,
+                         owner: Option<FactionId>,
+                         landmass_id: u16| {
+            Region {
+                id,
+                center_cell: cell,
+                center_world: map.cell_to_world_center(cell.0, cell.1),
+                kind,
+                owner,
+                supplied: false,
+                road_supplied: false,
+                fort: false,
+                has_road: false,
+                stronghold_hp: 150.0,
+                stronghold_max_hp: 150.0,
+                mine_ramp: 0.0,
+                cell_count: 25,
+                landmass_id,
+                is_coastal: true,
+                coastal_water_bodies: vec![0],
+                port: None,
+                connections: Vec::<RegionConnection>::new(),
+            }
+        };
+
+        // F0 owns R0 (Island 0); F1 owns defended R1 (Island 1) + R2 (F1 Cap).
+        map.regions = vec![
+            mk_region(0, (6, 10), RegionKind::Capital, Some(FactionId(0)), 0),
+            mk_region(1, (32, 10), RegionKind::Mine, Some(FactionId(1)), 1),
+            mk_region(2, (36, 10), RegionKind::Capital, Some(FactionId(1)), 1),
+        ];
+        map.regions[1].connections.push(RegionConnection {
+            neighbor: 2,
+            kind: ConnectionKind::Land,
+        });
+        map.regions[2].connections.push(RegionConnection {
+            neighbor: 1,
+            kind: ConnectionKind::Land,
+        });
+        stamp_region_cells(&mut map);
+        map.nation_count = 2;
+        map.recompute_supply();
+
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut ai = MacroAiState::new(None, 2, 1);
+        ai.brains[0].enabled = true;
+        ai.brains[1].enabled = false;
+
+        // Launch 36 F0 soldiers toward overseas R1.
+        for _ in 0..9 {
+            pools.spawn_maniple(
+                FactionId(0),
+                map.region(0).center_world,
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(
+            ai.brains[0].amphibious_op.map(|op| op.phase),
+            Some(AmphibiousPhase::Assaulting)
+        );
+
+        // Simulate heavy casualties (only 8 F0 survivors left) against 20 F1 defenders on R1.
+        let f0_ids: Vec<_> = pools
+            .units
+            .iter()
+            .filter_map(|(id, u)| (u.faction == FactionId(0)).then_some(id))
+            .collect();
+        for &id in f0_ids.iter().skip(2) {
+            pools.queue_despawn(id);
+        }
+        pools.flush_despawns();
+        for _ in 0..5 {
+            pools.spawn_maniple(
+                FactionId(1),
+                map.region(1).center_world,
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert_eq!(ai.brains[0].amphibious_op, None);
+        assert!(ai.brains[0].amphibious_cooldown > 0.0);
+        assert_eq!(
+            nations[0].armies[0].banner_region, 0,
+            "aborted amphibious assault must pull survivors back to staging_region R0"
+        );
+        assert!(nations[0].armies[0].disengage_timer > 0.0);
     }
 
     #[test]

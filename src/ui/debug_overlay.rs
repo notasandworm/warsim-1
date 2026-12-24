@@ -94,7 +94,6 @@ pub fn format_army_debug_tag(army: &Army, state_label: &str, ai_state: Option<Ai
 }
 
 /// Computes the mean world position of all live soldiers in `(faction, army_idx)`.
-#[allow(dead_code)]
 pub fn army_centroid(pools: &UnitPools, faction: FactionId, army_idx: usize) -> Option<Vec2> {
     let mut stats = ArmyDebugStats::default();
     for (id, unit) in pools.units.iter() {

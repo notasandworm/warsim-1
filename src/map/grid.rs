@@ -111,7 +111,6 @@ pub struct RegionConnection {
 pub struct FactionId(pub u8);
 
 impl FactionId {
-    #[allow(dead_code)]
     #[inline]
     pub fn index(self) -> usize {
         self.0 as usize
@@ -422,7 +421,7 @@ impl MapGrid {
     }
 
     /// Verifies that every region within each `Landmass` is reachable on foot via passable cells.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_each_landmass_internally_reachable(&self) -> bool {
         for lm in &self.landmasses {
             if lm.region_ids.len() <= 1 {
@@ -467,7 +466,7 @@ impl MapGrid {
     }
 
     #[inline]
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn has_neighbor(&self, a: RegionId, b: RegionId) -> bool {
         self.navigable_neighbors(a).any(|n| n == b)
     }
@@ -581,7 +580,6 @@ impl MapGrid {
     }
 
     /// Returns the passable cell at `world_pos`, or the nearest passable cell within 8 cells.
-    #[allow(dead_code)]
     pub fn nearest_passable_cell(&self, world_pos: Vec2) -> Option<(usize, usize)> {
         let (cx, cy) = self.world_to_cell(world_pos)?;
         if self.cell(cx, cy).is_passable() {
@@ -622,7 +620,19 @@ impl MapGrid {
         &self.regions[id as usize]
     }
 
-    #[allow(dead_code)]
+    /// Returns the closest region whose Stronghold center lies within `radius` world units of `world_pos`.
+    pub fn nearest_stronghold_within(&self, world_pos: Vec2, radius: f32) -> Option<&Region> {
+        self.regions
+            .iter()
+            .filter_map(|r| {
+                let d = r.center_world.distance(world_pos);
+                (d <= radius).then_some((r, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(r, _)| r)
+    }
+
+    #[cfg(test)]
     #[inline]
     pub fn region_mut(&mut self, id: RegionId) -> &mut Region {
         &mut self.regions[id as usize]
@@ -630,7 +640,7 @@ impl MapGrid {
 
     /// Runs a 4-neighbor BFS over passable cells from region 0's center to confirm
     /// every region's center cell is reachable.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_all_regions_reachable(&self) -> bool {
         if self.regions.is_empty() {
             return true;

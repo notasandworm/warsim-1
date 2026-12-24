@@ -102,8 +102,8 @@ fn is_order_valid(map: &MapGrid, faction: crate::map::grid::FactionId, order: Bu
     }
 }
 
-/// Updates Mine income ramp-up, Population Cap, Gold income, queued road paving,
-/// and Capital auto-training. Returns `true` if any queued road was paved this tick.
+/// Updates Mine income ramp-up, Population Cap, Gold income, FIFO Road/Port/Fort builds,
+/// and in-field Army reinforcement. Returns `true` if any build completed this tick.
 pub fn update_economy(
     dt: f32,
     map: &mut MapGrid,
@@ -878,7 +878,7 @@ mod tests {
         assert!(nations[0].toggle_road_queue(road_rid));
         assert!(nations[0].toggle_port_queue(port_rid));
 
-        // With 45g, Road (40g) starts active build; Port (60g) stays queued.
+        // With 45g, Road (40g) starts active build; Port (150g) stays queued.
         nations[0].gold = ROAD_BUILD_COST + 5.0;
         nations[0].armies[0].flow_dirty = false;
         assert!(!update_economy(
@@ -914,7 +914,7 @@ mod tests {
         );
         assert!(nations[0].armies[0].flow_dirty);
 
-        // Once Gold reaches 60g, the Port starts and completes after PORT_BUILD_TIME_SEC even while unsupplied.
+        // Once Gold reaches PORT_BUILD_COST, the Port starts and completes after PORT_BUILD_TIME_SEC even while unsupplied.
         nations[0].gold = PORT_BUILD_COST;
         nations[0].armies[0].flow_dirty = false;
         assert!(!update_economy(

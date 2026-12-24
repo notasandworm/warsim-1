@@ -299,6 +299,7 @@ impl NationState {
         self.is_order_queued(BuildOrder::Road(region_id))
     }
 
+    #[cfg(test)]
     pub fn toggle_road_queue(&mut self, region_id: RegionId) -> bool {
         self.toggle_build_order(BuildOrder::Road(region_id))
     }
@@ -307,6 +308,7 @@ impl NationState {
         self.is_order_queued(BuildOrder::Port(region_id))
     }
 
+    #[cfg(test)]
     pub fn toggle_port_queue(&mut self, region_id: RegionId) -> bool {
         self.toggle_build_order(BuildOrder::Port(region_id))
     }
@@ -315,6 +317,7 @@ impl NationState {
         self.is_order_queued(BuildOrder::Fort(region_id))
     }
 
+    #[cfg(test)]
     pub fn toggle_fort_queue(&mut self, region_id: RegionId) -> bool {
         self.toggle_build_order(BuildOrder::Fort(region_id))
     }
@@ -1155,23 +1158,10 @@ pub fn move_banner_to_world(
         return None;
     }
 
-    let snap_reg = map
-        .regions
-        .iter()
-        .filter_map(|r| {
-            let d = r.center_world.distance(world_pos);
-            if d <= STRONGHOLD_SNAP_RADIUS {
-                Some((r, d))
-            } else {
-                None
-            }
-        })
-        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(r, _)| r);
-
-    let (target_region, target_world, target_cell) = if let Some(reg) = snap_reg {
-        (reg.id, reg.center_world, reg.center_cell)
-    } else {
+    let (target_region, target_world, target_cell) =
+        if let Some(reg) = map.nearest_stronghold_within(world_pos, STRONGHOLD_SNAP_RADIUS) {
+            (reg.id, reg.center_world, reg.center_cell)
+        } else {
         let cell = map.nearest_banner_cell(world_pos)?;
         let rid = map.cell(cell.0, cell.1).region_id?;
         let world = if map.world_to_cell(world_pos) == Some(cell) {
@@ -1241,6 +1231,21 @@ pub(crate) fn resolve_intercept_spot(
             .unwrap_or(fallback_region)
     });
     Some((rid, cell_world, cell))
+}
+
+/// Drops an active Intercept order back to a stationary `Region` hold at the resolved
+/// passable spot nearest the Army's current Banner position.
+pub fn cancel_intercept_to_hold(map: &MapGrid, army: &mut Army) {
+    if let Some((rid, world, cell)) =
+        resolve_intercept_spot(map, army.banner_world, army.banner_region)
+    {
+        army.banner_region = rid;
+        army.banner_world = world;
+        army.banner_cell = cell;
+    }
+    army.order = ArmyOrder::Region(army.banner_region);
+    army.intercept_repath_timer = 0.0;
+    army.flow_dirty = true;
 }
 
 /// Orders an Army to dynamically intercept an enemy Army's live unit cluster anchored at `initial_world`.

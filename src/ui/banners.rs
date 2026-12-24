@@ -96,30 +96,6 @@ pub fn hit_test_banner_screen(
     None
 }
 
-/// Returns `(faction, army_idx)` if `world_pos` hits a visible Army Banner pin.
-#[allow(dead_code)]
-pub fn hit_test_banner(
-    nations: &[NationState],
-    player_faction: usize,
-    world_pos: Vec2,
-) -> Option<(FactionId, usize)> {
-    for nation in nations {
-        if !nation.alive {
-            continue;
-        }
-        let is_player = nation.faction.index() == player_faction;
-        for army in &nation.armies {
-            if !is_player && army.current == 0 {
-                continue;
-            }
-            if banner_hit_rect(army).contains(world_pos) {
-                return Some((nation.faction, army.id));
-            }
-        }
-    }
-    None
-}
-
 /// Returns `(faction, army_idx)` for the nearest live unit within `radius` of `world_pos`
 /// that belongs to an active Army of an alive nation.
 pub fn hit_test_unit_army(

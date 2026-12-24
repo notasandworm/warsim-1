@@ -22,13 +22,7 @@ pub fn draw_army_dock(
     let pad = ui.px(10.0);
     let gap = ui.px(8.0);
     let btn_w = (rect.w - pad * 2.0).max(ui.px(100.0));
-    let count = player.armies.len().clamp(1, MAX_ARMIES);
-    let slot_h = ((rect.h - pad * 2.0 - gap) * 0.5).max(ui.px(38.0));
-    let btn_h = if player.armies.len() <= 2 {
-        slot_h
-    } else {
-        ((rect.h - pad * 2.0 - gap * (count.saturating_sub(1) as f32)) / count as f32).max(ui.px(38.0))
-    };
+    let btn_h = ((rect.h - pad * 2.0 - gap) * 0.5).max(ui.px(38.0));
 
     for (a_idx, army) in player.armies.iter().take(MAX_ARMIES).enumerate() {
         let btn_rect = Rect::new(

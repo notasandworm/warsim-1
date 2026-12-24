@@ -7,9 +7,9 @@ use crate::map::grid::{FactionId, MapGrid, RegionId, accent_color};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, RmbOrderTarget, resolve_rmb_target, update_macro_ai};
 use crate::sim::army::{
-    ArmyOrder, ArmyStance, MergeOutcome, NationState, init_nations, move_banner_to_world,
-    order_intercept, order_merge, resolve_intercept_spot, set_faction_stance, split_army,
-    toggle_army_stance,
+    ArmyOrder, ArmyStance, BuildOrder, MergeOutcome, NationState, cancel_intercept_to_hold,
+    init_nations, move_banner_to_world, order_intercept, order_merge, set_faction_stance,
+    split_army, toggle_army_stance,
 };
 use crate::sim::combat::{CombatWorld, step_combat};
 use crate::sim::economy::update_economy;
@@ -209,33 +209,7 @@ impl PlayScene {
                     }
                 }
                 HudCommand::MergeArmy { src_idx, dst_idx } => {
-                    match order_merge(
-                        &mut self.nations,
-                        PLAYER_FACTION,
-                        src_idx,
-                        dst_idx,
-                        &self.map,
-                        &mut self.pools,
-                    ) {
-                        MergeOutcome::MergedImmediate { survivor } => {
-                            self.hud_state.selection.select_army(survivor);
-                            if let Some(army) = self.nations[PLAYER_FACTION].armies.get(survivor) {
-                                self.hud_state.trigger_order_pulse(
-                                    army.banner_world,
-                                    Color::from_rgba(116, 212, 245, 255),
-                                );
-                            }
-                        }
-                        MergeOutcome::MarchingToMerge => {
-                            if let Some(army) = self.nations[PLAYER_FACTION].armies.get(dst_idx) {
-                                self.hud_state.trigger_order_pulse(
-                                    army.banner_world,
-                                    Color::from_rgba(116, 212, 245, 255),
-                                );
-                            }
-                        }
-                        MergeOutcome::Invalid => {}
-                    }
+                    self.issue_merge_order(src_idx, dst_idx);
                 }
                 HudCommand::CancelMerge { army_idx } => {
                     if let Some(army) = self.nations[PLAYER_FACTION].armies.get_mut(army_idx)
@@ -250,26 +224,17 @@ impl PlayScene {
                 }
                 HudCommand::CancelIntercept { army_idx } => {
                     if let Some(army) = self.nations[PLAYER_FACTION].armies.get_mut(army_idx) {
-                        if let Some((rid, world, cell)) =
-                            resolve_intercept_spot(&self.map, army.banner_world, army.banner_region)
-                        {
-                            army.banner_region = rid;
-                            army.banner_world = world;
-                            army.banner_cell = cell;
-                        }
-                        army.order = ArmyOrder::Region(army.banner_region);
-                        army.intercept_repath_timer = 0.0;
-                        army.flow_dirty = true;
+                        cancel_intercept_to_hold(&self.map, army);
                     }
                 }
                 HudCommand::BuildRoad { region_id } => {
-                    self.toggle_or_build_road(region_id);
+                    self.toggle_or_build(BuildOrder::Road(region_id));
                 }
                 HudCommand::BuildPort { region_id } => {
-                    self.toggle_or_build_port(region_id);
+                    self.toggle_or_build(BuildOrder::Port(region_id));
                 }
                 HudCommand::BuildFort { region_id } => {
-                    self.toggle_or_build_fort(region_id);
+                    self.toggle_or_build(BuildOrder::Fort(region_id));
                 }
                 HudCommand::CancelFrontBuildOrder => {
                     self.nations[PLAYER_FACTION].cancel_front_build_order();
@@ -314,79 +279,91 @@ impl PlayScene {
         }
     }
 
-    fn road_target_region(&self) -> Option<RegionId> {
+    fn issue_merge_order(&mut self, src_idx: usize, dst_idx: usize) {
+        match order_merge(
+            &mut self.nations,
+            PLAYER_FACTION,
+            src_idx,
+            dst_idx,
+            &self.map,
+            &mut self.pools,
+        ) {
+            MergeOutcome::MergedImmediate { survivor } => {
+                self.hud_state.selection.select_army(survivor);
+                if let Some(army) = self.nations[PLAYER_FACTION].armies.get(survivor) {
+                    self.hud_state.trigger_order_pulse(
+                        army.banner_world,
+                        Color::from_rgba(116, 212, 245, 255),
+                    );
+                }
+            }
+            MergeOutcome::MarchingToMerge => {
+                if let Some(army) = self.nations[PLAYER_FACTION].armies.get(dst_idx) {
+                    self.hud_state.trigger_order_pulse(
+                        army.banner_world,
+                        Color::from_rgba(116, 212, 245, 255),
+                    );
+                }
+            }
+            MergeOutcome::Invalid => {}
+        }
+    }
+
+    fn build_target_region(
+        &self,
+        can_build: impl Fn(RegionId, FactionId) -> bool,
+    ) -> Option<RegionId> {
         let player = &self.nations[PLAYER_FACTION];
         resolve_build_target_region(
             self.hud_state.selection,
             self.hovered_region,
             player,
-            |rid| self.map.is_road_buildable(rid, player.faction),
+            |rid| can_build(rid, player.faction),
         )
+    }
+
+    fn road_target_region(&self) -> Option<RegionId> {
+        self.build_target_region(|rid, f| self.map.is_road_buildable(rid, f))
     }
 
     fn port_target_region(&self) -> Option<RegionId> {
-        let player = &self.nations[PLAYER_FACTION];
-        resolve_build_target_region(
-            self.hud_state.selection,
-            self.hovered_region,
-            player,
-            |rid| self.map.is_port_buildable(rid, player.faction),
-        )
+        self.build_target_region(|rid, f| self.map.is_port_buildable(rid, f))
     }
 
     fn fort_target_region(&self) -> Option<RegionId> {
-        let player = &self.nations[PLAYER_FACTION];
-        resolve_build_target_region(
-            self.hud_state.selection,
-            self.hovered_region,
-            player,
-            |rid| self.map.is_fort_buildable(rid, player.faction),
-        )
+        self.build_target_region(|rid, f| self.map.is_fort_buildable(rid, f))
+    }
+
+    fn toggle_or_build(&mut self, order: BuildOrder) -> bool {
+        let player = &mut self.nations[PLAYER_FACTION];
+        if !player.alive {
+            return false;
+        }
+        if player.is_order_queued(order) {
+            player.toggle_build_order(order);
+            return true;
+        }
+        let buildable = match order {
+            BuildOrder::Road(rid) => self.map.is_road_buildable(rid, player.faction),
+            BuildOrder::Port(rid) => self.map.is_port_buildable(rid, player.faction),
+            BuildOrder::Fort(rid) => self.map.is_fort_buildable(rid, player.faction),
+        };
+        if !buildable {
+            return false;
+        }
+        player.toggle_build_order(order)
     }
 
     fn toggle_or_build_road(&mut self, region_id: RegionId) -> bool {
-        let player = &mut self.nations[PLAYER_FACTION];
-        if !player.alive {
-            return false;
-        }
-        if player.is_road_queued(region_id) {
-            player.toggle_road_queue(region_id);
-            return true;
-        }
-        if !self.map.is_road_buildable(region_id, player.faction) {
-            return false;
-        }
-        player.toggle_road_queue(region_id)
+        self.toggle_or_build(BuildOrder::Road(region_id))
     }
 
     fn toggle_or_build_port(&mut self, region_id: RegionId) -> bool {
-        let player = &mut self.nations[PLAYER_FACTION];
-        if !player.alive {
-            return false;
-        }
-        if player.is_port_queued(region_id) {
-            player.toggle_port_queue(region_id);
-            return true;
-        }
-        if !self.map.is_port_buildable(region_id, player.faction) {
-            return false;
-        }
-        player.toggle_port_queue(region_id)
+        self.toggle_or_build(BuildOrder::Port(region_id))
     }
 
     fn toggle_or_build_fort(&mut self, region_id: RegionId) -> bool {
-        let player = &mut self.nations[PLAYER_FACTION];
-        if !player.alive {
-            return false;
-        }
-        if player.is_fort_queued(region_id) {
-            player.toggle_fort_queue(region_id);
-            return true;
-        }
-        if !self.map.is_fort_buildable(region_id, player.faction) {
-            return false;
-        }
-        player.toggle_fort_queue(region_id)
+        self.toggle_or_build(BuildOrder::Fort(region_id))
     }
 }
 
@@ -493,36 +470,7 @@ impl Scene<GameCtx> for PlayScene {
                     self.hovered_unit_army,
                 ) {
                     RmbOrderTarget::MergeFriendly { target_army } => {
-                        match order_merge(
-                            &mut self.nations,
-                            PLAYER_FACTION,
-                            army_idx,
-                            target_army,
-                            &self.map,
-                            &mut self.pools,
-                        ) {
-                            MergeOutcome::MergedImmediate { survivor } => {
-                                self.hud_state.selection.select_army(survivor);
-                                if let Some(army) = self.nations[PLAYER_FACTION].armies.get(survivor)
-                                {
-                                    self.hud_state.trigger_order_pulse(
-                                        army.banner_world,
-                                        Color::from_rgba(116, 212, 245, 255),
-                                    );
-                                }
-                            }
-                            MergeOutcome::MarchingToMerge => {
-                                if let Some(army) =
-                                    self.nations[PLAYER_FACTION].armies.get(target_army)
-                                {
-                                    self.hud_state.trigger_order_pulse(
-                                        army.banner_world,
-                                        Color::from_rgba(116, 212, 245, 255),
-                                    );
-                                }
-                            }
-                            MergeOutcome::Invalid => {}
-                        }
+                        self.issue_merge_order(army_idx, target_army);
                     }
                     RmbOrderTarget::InterceptEnemy {
                         target_faction,
@@ -600,10 +548,7 @@ impl Scene<GameCtx> for PlayScene {
                 GameEvent::SupplyUpdated => {
                     supply_changed = true;
                 }
-                GameEvent::NationEliminated { faction } => {
-                    if faction.index() == PLAYER_FACTION {
-                        self.outcome = MatchOutcome::Defeat;
-                    }
+                GameEvent::NationEliminated { .. } => {
                     supply_changed = true;
                 }
             }

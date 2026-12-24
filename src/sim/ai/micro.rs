@@ -716,7 +716,7 @@ mod tests {
         );
         let enemy_pos = map.cell_to_world_center(10, 10) + vec2(55.0, 0.0);
         let enemy_in_field = pools.spawn_unit(FactionId(1), enemy_pos, ArmyLink::army_card(0, 0));
-        recount_rosters_local(&mut nations, &pools);
+        crate::sim::army::recount_rosters(&mut nations, &pools);
 
         order_intercept(&mut nations[0], 0, FactionId(1), 0, enemy_pos, &map);
         assert_eq!(nations[0].armies[0].stance, ArmyStance::Hold);
@@ -751,9 +751,5 @@ mod tests {
         move_banner(&mut nations[0], 0, 1, &map);
         assert_eq!(nations[0].armies[0].stance, ArmyStance::Hold);
         pools.audit_no_leaks();
-    }
-
-    fn recount_rosters_local(nations: &mut [NationState], pools: &UnitPools) {
-        crate::sim::army::recount_rosters(nations, pools);
     }
 }

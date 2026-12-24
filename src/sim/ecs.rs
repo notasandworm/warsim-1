@@ -1,5 +1,5 @@
 use coffeebean::toolkit::prelude::{
-    DespawnQueue, EntityAllocator, EntityId, SparseSet, Vec2, assert_no_leaks,
+    DespawnQueue, EntityAllocator, EntityId, SparseSet, Vec2,
 };
 
 use crate::map::grid::FactionId;
@@ -166,7 +166,7 @@ impl UnitPools {
         id
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn spawn_unit(&mut self, faction: FactionId, pos: Vec2, army_link: ArmyLink) -> EntityId {
         let id = self.allocator.spawn();
         self.positions.insert(id, pos);
@@ -227,8 +227,9 @@ impl UnitPools {
         });
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn audit_no_leaks(&self) {
+        use coffeebean::toolkit::prelude::assert_no_leaks;
         assert_no_leaks(&self.allocator, &self.positions, "positions");
         assert_no_leaks(&self.allocator, &self.velocities, "velocities");
         assert_no_leaks(&self.allocator, &self.facings, "facings");

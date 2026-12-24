@@ -7,7 +7,8 @@ use crate::balance::{
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{FactionId, MapGrid, RegionId};
 use crate::sim::army::{
-    ArmyOrder, NationState, complete_merge, is_army_physically_at_region, resolve_intercept_spot,
+    ArmyOrder, NationState, cancel_intercept_to_hold, complete_merge, is_army_physically_at_region,
+    resolve_intercept_spot,
 };
 use crate::sim::ecs::UnitPools;
 
@@ -47,22 +48,8 @@ pub fn resolve_rmb_target(
         return RmbOrderTarget::MergeFriendly { target_army };
     }
 
-    let stronghold_hit = map
-        .regions
-        .iter()
-        .filter_map(|r| {
-            let d = r.center_world.distance(world_mouse);
-            if d <= STRONGHOLD_SNAP_RADIUS {
-                Some((r.id, d))
-            } else {
-                None
-            }
-        })
-        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(rid, _)| rid);
-
-    if let Some(rid) = stronghold_hit {
-        return RmbOrderTarget::Stronghold(rid);
+    if let Some(reg) = map.nearest_stronghold_within(world_mouse, STRONGHOLD_SNAP_RADIUS) {
+        return RmbOrderTarget::Stronghold(reg.id);
     }
 
     if let Some((target_faction, target_army)) =
@@ -79,7 +66,7 @@ pub fn resolve_rmb_target(
 }
 
 /// Resolves all `ArmyOrder::Intercept` orders against the target enemy Army's nearest live
-/// unit cluster, ignoring distant Capital reinforcement streams and throttling flow-field rebuilds.
+/// unit cluster, ignoring distant detached squads and throttling flow-field rebuilds.
 /// Falls back to holding the last position once the target nation is eliminated or no units
 /// remain near the tracked cluster.
 pub fn resolve_intercept_orders(
@@ -156,16 +143,7 @@ pub fn resolve_intercept_orders(
 
             let Some(seed) = seed_pos.filter(|s| s.distance_squared(army.banner_world) <= break_radius_sq)
             else {
-                if let Some((rid, world, cell)) =
-                    resolve_intercept_spot(map, army.banner_world, army.banner_region)
-                {
-                    army.banner_region = rid;
-                    army.banner_world = world;
-                    army.banner_cell = cell;
-                }
-                army.order = ArmyOrder::Region(army.banner_region);
-                army.intercept_repath_timer = 0.0;
-                army.flow_dirty = true;
+                cancel_intercept_to_hold(map, army);
                 continue;
             };
 

@@ -136,7 +136,7 @@ fn draw_action_icon_button(
 }
 
 /// Draws the bottom-left inspector panel for a selected Province, including Stronghold HP bar,
-/// economy/infrastructure summary, and vertically stacked Road/Port icon actions.
+/// economy/infrastructure summary, and vertically stacked Road/Port/Fort icon actions.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_province_panel(
     rect: Rect,

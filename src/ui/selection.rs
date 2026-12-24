@@ -272,7 +272,7 @@ pub fn compute_army_breakdown(
     breakdown
 }
 
-/// Resolves the target region for Road (`[B]`) or Port (`[P]`) commands.
+/// Resolves the target region for Road (`[B]`), Port (`[P]`), or Fort (`[F]`) commands.
 /// Priority: inspected Province, then hovered Province, then active friendly Army's region.
 pub fn resolve_build_target_region(
     selection: HudSelection,

@@ -61,12 +61,6 @@ impl CombatWorld {
     }
 }
 
-impl Default for CombatWorld {
-    fn default() -> Self {
-        Self::new(crate::app::WORLD_WIDTH, crate::app::WORLD_HEIGHT)
-    }
-}
-
 fn is_friendly_built_port_region(map: &MapGrid, pos: Vec2, faction: FactionId) -> bool {
     map.region_at_world(pos).is_some_and(|rid| {
         let reg = map.region(rid);
@@ -75,7 +69,7 @@ fn is_friendly_built_port_region(map: &MapGrid, pos: Vec2, faction: FactionId) -
 }
 
 /// Runs one fixed simulation step of intercept resolution, supply refresh, flow-field updates,
-/// spatial grid rebuilds, staggered target acquisition, 4-state micro AI, and Stronghold siege.
+/// spatial grid rebuilds, staggered target acquisition, 3-state micro AI, and Stronghold siege.
 pub fn step_combat(
     dt: f32,
     map: &mut MapGrid,
@@ -110,14 +104,8 @@ pub fn step_combat(
             continue;
         }
         for army in &mut nation.armies {
-            if army.current == 0 {
-                if army.banner_supplied {
-                    army.supply_reserve_sec =
-                        (army.supply_reserve_sec + dt * SUPPLY_RESERVE_REFILL_RATE)
-                            .min(SUPPLY_RESERVE_MAX_SEC);
-                } else {
-                    army.supply_reserve_sec = (army.supply_reserve_sec - dt).max(0.0);
-                }
+            if army.current == 0 && !army.banner_supplied {
+                army.supply_reserve_sec = (army.supply_reserve_sec - dt).max(0.0);
             }
             if army.disengage_timer > 0.0 {
                 army.disengage_timer = (army.disengage_timer - dt).max(0.0);
@@ -152,7 +140,7 @@ pub fn step_combat(
         }
     }
 
-    // 3. Staggered target acquisition + 4-state Micro AI FSM + soft separation.
+    // 3. Staggered target acquisition + 3-state Micro AI FSM + soft separation.
     step_micro_ai(dt, map, nations, pools, combat);
 
     // 3b. Sparse-set disembark debuff lifecycle: tick existing entries only (O(active)),
@@ -492,8 +480,8 @@ mod tests {
         );
         let sup_hp = pools.health.get(sup).unwrap().hp;
         let unsup_hp = pools.health.get(unsup).unwrap().hp;
-        let dmg_to_sup = SOLDIER_MAX_HP_REF - sup_hp;
-        let dmg_to_unsup = SOLDIER_MAX_HP_REF - unsup_hp;
+        let dmg_to_sup = SOLDIER_MAX_HP - sup_hp;
+        let dmg_to_unsup = SOLDIER_MAX_HP - unsup_hp;
         assert!(
             (dmg_to_unsup - SOLDIER_ATTACK_DAMAGE).abs() < 1e-3,
             "supplied soldier should deal full damage"
@@ -527,8 +515,6 @@ mod tests {
         );
         pools.audit_no_leaks();
     }
-
-    const SOLDIER_MAX_HP_REF: f32 = crate::sim::ecs::SOLDIER_MAX_HP;
 
     #[test]
     fn test_stronghold_capture_30_percent_reset_and_20s_regen() {
@@ -1529,8 +1515,8 @@ mod tests {
             &mut events,
         );
 
-        let m4_lost = 4.0 * SOLDIER_MAX_HP_REF - pools.health.get(m4).unwrap().hp;
-        let m2_lost = 2.0 * SOLDIER_MAX_HP_REF - pools.health.get(m2).unwrap().hp;
+        let m4_lost = 4.0 * SOLDIER_MAX_HP - pools.health.get(m4).unwrap().hp;
+        let m2_lost = 2.0 * SOLDIER_MAX_HP - pools.health.get(m2).unwrap().hp;
         let atk = crate::sim::ecs::SOLDIER_ATTACK_DAMAGE;
         assert!(
             (m2_lost - 4.0 * atk).abs() < 0.05,
@@ -1560,7 +1546,7 @@ mod tests {
             &mut events,
         );
         let expected_drain = 3.0 * crate::balance::STARVING_ATTRITION_HP_PER_SEC * dt;
-        let actual_drain = 3.0 * SOLDIER_MAX_HP_REF - starve_pools.health.get(m3).unwrap().hp;
+        let actual_drain = 3.0 * SOLDIER_MAX_HP - starve_pools.health.get(m3).unwrap().hp;
         assert!(
             (actual_drain - expected_drain).abs() < 0.05,
             "3-soldier starving maniple drain={actual_drain}, expected={expected_drain}"

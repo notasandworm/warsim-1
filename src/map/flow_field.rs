@@ -3,8 +3,9 @@ use std::collections::BinaryHeap;
 
 use coffeebean::toolkit::prelude::{Vec2, vec2};
 
-use crate::balance::WALL_ADJACENT_PENALTY;
+use crate::balance::{TERRAIN_EFFECT_SCALE, WALL_ADJACENT_PENALTY};
 use crate::map::grid::{MapGrid, RegionId};
+use crate::map::types_terrain::effective_props_with_scale;
 
 /// Dijkstra flow field over the `MapGrid` cell grid pointing toward a region's center.
 /// Uses per-cell weighted terrain `path_cost` plus a +20 penalty on cells adjacent to
@@ -37,6 +38,15 @@ impl FlowField {
     }
 
     pub fn compute_to_cell(map: &MapGrid, goal: (usize, usize), target_region: RegionId) -> Self {
+        Self::compute_to_cell_with_scale(map, goal, target_region, TERRAIN_EFFECT_SCALE)
+    }
+
+    pub fn compute_to_cell_with_scale(
+        map: &MapGrid,
+        goal: (usize, usize),
+        target_region: RegionId,
+        terrain_scale: f32,
+    ) -> Self {
         let width = map.width;
         let height = map.height;
         let total = width * height;
@@ -92,7 +102,9 @@ impl FlowField {
                     continue;
                 }
 
-                let step_cost = map.cells[nidx].props().path_cost
+                let cell = &map.cells[nidx];
+                let step_cost = effective_props_with_scale(cell.terrain, cell.overlay, terrain_scale)
+                    .path_cost
                     + if wall_adj[nidx] {
                         WALL_ADJACENT_PENALTY
                     } else {
@@ -299,6 +311,36 @@ mod tests {
             dir.y < -0.4,
             "expected unit to route around the small bay by land, got {:?}",
             dir
+        );
+    }
+
+    #[test]
+    fn test_flow_field_respects_terrain_scale_for_forest_detours() {
+        use crate::map::types_terrain::Terrain;
+
+        let mut map = MapGrid::new(15, 7);
+        // Place a 9-cell Forest band (y=3..=5, x=3..=11 -> +36 cost at scale 1.0) right next
+        // to an open Plains row at y=2 (2 vertical steps = +20 cost).
+        for y in 3..=5 {
+            for x in 3..=11 {
+                map.cell_mut(x, y).terrain = Terrain::Forest;
+            }
+        }
+
+        let ff_scaled = FlowField::compute_to_cell_with_scale(&map, (12, 3), 0, 1.0);
+        let dir_scaled = ff_scaled.sample_world(&map, map.cell_to_world_center(2, 3));
+        assert!(
+            dir_scaled.y < -0.3,
+            "at scale 1.0, expected detour onto cheaper Plains row y=2, got {:?}",
+            dir_scaled
+        );
+
+        let ff_flat = FlowField::compute_to_cell_with_scale(&map, (12, 3), 0, 0.0);
+        let dir_flat = ff_flat.sample_world(&map, map.cell_to_world_center(2, 3));
+        assert!(
+            dir_flat.x > 0.7 && dir_flat.y.abs() < 0.2,
+            "at scale 0.0, expected straight path through neutral Forest, got {:?}",
+            dir_flat
         );
     }
 }

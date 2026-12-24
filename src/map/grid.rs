@@ -10,7 +10,7 @@ use crate::balance::{
 use crate::config::{FACTION_STYLES, MapSize, MatchSettings};
 pub use crate::map::types_terrain::{
     PORT_BUILD_COST, ROAD_BUILD_COST, Terrain, TerrainProps, TileOverlay, effective_props,
-    format_tile_label,
+    effective_props_scaled, format_tile_label,
 };
 
 pub const CELL_SIZE: f32 = 12.0;
@@ -182,14 +182,15 @@ pub struct Cell {
 }
 
 impl Cell {
+    #[allow(dead_code)]
     #[inline]
-    pub const fn props(&self) -> TerrainProps {
-        effective_props(self.terrain, self.overlay)
+    pub fn props(&self) -> TerrainProps {
+        effective_props_scaled(self.terrain, self.overlay)
     }
 
     #[inline]
     pub const fn is_passable(&self) -> bool {
-        self.props().passable
+        effective_props(self.terrain, self.overlay).passable
     }
 }
 

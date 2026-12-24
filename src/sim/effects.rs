@@ -2,11 +2,12 @@
 
 use crate::balance::{
     DISEMBARK_DAMAGE_DEALT_MULT, DISEMBARK_DAMAGE_TAKEN_MULT, DISEMBARK_MOVE_SPEED_MULT,
-    EMBARKED_SUPPLY_DRAIN_MULT, MAX_DAMAGE_TAKEN_MULT, MIN_DAMAGE_DEALT_MULT, MIN_MOVE_SPEED_MULT,
-    STARVING_ATTRITION_HP_PER_SEC, STARVING_DAMAGE_MULTIPLIER, STARVING_MOVE_SPEED_MULT,
-    STARVING_SIEGE_MULTIPLIER, UNSUPPLIED_DAMAGE_MULTIPLIER, UNSUPPLIED_SIEGE_MULTIPLIER,
+    EMBARKED_SUPPLY_DRAIN_MULT, MAX_DAMAGE_TAKEN_MULT, MIN_DAMAGE_DEALT_MULT,
+    MIN_DAMAGE_TAKEN_MULT, MIN_MOVE_SPEED_MULT, STARVING_ATTRITION_HP_PER_SEC,
+    STARVING_DAMAGE_MULTIPLIER, STARVING_MOVE_SPEED_MULT, STARVING_SIEGE_MULTIPLIER,
+    TERRAIN_EFFECT_SCALE, UNSUPPLIED_DAMAGE_MULTIPLIER, UNSUPPLIED_SIEGE_MULTIPLIER,
 };
-use crate::map::types_terrain::TerrainProps;
+use crate::map::types_terrain::{Terrain, TileOverlay, effective_props_with_scale};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -112,6 +113,38 @@ impl StatModifiers {
             supply_drain_mult: self.supply_drain_mult * other.supply_drain_mult,
         }
     }
+
+    /// Formats non-neutral modifiers into a concise comma-separated summary for tooltips and HUD readouts.
+    pub fn format_effects(&self) -> String {
+        let mut parts = Vec::new();
+        if (self.damage_dealt_mult - 1.0).abs() > 1e-3 {
+            let pct = (self.damage_dealt_mult - 1.0) * 100.0;
+            parts.push(format!("{pct:+.0}% combat"));
+        }
+        if (self.damage_taken_mult - 1.0).abs() > 1e-3 {
+            let pct = (self.damage_taken_mult - 1.0) * 100.0;
+            parts.push(format!("{pct:+.0}% dmg taken"));
+        }
+        if (self.move_speed_mult - 1.0).abs() > 1e-3 {
+            let pct = (self.move_speed_mult - 1.0) * 100.0;
+            parts.push(format!("{pct:+.0}% speed"));
+        }
+        if (self.siege_dps_mult - 1.0).abs() > 1e-3 {
+            let pct = (self.siege_dps_mult - 1.0) * 100.0;
+            parts.push(format!("{pct:+.0}% siege"));
+        }
+        if self.hp_per_sec.abs() > 1e-3 {
+            parts.push(format!("{:+.1} HP/s", self.hp_per_sec));
+        }
+        if (self.supply_drain_mult - 1.0).abs() > 1e-3 {
+            if self.supply_drain_mult <= 1e-3 {
+                parts.push("supply paused".to_string());
+            } else {
+                parts.push(format!("{:.0}% supply drain", self.supply_drain_mult * 100.0));
+            }
+        }
+        parts.join(", ")
+    }
 }
 
 impl Default for StatModifiers {
@@ -130,35 +163,7 @@ pub struct StatusSpec {
 impl StatusSpec {
     /// Formats non-neutral stat modifiers into a concise comma-separated summary for tooltips.
     pub fn format_effects(&self) -> String {
-        let mut parts = Vec::new();
-        let m = self.modifiers;
-        if (m.damage_dealt_mult - 1.0).abs() > 1e-3 {
-            let pct = (m.damage_dealt_mult - 1.0) * 100.0;
-            parts.push(format!("{pct:+.0}% combat"));
-        }
-        if (m.damage_taken_mult - 1.0).abs() > 1e-3 {
-            let pct = (m.damage_taken_mult - 1.0) * 100.0;
-            parts.push(format!("{pct:+.0}% dmg taken"));
-        }
-        if (m.move_speed_mult - 1.0).abs() > 1e-3 {
-            let pct = (m.move_speed_mult - 1.0) * 100.0;
-            parts.push(format!("{pct:+.0}% speed"));
-        }
-        if (m.siege_dps_mult - 1.0).abs() > 1e-3 {
-            let pct = (m.siege_dps_mult - 1.0) * 100.0;
-            parts.push(format!("{pct:+.0}% siege"));
-        }
-        if m.hp_per_sec.abs() > 1e-3 {
-            parts.push(format!("{:+.1} HP/s", m.hp_per_sec));
-        }
-        if (m.supply_drain_mult - 1.0).abs() > 1e-3 {
-            if m.supply_drain_mult <= 1e-3 {
-                parts.push("supply paused".to_string());
-            } else {
-                parts.push(format!("{:.0}% supply drain", m.supply_drain_mult * 100.0));
-            }
-        }
-        parts.join(", ")
+        self.modifiers.format_effects()
     }
 }
 
@@ -272,21 +277,57 @@ impl UnitStatuses {
     }
 }
 
-/// Resolves effective unit modifiers from base terrain, inherent traits, and active statuses.
-pub fn resolve_unit_modifiers(
-    terrain: TerrainProps,
-    traits: UnitTraits,
-    statuses: Option<&UnitStatuses>,
+/// Computes terrain + overlay modifiers for a single Maniple at the given `terrain_scale`.
+pub fn terrain_modifiers(
+    terrain: Terrain,
+    overlay: Option<TileOverlay>,
+    terrain_scale: f32,
 ) -> StatModifiers {
-    let mut resolved = StatModifiers {
-        move_speed_mult: terrain.move_speed_mult,
-        damage_dealt_mult: terrain.damage_dealt_mult,
-        damage_taken_mult: terrain.damage_taken_mult,
+    let props = effective_props_with_scale(terrain, overlay, terrain_scale);
+    StatModifiers {
+        move_speed_mult: props.move_speed_mult,
+        damage_dealt_mult: props.damage_dealt_mult,
+        damage_taken_mult: props.damage_taken_mult,
         siege_dps_mult: 1.0,
         hp_per_sec: 0.0,
         supply_drain_mult: 1.0,
     }
-    .combine(traits.modifiers);
+}
+
+/// Formats active terrain/overlay modifiers for HUD tooltips and hover chips.
+pub fn format_terrain_effects(
+    terrain: Terrain,
+    overlay: Option<TileOverlay>,
+    terrain_scale: f32,
+) -> String {
+    let props = effective_props_with_scale(terrain, overlay, terrain_scale);
+    if !props.passable {
+        return "Impassable".to_string();
+    }
+    terrain_modifiers(terrain, overlay, terrain_scale).format_effects()
+}
+
+/// Resolves effective unit modifiers from cell terrain/overlay, inherent traits, and active statuses
+/// using the global `TERRAIN_EFFECT_SCALE`.
+pub fn resolve_unit_modifiers(
+    terrain: Terrain,
+    overlay: Option<TileOverlay>,
+    traits: UnitTraits,
+    statuses: Option<&UnitStatuses>,
+) -> StatModifiers {
+    resolve_unit_modifiers_with_scale(terrain, overlay, TERRAIN_EFFECT_SCALE, traits, statuses)
+}
+
+/// Resolves effective unit modifiers with an explicit `terrain_scale` (for playtest tuning & tests).
+pub fn resolve_unit_modifiers_with_scale(
+    terrain: Terrain,
+    overlay: Option<TileOverlay>,
+    terrain_scale: f32,
+    traits: UnitTraits,
+    statuses: Option<&UnitStatuses>,
+) -> StatModifiers {
+    let base_terrain = terrain_modifiers(terrain, overlay, terrain_scale);
+    let mut resolved = base_terrain.combine(traits.modifiers);
 
     if let Some(st) = statuses {
         let embarked = st.has(StatusKind::Embarked);
@@ -298,11 +339,13 @@ pub fn resolve_unit_modifiers(
         }
     }
 
-    if terrain.move_speed_mult > 0.0 {
+    if base_terrain.move_speed_mult > 0.0 {
         resolved.move_speed_mult = resolved.move_speed_mult.max(MIN_MOVE_SPEED_MULT);
     }
     resolved.damage_dealt_mult = resolved.damage_dealt_mult.max(MIN_DAMAGE_DEALT_MULT);
-    resolved.damage_taken_mult = resolved.damage_taken_mult.min(MAX_DAMAGE_TAKEN_MULT);
+    resolved.damage_taken_mult = resolved
+        .damage_taken_mult
+        .clamp(MIN_DAMAGE_TAKEN_MULT, MAX_DAMAGE_TAKEN_MULT);
     resolved.siege_dps_mult = resolved.siege_dps_mult.max(0.0);
     resolved.supply_drain_mult = resolved.supply_drain_mult.max(0.0);
     resolved
@@ -311,7 +354,6 @@ pub fn resolve_unit_modifiers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::types_terrain::Terrain;
 
     #[test]
     fn test_resolve_unit_modifiers_clamps_stacked_debuffs_and_suppresses_disembark_at_sea() {
@@ -320,8 +362,13 @@ mod tests {
         statuses.set_timed(StatusKind::Disembarking, 2.5);
         statuses.set_condition(StatusKind::Starving, true);
 
-        let water_mods =
-            resolve_unit_modifiers(Terrain::DeepWater.props(), UnitTraits::default(), Some(&statuses));
+        let water_mods = resolve_unit_modifiers_with_scale(
+            Terrain::DeepWater,
+            None,
+            1.0,
+            UnitTraits::default(),
+            Some(&statuses),
+        );
         assert!(
             (water_mods.supply_drain_mult - EMBARKED_SUPPLY_DRAIN_MULT).abs() < 1e-6,
             "embarked status should govern water supply drain multiplier"
@@ -335,12 +382,71 @@ mod tests {
 
         // On Forest land with Disembarking + Starving, multipliers stack cleanly within clamps.
         statuses.set_condition(StatusKind::Embarked, false);
-        let land_mods =
-            resolve_unit_modifiers(Terrain::Forest.props(), UnitTraits::default(), Some(&statuses));
+        let land_mods = resolve_unit_modifiers_with_scale(
+            Terrain::Forest,
+            None,
+            1.0,
+            UnitTraits::default(),
+            Some(&statuses),
+        );
         assert!(land_mods.move_speed_mult >= MIN_MOVE_SPEED_MULT);
         assert!(land_mods.damage_dealt_mult >= MIN_DAMAGE_DEALT_MULT);
         assert!((land_mods.damage_taken_mult - 0.80 * DISEMBARK_DAMAGE_TAKEN_MULT).abs() < 1e-5);
         assert!((land_mods.hp_per_sec + STARVING_ATTRITION_HP_PER_SEC).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_resolve_unit_modifiers_terrain_scale_and_safety_floor() {
+        let forest_zero = resolve_unit_modifiers_with_scale(
+            Terrain::Forest,
+            None,
+            0.0,
+            UnitTraits::default(),
+            None,
+        );
+        assert!((forest_zero.move_speed_mult - 1.0).abs() < 1e-6);
+        assert!((forest_zero.damage_taken_mult - 1.0).abs() < 1e-6);
+
+        let hills_high = resolve_unit_modifiers_with_scale(
+            Terrain::Hills,
+            None,
+            1.5,
+            UnitTraits::default(),
+            None,
+        );
+        assert!((hills_high.damage_dealt_mult - 1.30).abs() < 1e-6);
+
+        // Extreme scale must not push Forest damage_taken_mult below MIN_DAMAGE_TAKEN_MULT.
+        let forest_extreme = resolve_unit_modifiers_with_scale(
+            Terrain::Forest,
+            None,
+            4.0,
+            UnitTraits::default(),
+            None,
+        );
+        assert!((forest_extreme.damage_taken_mult - MIN_DAMAGE_TAKEN_MULT).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_format_terrain_effects_matches_scale_and_impassable() {
+        assert_eq!(format_terrain_effects(Terrain::Plains, None, 1.0), "");
+        assert_eq!(format_terrain_effects(Terrain::Forest, None, 0.0), "");
+        let forest_text = format_terrain_effects(Terrain::Forest, None, 1.0);
+        assert!(forest_text.contains("-20% dmg taken"));
+        assert!(forest_text.contains("-25% speed"));
+
+        let hills_text = format_terrain_effects(Terrain::Hills, None, 1.0);
+        assert!(hills_text.contains("+20% combat"));
+        assert!(hills_text.contains("-20% speed"));
+
+        let road_forest_zero =
+            format_terrain_effects(Terrain::Forest, Some(TileOverlay::Road), 0.0);
+        assert_eq!(road_forest_zero, "+30% speed");
+
+        assert_eq!(
+            format_terrain_effects(Terrain::Cliff, None, 1.0),
+            "Impassable"
+        );
     }
 
     #[test]

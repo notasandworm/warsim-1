@@ -95,15 +95,16 @@ pub fn step_combat(
             .and_then(|&pos| map.world_to_cell(pos))
             .map(|(cx, cy)| map.cell(cx, cy));
         let on_water = cell.is_some_and(|c| c.terrain.is_water());
-        let terrain_props = cell
-            .map(|c| c.props())
-            .unwrap_or_else(|| Terrain::Plains.props());
+        let (terrain, overlay) = cell
+            .map(|c| (c.terrain, c.overlay))
+            .unwrap_or((Terrain::Plains, None));
         pools.set_condition_status(id, StatusKind::Embarked, on_water);
         if on_water {
             pools.set_timed_status(id, StatusKind::Disembarking, DISEMBARK_DEBUFF_DURATION);
         }
         let drain_mult = resolve_unit_modifiers(
-            terrain_props,
+            terrain,
+            overlay,
             UnitTraits::default(),
             pools.statuses.get(id),
         )
@@ -206,14 +207,18 @@ pub fn step_combat(
         }
     }
     for &id in &combat.live_ids {
-        let terrain_props = pools
+        let (terrain, overlay) = pools
             .positions
             .get(id)
             .and_then(|&pos| map.world_to_cell(pos))
-            .map(|(cx, cy)| map.cell(cx, cy).props())
-            .unwrap_or_else(|| Terrain::Plains.props());
+            .map(|(cx, cy)| {
+                let c = map.cell(cx, cy);
+                (c.terrain, c.overlay)
+            })
+            .unwrap_or((Terrain::Plains, None));
         let hp_per_sec = resolve_unit_modifiers(
-            terrain_props,
+            terrain,
+            overlay,
             UnitTraits::default(),
             pools.statuses.get(id),
         )
@@ -270,12 +275,16 @@ pub fn step_combat(
             {
                 let fi = unit.faction.index();
                 if fi < MAX_FACTIONS {
-                    let terrain_props = map
+                    let (terrain, overlay) = map
                         .world_to_cell(pos)
-                        .map(|(cx, cy)| map.cell(cx, cy).props())
-                        .unwrap_or_else(|| Terrain::Plains.props());
+                        .map(|(cx, cy)| {
+                            let c = map.cell(cx, cy);
+                            (c.terrain, c.overlay)
+                        })
+                        .unwrap_or((Terrain::Plains, None));
                     let siege_mult = resolve_unit_modifiers(
-                        terrain_props,
+                        terrain,
+                        overlay,
                         UnitTraits::default(),
                         pools.statuses.get(id),
                     )

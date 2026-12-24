@@ -1,6 +1,6 @@
 use coffeebean::toolkit::prelude::{Color, Vec2};
 
-use crate::map::grid::{FactionId, MapGrid, RegionId};
+use crate::map::grid::{FactionId, MapGrid, RegionId, Terrain, TileOverlay};
 use crate::sim::army::NationState;
 use crate::sim::ecs::{CombatState, UnitPools};
 
@@ -272,6 +272,48 @@ pub fn compute_army_breakdown(
     breakdown
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ArmyTerrainSummary {
+    pub forest: usize,
+    pub hills: usize,
+    pub road: usize,
+}
+
+/// Tallies live soldiers of `(faction, army_idx)` currently standing in Forest, Hills, or Road cells.
+pub fn compute_army_terrain_summary(
+    map: &MapGrid,
+    pools: &UnitPools,
+    faction: FactionId,
+    army_idx: usize,
+) -> ArmyTerrainSummary {
+    let mut summary = ArmyTerrainSummary::default();
+    for (id, unit) in pools.units.iter() {
+        if unit.faction != faction {
+            continue;
+        }
+        if pools.army_links.get(id).is_none_or(|l| l.army_idx() != army_idx) {
+            continue;
+        }
+        let soldiers = pools.alive_soldiers(id) as usize;
+        if soldiers == 0 {
+            continue;
+        }
+        let Some((cx, cy)) = pools.positions.get(id).and_then(|&p| map.world_to_cell(p)) else {
+            continue;
+        };
+        let cell = map.cell(cx, cy);
+        match cell.terrain {
+            Terrain::Forest => summary.forest += soldiers,
+            Terrain::Hills => summary.hills += soldiers,
+            _ => {}
+        }
+        if cell.overlay == Some(TileOverlay::Road) {
+            summary.road += soldiers;
+        }
+    }
+    summary
+}
+
 /// Resolves the target region for Road (`[B]`), Port (`[P]`), or Fort (`[F]`) commands.
 /// Priority: inspected Province, then hovered Province, then active friendly Army's region.
 pub fn resolve_build_target_region(
@@ -468,5 +510,31 @@ mod tests {
             state.selection.active_army, 1,
             "clearing inspector must preserve active friendly army"
         );
+    }
+
+    #[test]
+    fn test_compute_army_terrain_summary_tallies_multi_terrain_maniples() {
+        use crate::map::r#gen::generate_map;
+
+        let mut map = generate_map(42);
+        map.cell_mut(2, 2).terrain = Terrain::Forest;
+        map.cell_mut(2, 2).overlay = Some(TileOverlay::Road);
+        map.cell_mut(4, 2).terrain = Terrain::Hills;
+        map.cell_mut(4, 2).overlay = None;
+        map.cell_mut(6, 2).terrain = Terrain::Plains;
+        map.cell_mut(6, 2).overlay = None;
+
+        let mut pools = UnitPools::new();
+        let u_forest_road =
+            pools.spawn_unit(FactionId(0), map.cell_to_world_center(2, 2), ArmyLink::army_card(0, 0));
+        let u_hills =
+            pools.spawn_unit(FactionId(0), map.cell_to_world_center(4, 2), ArmyLink::army_card(0, 0));
+        let _u_plains =
+            pools.spawn_unit(FactionId(0), map.cell_to_world_center(6, 2), ArmyLink::army_card(0, 0));
+
+        let summary = compute_army_terrain_summary(&map, &pools, FactionId(0), 0);
+        assert_eq!(summary.forest, pools.alive_soldiers(u_forest_road) as usize);
+        assert_eq!(summary.road, pools.alive_soldiers(u_forest_road) as usize);
+        assert_eq!(summary.hills, pools.alive_soldiers(u_hills) as usize);
     }
 }

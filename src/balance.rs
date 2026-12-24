@@ -105,6 +105,11 @@ pub const EXPANSION_OVER_NEUTRAL_RATIO: f32 = 1.0 / 3.0;
 
 // --- Terrain, Overlays & Naval/Disembark ---
 
+/// Global multiplier scaling natural land terrain (`Forest`, `Hills`) speed, combat,
+/// and path-cost deviations around neutral `1.0`.
+/// `0.0` disables natural terrain modifiers while keeping Roads, Water, and Cliffs/Rivers intact.
+pub const TERRAIN_EFFECT_SCALE: f32 = 1.0;
+
 pub const PLAINS_PATH_COST: u32 = 10;
 pub const PLAINS_MOVE_SPEED_MULT: f32 = 1.0;
 pub const PLAINS_DAMAGE_DEALT_MULT: f32 = 1.0;
@@ -146,6 +151,7 @@ pub const DISEMBARK_DAMAGE_TAKEN_MULT: f32 = 1.25;
 pub const EMBARKED_SUPPLY_DRAIN_MULT: f32 = 0.0;
 pub const MIN_MOVE_SPEED_MULT: f32 = 0.35;
 pub const MIN_DAMAGE_DEALT_MULT: f32 = 0.30;
+pub const MIN_DAMAGE_TAKEN_MULT: f32 = 0.40;
 pub const MAX_DAMAGE_TAKEN_MULT: f32 = 1.75;
 
 pub const WALL_ADJACENT_PENALTY: u32 = 20;

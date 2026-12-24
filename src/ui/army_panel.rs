@@ -1,15 +1,17 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::balance::{MAX_ARMIES, POP_CAP_SOFT_MAX, SPLIT_MIN_SOLDIERS};
-use crate::map::grid::{FactionId, MapGrid, accent_color};
+use crate::balance::{MAX_ARMIES, POP_CAP_SOFT_MAX, SPLIT_MIN_SOLDIERS, TERRAIN_EFFECT_SCALE};
+use crate::map::grid::{FactionId, MapGrid, Terrain, TileOverlay, accent_color};
 use crate::sim::army::{
     ArmyOrder, ArmyStance, NationState, can_split_army, is_army_actively_reinforcing,
     reinforce_speed_mult,
 };
 use crate::sim::ecs::UnitPools;
-use crate::sim::effects::StatusKind;
+use crate::sim::effects::{StatusKind, format_terrain_effects};
 use crate::ui::icons::{IconAtlas, IconId};
-use crate::ui::selection::{HudCommand, compute_army_breakdown};
+use crate::ui::selection::{
+    HudCommand, compute_army_breakdown, compute_army_terrain_summary,
+};
 
 fn format_order_summary(order: ArmyOrder, physical_region: u16, embarked: bool) -> String {
     match order {
@@ -89,6 +91,65 @@ fn draw_badge(
         TextAlign::Center,
         Some(fonts),
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_terrain_pills(
+    map: &MapGrid,
+    pools: &UnitPools,
+    faction: FactionId,
+    army_idx: usize,
+    mut pill_x: f32,
+    y: f32,
+    h: f32,
+    max_right: f32,
+    ui: &UiScale,
+    input: UiInput,
+    fonts: &FontRegistry,
+    tooltip: &mut Tooltip,
+) {
+    let summary = compute_army_terrain_summary(map, pools, faction, army_idx);
+    let forest_fx = format_terrain_effects(Terrain::Forest, None, TERRAIN_EFFECT_SCALE);
+    let hills_fx = format_terrain_effects(Terrain::Hills, None, TERRAIN_EFFECT_SCALE);
+    let road_fx =
+        format_terrain_effects(Terrain::Plains, Some(TileOverlay::Road), TERRAIN_EFFECT_SCALE);
+
+    let candidates = [
+        (
+            summary.forest,
+            "Forest",
+            Color::from_rgba(128, 212, 136, 255),
+            forest_fx,
+        ),
+        (
+            summary.hills,
+            "Hills",
+            Color::from_rgba(228, 198, 124, 255),
+            hills_fx,
+        ),
+        (
+            summary.road,
+            "Road",
+            Color::from_rgba(210, 178, 136, 255),
+            road_fx,
+        ),
+    ];
+
+    for (count, label, col, effects) in candidates {
+        if count == 0 || effects.is_empty() {
+            continue;
+        }
+        let pw = fonts.measure_text(label, ui.font(10.5)).width + ui.px(12.0);
+        if pill_x + pw > max_right {
+            break;
+        }
+        let p_rect = Rect::new(pill_x, y, pw, h);
+        draw_badge(p_rect, label, ui.font(10.5), col, col, None, None, fonts);
+        if p_rect.contains(input.mouse_pos) {
+            tooltip.show(format!("{label} ({count} soldiers): {effects}."), input);
+        }
+        pill_x += pw + ui.px(5.0);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -459,8 +520,23 @@ pub fn draw_friendly_army_panel(
                     input,
                 );
             }
+            pill_x += pw + ui.px(5.0);
         }
     }
+    draw_terrain_pills(
+        map,
+        pools,
+        player.faction,
+        army_idx,
+        pill_x,
+        sub_y,
+        sub_h,
+        inner_x + inner_w,
+        ui,
+        input,
+        fonts,
+        tooltip,
+    );
 
     // Body row: Left = horizontal Unit Card strip, Right = Split/Merge + Stance + Cancel.
     let body_y = sub_y + sub_h + ui.px(4.0);
@@ -951,5 +1027,19 @@ pub fn draw_enemy_army_panel(
         theme.text_muted,
         TextAlign::Right,
         Some(fonts),
+    );
+    draw_terrain_pills(
+        map,
+        pools,
+        enemy.faction,
+        army_idx,
+        inner_x,
+        bot_y + ui.px(24.0),
+        ui.px(16.0),
+        inner_x + inner_w,
+        ui,
+        input,
+        fonts,
+        tooltip,
     );
 }

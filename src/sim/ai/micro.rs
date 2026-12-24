@@ -231,12 +231,16 @@ pub fn step_micro_ai(
         }
 
         // 3-state Micro AI steering and attack logic.
-        let unit_props = map
+        let (unit_terrain, unit_overlay) = map
             .world_to_cell(pos)
-            .map(|(cx, cy)| map.cell(cx, cy).props())
-            .unwrap_or_else(|| Terrain::Plains.props());
+            .map(|(cx, cy)| {
+                let c = map.cell(cx, cy);
+                (c.terrain, c.overlay)
+            })
+            .unwrap_or((Terrain::Plains, None));
         let unit_mods = resolve_unit_modifiers(
-            unit_props,
+            unit_terrain,
+            unit_overlay,
             UnitTraits::default(),
             pools.statuses.get(id),
         );
@@ -286,12 +290,16 @@ pub fn step_micro_ai(
                         pools.engage_origins.insert(id, pos);
                         pools.engage_timers.insert(id, 0.0);
                     } else if atk_timer <= 0.0 {
-                        let target_props = map
+                        let (target_terrain, target_overlay) = map
                             .world_to_cell(tpos)
-                            .map(|(cx, cy)| map.cell(cx, cy).props())
-                            .unwrap_or_else(|| Terrain::Plains.props());
+                            .map(|(cx, cy)| {
+                                let c = map.cell(cx, cy);
+                                (c.terrain, c.overlay)
+                            })
+                            .unwrap_or((Terrain::Plains, None));
                         let target_mods = resolve_unit_modifiers(
-                            target_props,
+                            target_terrain,
+                            target_overlay,
                             UnitTraits::default(),
                             pools.statuses.get(target),
                         );

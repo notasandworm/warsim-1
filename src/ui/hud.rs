@@ -1,9 +1,11 @@
 use coffeebean::toolkit::prelude::*;
 
+use crate::balance::TERRAIN_EFFECT_SCALE;
 use crate::config::MatchSettings;
-use crate::map::grid::{MapGrid, RegionId, format_tile_label};
+use crate::map::grid::{MapGrid, RegionId, Terrain, TileOverlay, format_tile_label};
 use crate::sim::army::NationState;
 use crate::sim::ecs::UnitPools;
+use crate::sim::effects::format_terrain_effects;
 use crate::sim::rules::MatchOutcome;
 use crate::ui::army_dock::draw_army_dock;
 use crate::ui::army_panel::{draw_enemy_army_panel, draw_friendly_army_panel};
@@ -27,6 +29,21 @@ pub struct HudResult {
     pub pointer_over_hud: bool,
 }
 
+/// Formats a single map cell's label together with any active scaled terrain/overlay modifiers.
+pub fn format_hover_tile_readout(
+    terrain: Terrain,
+    overlay: Option<TileOverlay>,
+    terrain_scale: f32,
+) -> String {
+    let label = format_tile_label(terrain, overlay);
+    let effects = format_terrain_effects(terrain, overlay, terrain_scale);
+    if effects.is_empty() {
+        label
+    } else {
+        format!("{label} ({effects})")
+    }
+}
+
 fn draw_hover_readout_chip(
     ui: &UiScale,
     map: &MapGrid,
@@ -37,7 +54,7 @@ fn draw_hover_readout_chip(
 ) -> Option<Rect> {
     let tile_label = hovered_cell.map(|(cx, cy)| {
         let c = map.cell(cx, cy);
-        format_tile_label(c.terrain, c.overlay)
+        format_hover_tile_readout(c.terrain, c.overlay, TERRAIN_EFFECT_SCALE)
     });
     let hover_text = match (hovered_region, tile_label) {
         (Some(rid), Some(tile)) => format!("R{} | {}", rid, tile),
@@ -326,5 +343,45 @@ pub fn draw_war_room_hud(
     HudResult {
         commands,
         pointer_over_hud,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_hover_tile_readout_tracks_terrain_scale() {
+        assert_eq!(
+            format_hover_tile_readout(Terrain::Plains, None, 1.0),
+            "Plains"
+        );
+        assert_eq!(
+            format_hover_tile_readout(Terrain::Forest, None, 0.0),
+            "Forest"
+        );
+        assert_eq!(
+            format_hover_tile_readout(Terrain::Hills, None, 0.0),
+            "Hills"
+        );
+
+        let forest_full = format_hover_tile_readout(Terrain::Forest, None, 1.0);
+        assert!(forest_full.starts_with("Forest ("));
+        assert!(forest_full.contains("-20% dmg taken"));
+        assert!(forest_full.contains("-25% speed"));
+
+        let hills_full = format_hover_tile_readout(Terrain::Hills, None, 1.0);
+        assert!(hills_full.starts_with("Hills ("));
+        assert!(hills_full.contains("+20% combat"));
+        assert!(hills_full.contains("-20% speed"));
+
+        let forest_road_zero =
+            format_hover_tile_readout(Terrain::Forest, Some(TileOverlay::Road), 0.0);
+        assert_eq!(forest_road_zero, "Forest + Road (+30% speed)");
+
+        assert_eq!(
+            format_hover_tile_readout(Terrain::Cliff, None, 1.0),
+            "Cliff (Impassable)"
+        );
     }
 }

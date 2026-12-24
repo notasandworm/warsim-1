@@ -1525,19 +1525,24 @@ pub fn generate_map_from(settings: &MatchSettings) -> MapGrid {
     build_typed_connections(&mut map);
     assign_coastal_port_sites(&mut map);
 
+    let (med_w, med_h) = MapSize::Medium.grid_dims();
+    let area_scale = (map.width * map.height) as f32 / (med_w * med_h) as f32;
+    let forest_blobs = ((FOREST_BLOB_COUNT as f32) * area_scale).round().max(1.0) as usize;
+    let hills_blobs = ((HILLS_BLOB_COUNT as f32) * area_scale).round().max(1.0) as usize;
+
     stamp_terrain_blobs(
         &mut map,
         &mut rng,
         &center_cells,
         Terrain::Forest,
-        FOREST_BLOB_COUNT,
+        forest_blobs,
     );
     stamp_terrain_blobs(
         &mut map,
         &mut rng,
         &center_cells,
         Terrain::Hills,
-        HILLS_BLOB_COUNT,
+        hills_blobs,
     );
     let capital_ids: Vec<RegionId> = map
         .regions
@@ -2137,6 +2142,40 @@ mod tests {
         assert!(
             entered_water,
             "pathing around a coastal cliff extending to water must step into ShallowWater"
+        );
+    }
+
+    #[test]
+    fn test_terrain_blob_counts_scale_with_map_area() {
+        let count_terrain = |size: MapSize| -> (usize, usize) {
+            let map = generate_map_from(&MatchSettings {
+                map_size: size,
+                nation_count: size.ideal_nations(),
+                archetype: MapArchetype::Classic,
+                seed: 77,
+            });
+            let forest = map
+                .cells
+                .iter()
+                .filter(|c| c.terrain == Terrain::Forest)
+                .count();
+            let hills = map
+                .cells
+                .iter()
+                .filter(|c| c.terrain == Terrain::Hills)
+                .count();
+            (forest, hills)
+        };
+
+        let (small_f, small_h) = count_terrain(MapSize::Small);
+        let (large_f, large_h) = count_terrain(MapSize::Large);
+        assert!(
+            large_f > small_f * 2,
+            "expected Large map ({large_f}) to have >2x Forest cells of Small map ({small_f})"
+        );
+        assert!(
+            large_h > small_h * 2,
+            "expected Large map ({large_h}) to have >2x Hills cells of Small map ({small_h})"
         );
     }
 }

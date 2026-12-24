@@ -1,7 +1,11 @@
+use std::borrow::Cow;
+
 use coffeebean::toolkit::prelude::*;
 
+use crate::balance::{FORT_BUILD_COST, PORT_BUILD_COST, ROAD_BUILD_COST};
 use crate::config::MatchSettings;
 use crate::map::grid::accent_color;
+use crate::sim::effects::StatusKind;
 use crate::sim::rules::MatchOutcome;
 use crate::ui::selection::HudCommand;
 
@@ -100,8 +104,8 @@ pub fn draw_controls_modal(
     let modal_rect = ui.rect_at(
         UiAnchor::Center,
         Vec2::ZERO,
-        740.0_f32.min(max_w),
-        486.0_f32.min(max_h),
+        840.0_f32.min(max_w),
+        560.0_f32.min(max_h),
     );
     draw_panel(modal_rect, &theme.panel);
 
@@ -127,42 +131,132 @@ pub fn draw_controls_modal(
     let start_y = modal_rect.y + ui.px(64.0);
     let row_h = ui.px(22.0);
 
-    let left_rows: &[(&str, &str, bool)] = &[
-        ("SELECTION & ORDERS", "", true),
-        ("LMB Army / Drag-Box", "Switch active Army (bottom-center)", false),
-        ("1 / 2", "Select Army 1 or Army 2", false),
-        ("LMB Province / Enemy", "Inspect at bottom-left", false),
-        ("LMB Water / Esc", "Close inspector panel", false),
-        ("RMB Map / Stronghold", "Move active Army Banner", false),
-        ("RMB Enemy Soldiers", "Intercept live enemy cluster", false),
-        ("", "", false),
-        ("ARMIES & SUPPLY", "", true),
-        ("Split / Merge", "Divide Army 50/50 or combine Armies", false),
-        ("RMB Friendly Banner", "March & Merge Armies", false),
-        ("H", "Toggle Hold vs Chase stance", false),
-        ("Supply Cut Off", "-25% damage & 0g/s mine income", false),
+    let embarked_effects = StatusKind::Embarked.spec().format_effects();
+    let embarked_desc = if embarked_effects.is_empty() {
+        "transport boats at sea".to_string()
+    } else {
+        embarked_effects
+    };
+
+    let left_rows: Vec<(&'static str, Cow<'static, str>, bool)> = vec![
+        ("SELECTION & ORDERS", Cow::Borrowed(""), true),
+        (
+            "LMB Army / Drag-Box",
+            Cow::Borrowed("Switch active Army (bottom-center)"),
+            false,
+        ),
+        ("1 / 2", Cow::Borrowed("Select Army 1 or Army 2"), false),
+        (
+            "LMB Province / Enemy",
+            Cow::Borrowed("Inspect at bottom-left"),
+            false,
+        ),
+        (
+            "LMB Water / Esc",
+            Cow::Borrowed("Close inspector panel"),
+            false,
+        ),
+        (
+            "RMB Map / Stronghold",
+            Cow::Borrowed("Move active Army Banner"),
+            false,
+        ),
+        (
+            "RMB Enemy Soldiers",
+            Cow::Borrowed("Intercept live enemy cluster"),
+            false,
+        ),
+        ("", Cow::Borrowed(""), false),
+        ("ARMIES & SUPPLY", Cow::Borrowed(""), true),
+        (
+            "Split / Merge",
+            Cow::Borrowed("Divide Army 50/50 or combine Armies"),
+            false,
+        ),
+        (
+            "RMB Friendly Banner",
+            Cow::Borrowed("March & Merge Armies"),
+            false,
+        ),
+        ("H", Cow::Borrowed("Toggle Hold vs Chase stance"), false),
+        (
+            StatusKind::CutOff.spec().name,
+            Cow::Owned(format!("{}, 0g/s mines", StatusKind::CutOff.spec().format_effects())),
+            false,
+        ),
+        (
+            StatusKind::Starving.spec().name,
+            Cow::Owned(StatusKind::Starving.spec().format_effects()),
+            false,
+        ),
+        (
+            StatusKind::Disembarking.spec().name,
+            Cow::Owned(StatusKind::Disembarking.spec().format_effects()),
+            false,
+        ),
+        (
+            StatusKind::Embarked.spec().name,
+            Cow::Owned(embarked_desc),
+            false,
+        ),
     ];
 
-    let right_rows: &[(&str, &str, bool)] = &[
-        ("ECONOMY & BUILDING", "", true),
-        ("B", "Pave/Queue Road (40g, +speed)", false),
-        ("P", "Build/Queue Port (150g, sea supply)", false),
-        ("F", "Build/Queue Fort (180g, +reinforce & HP)", false),
-        ("Build Queue", "Pauses/slows training; click pill to cancel", false),
-        ("Mines", "Ramp gold over time when supplied", false),
-        ("", "", false),
-        ("CAMERA & MATCH", "", true),
-        ("Scroll / Mid-Drag / Arrows", "Zoom and pan map", false),
-        ("Click Nation Row", "Center camera on Capital", false),
-        ("Space", "Pause / Resume simulation", false),
-        ("F5 / F6 / F7 / F8", "New Seed / Archetype / Size / Nations", false),
-        ("F1 / F3 / F11 / Esc", "Controls / Debug / Fullscreen / Menu", false),
+    let right_rows: Vec<(&'static str, Cow<'static, str>, bool)> = vec![
+        ("ECONOMY & BUILDING", Cow::Borrowed(""), true),
+        (
+            "B",
+            Cow::Owned(format!("Pave/Queue Road ({:.0}g, +speed)", ROAD_BUILD_COST)),
+            false,
+        ),
+        (
+            "P",
+            Cow::Owned(format!("Build/Queue Port ({:.0}g, sea supply)", PORT_BUILD_COST)),
+            false,
+        ),
+        (
+            "F",
+            Cow::Owned(format!("Build/Queue Fort ({:.0}g, +reinforce & HP)", FORT_BUILD_COST)),
+            false,
+        ),
+        (
+            "Build Queue",
+            Cow::Borrowed("Pauses/slows training; click pill to cancel"),
+            false,
+        ),
+        (
+            "Mines",
+            Cow::Borrowed("Ramp gold over time when supplied"),
+            false,
+        ),
+        ("", Cow::Borrowed(""), false),
+        ("CAMERA & MATCH", Cow::Borrowed(""), true),
+        (
+            "Scroll / Mid-Drag / Arrows",
+            Cow::Borrowed("Zoom and pan map"),
+            false,
+        ),
+        (
+            "Click Nation Row",
+            Cow::Borrowed("Center camera on Capital"),
+            false,
+        ),
+        ("Space", Cow::Borrowed("Pause / Resume simulation"), false),
+        (
+            "F5 / F6 / F7 / F8",
+            Cow::Borrowed("New Seed / Archetype / Size / Nations"),
+            false,
+        ),
+        (
+            "F1 / F3 / F11 / Esc",
+            Cow::Borrowed("Controls / Debug / Fullscreen / Menu"),
+            false,
+        ),
     ];
 
-    for (col_x, rows) in [(left_x, left_rows), (right_x, right_rows)] {
+    for (col_x, rows) in [(left_x, &left_rows), (right_x, &right_rows)] {
         let mut y = start_y;
-        for &(key, desc, is_header) in rows {
-            if is_header {
+        for (key, desc, is_header) in rows {
+            if *is_header {
                 draw_ui_text_in_rect(
                     key,
                     Rect::new(col_x, y, col_w, row_h),
@@ -172,7 +266,7 @@ pub fn draw_controls_modal(
                     Some(fonts),
                 );
             } else if !key.is_empty() {
-                let key_w = ui.px(138.0).min(col_w * 0.44);
+                let key_w = ui.px(142.0).min(col_w * 0.40);
                 draw_ui_text_in_rect(
                     key,
                     Rect::new(col_x, y, key_w, row_h),
@@ -182,9 +276,9 @@ pub fn draw_controls_modal(
                     Some(fonts),
                 );
                 draw_ui_text_in_rect(
-                    desc,
+                    desc.as_ref(),
                     Rect::new(col_x + key_w + ui.px(6.0), y, col_w - key_w - ui.px(6.0), row_h),
-                    ui.font(12.0),
+                    ui.font(11.5),
                     theme.text_muted,
                     TextAlign::Left,
                     Some(fonts),

@@ -123,8 +123,9 @@ pub fn update_economy(
         }
     }
 
-    // 2. Tally owned regions, forts, and income rate per nation.
-    let mut owned_counts = vec![0usize; nations.len()];
+    // 2. Tally supplied owned regions, supplied forts, and income rate per nation.
+    // Cut-off regions and cut-off forts contribute neither Pop Cap nor Fort upkeep.
+    let mut supplied_owned_counts = vec![0usize; nations.len()];
     let mut fort_counts = vec![0usize; nations.len()];
     let mut income_per_sec = vec![0.0f32; nations.len()];
 
@@ -136,9 +137,11 @@ pub fn update_economy(
         if fi >= nations.len() || !nations[fi].alive {
             continue;
         }
-        owned_counts[fi] += 1;
-        if region.fort {
-            fort_counts[fi] += 1;
+        if region.supplied {
+            supplied_owned_counts[fi] += 1;
+            if region.fort {
+                fort_counts[fi] += 1;
+            }
         }
         if region.kind == RegionKind::Capital {
             income_per_sec[fi] += BASE_CAPITAL_GOLD_PER_SEC;
@@ -161,7 +164,7 @@ pub fn update_economy(
             + fort_counts[fi] as f32 * FORT_UPKEEP_PER_SEC;
         let net = gross - upkeep;
         nation.pop_cap =
-            (POP_CAP_BASE + POP_CAP_PER_REGION * owned_counts[fi]).min(POP_CAP_SOFT_MAX);
+            (POP_CAP_BASE + POP_CAP_PER_REGION * supplied_owned_counts[fi]).min(POP_CAP_SOFT_MAX);
         nation.sync_card_caps();
         nation.last_gross_income_per_sec = gross;
         nation.last_upkeep_per_sec = upkeep;
@@ -1119,6 +1122,79 @@ mod tests {
             spawned.distance(hub) <= 34.0,
             "when Banner is away from Stronghold, levied squad should spawn near Stronghold (dist={})",
             spawned.distance(hub)
+        );
+    }
+
+    #[test]
+    fn test_cutoff_reduces_pop_cap_halts_reinforcement_and_pauses_fort_upkeep() {
+        use crate::balance::FORT_UPKEEP_PER_SEC;
+
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut rng = SimpleRng::new(19);
+
+        let cap = nations[0].capital_region;
+        let hop1 = map
+            .land_neighbors(cap)
+            .find(|&n| map.region(n).kind != RegionKind::Capital)
+            .expect("capital has non-capital neighbor");
+        let hop2 = map
+            .land_neighbors(hop1)
+            .find(|&n| {
+                n != cap && !map.has_neighbor(n, cap) && map.region(n).kind != RegionKind::Capital
+            })
+            .expect("hop1 has non-capital neighbor 2 hops from capital");
+
+        map.region_mut(hop1).owner = Some(FactionId(0));
+        map.region_mut(hop2).owner = Some(FactionId(0));
+        map.recompute_supply();
+        assert!(map.build_fort_for_region(hop2) > 0);
+
+        // Spawn 60 live soldiers at Capital (above single-Capital cap of 50, below 3-region cap of 70).
+        let cap_pos = map.region(cap).center_world;
+        for i in 0..15 {
+            pools.spawn_maniple(
+                FactionId(0),
+                cap_pos + vec2((i % 5) as f32 * 2.0, (i / 5) as f32 * 2.0),
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+
+        nations[0].gold = 500.0;
+        nations[0].train_cooldown = 10.0;
+        update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+        assert_eq!(nations[0].pop_cap, POP_CAP_BASE + 3 * POP_CAP_PER_REGION);
+        assert_eq!(nations[0].pop_used, 60);
+        let expected_supplied_upkeep = 60.0 * SOLDIER_UPKEEP_PER_SEC + FORT_UPKEEP_PER_SEC;
+        assert!((nations[0].last_upkeep_per_sec - expected_supplied_upkeep).abs() < 1e-3);
+
+        // Cut off hop2 (with its Fort) by flipping hop1 to Faction 1.
+        map.region_mut(hop1).owner = Some(FactionId(1));
+        map.recompute_supply();
+        assert!(!map.region(hop2).supplied);
+
+        nations[0].train_cooldown = 0.0;
+        update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+
+        // Pop Cap drops to single supplied Capital (50), live soldiers stay intact at 60,
+        // reinforcement halts, and cut-off Fort upkeep pauses.
+        assert_eq!(nations[0].pop_cap, POP_CAP_BASE + POP_CAP_PER_REGION);
+        assert_eq!(nations[0].pop_used, 60);
+        assert!(!crate::sim::army::is_army_actively_reinforcing(&nations[0], 0));
+        let expected_cutoff_upkeep = 60.0 * SOLDIER_UPKEEP_PER_SEC;
+        assert!((nations[0].last_upkeep_per_sec - expected_cutoff_upkeep).abs() < 1e-3);
+
+        // Reconnecting hop1 restores 3-region Pop Cap (70), Fort upkeep, and auto-training.
+        map.region_mut(hop1).owner = Some(FactionId(0));
+        map.recompute_supply();
+        nations[0].train_cooldown = 0.0;
+        update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+        assert_eq!(nations[0].pop_cap, POP_CAP_BASE + 3 * POP_CAP_PER_REGION);
+        assert!(nations[0].pop_used > 60);
+        assert!(
+            nations[0].last_upkeep_per_sec > nations[0].pop_used as f32 * SOLDIER_UPKEEP_PER_SEC + 0.5
         );
     }
 }

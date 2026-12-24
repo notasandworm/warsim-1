@@ -817,6 +817,7 @@ pub fn update_macro_ai(
                     if cap_enemy > 0
                         || train_blocked_by_build
                         || nation.gold < SOLDIER_COST * 2.0
+                        || nation.pop_used >= nation.pop_cap
                         || army_ratio >= AI_REINFORCE_EXIT_RATIO
                     {
                         brain.army_reinforcing[a_idx] = false;
@@ -2349,6 +2350,84 @@ mod tests {
             map.region(nations[0].armies[1].banner_region).owner,
             Some(FactionId(0)),
             "rebuilt Army 1 should resume expanding onto non-owned targets"
+        );
+    }
+
+    #[test]
+    fn test_ai_does_not_stall_reinforcing_when_over_pop_cap() {
+        use crate::sim::economy::update_economy;
+
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut rng = SimpleRng::new(23);
+        let mut ai = MacroAiState::new(None, nations.len(), 11);
+        for b in &mut ai.brains {
+            b.enabled = b.faction == FactionId(0);
+        }
+
+        let cap = nations[0].capital_region;
+        let cap_pos = map.region(cap).center_world;
+        let isolated = map
+            .regions
+            .iter()
+            .find(|r| {
+                r.id != cap
+                    && r.owner.is_none()
+                    && !map.has_neighbor(r.id, cap)
+                    && map.region(r.id).kind != RegionKind::Capital
+            })
+            .expect("map has non-adjacent isolated region")
+            .id;
+
+        // Faction 0 owns Capital (supplied) + 1 cut-off region -> owned_region_count = 2, pop_cap = 50.
+        map.region_mut(isolated).owner = Some(FactionId(0));
+        map.recompute_supply();
+        assert!(!map.region(isolated).supplied);
+
+        for _ in 0..16 {
+            pools.spawn_maniple(FactionId(0), cap_pos, ArmyLink::army_card(0, 0), 4);
+        }
+        assert!(split_army(&mut nations[0], 0, &map, &mut pools).is_some());
+        // Make Army 0 over cap (32 + 28 = 60) and Army 1 depleted (8 < 50% of 25).
+        for _ in 0..7 {
+            pools.spawn_maniple(FactionId(0), cap_pos, ArmyLink::army_card(0, 0), 4);
+        }
+        while pools
+            .units
+            .iter()
+            .filter(|&(id, u)| {
+                u.faction == FactionId(0)
+                    && pools.army_links.get(id).is_some_and(|l| l.army_idx() == 1)
+            })
+            .map(|(id, _)| pools.alive_soldiers(id) as usize)
+            .sum::<usize>()
+            > 8
+        {
+            let drop_id = pools
+                .units
+                .iter()
+                .find_map(|(id, u)| {
+                    (u.faction == FactionId(0)
+                        && pools.army_links.get(id).is_some_and(|l| l.army_idx() == 1))
+                    .then_some(id)
+                })
+                .expect("army 1 has unit");
+            pools.queue_despawn(drop_id);
+            pools.flush_despawns();
+        }
+
+        nations[0].gold = 500.0;
+        nations[0].train_cooldown = 10.0;
+        update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+        assert_eq!(nations[0].pop_cap, 50);
+        assert_eq!(nations[0].pop_used, 68);
+
+        ai.brains[0].army_reinforcing[1] = true;
+        update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
+        assert!(
+            !ai.brains[0].army_reinforcing[1],
+            "over-cap AI must clear reinforce hold on depleted Army 1 instead of stalling"
         );
     }
 }

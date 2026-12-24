@@ -2,7 +2,8 @@ use coffeebean::toolkit::prelude::*;
 
 use crate::balance::{
     BUILD_ACTIVE_TRAIN_SPEED_MULT, FORT_BUILD_COST, FORT_BUILD_TIME_SEC, FORT_MAX_PER_NATION,
-    FORT_MIN_HOP_DISTANCE, FORT_UPKEEP_PER_SEC, PORT_BUILD_TIME_SEC, ROAD_BUILD_TIME_SEC,
+    FORT_MIN_HOP_DISTANCE, FORT_STRONGHOLD_MAX_HP, FORT_UPKEEP_PER_SEC, PORT_BUILD_TIME_SEC,
+    ROAD_BUILD_TIME_SEC,
 };
 use crate::map::grid::{
     MapGrid, PORT_BUILD_COST, ROAD_BUILD_COST, RegionId, RegionKind, accent_color,
@@ -242,7 +243,7 @@ pub fn draw_province_panel(
         draw_pill(sup_rect, sup_label, ui.font(11.0), sup_color, sup_color, fonts);
         if is_cutoff && sup_rect.contains(input.mouse_pos) {
             tooltip.show(
-                "Cut Off from Capital supply (land or Port).\nMines yield 0g/s, Stronghold regen stops, and Stronghold takes 1.5x siege damage.",
+                "+0 Pop Cap while Cut Off from Capital supply (land or Port).\nMines yield 0g/s, Fort upkeep pauses, Stronghold regen stops, and Stronghold takes 1.5x siege damage.",
                 input,
             );
         }
@@ -309,14 +310,16 @@ pub fn draw_province_panel(
                     POP_CAP_PER_REGION
                 )
             } else if reg.owner.is_some() {
-                format!("0.0g/s (Cut)  |  +{} Pop", POP_CAP_PER_REGION)
+                "0.0g/s (Cut)  |  +0 Pop".to_string()
             } else {
                 format!("Up to +{:.1}g/s  |  +{} Pop", MINE_MAX_GOLD_PER_SEC, POP_CAP_PER_REGION)
             }
         }
         RegionKind::Standard => {
-            if reg.owner.is_some() {
+            if reg.owner.is_some() && reg.supplied {
                 format!("+0.0g/s  |  +{} Pop", POP_CAP_PER_REGION)
+            } else if reg.owner.is_some() {
+                "+0.0g/s (Cut)  |  +0 Pop".to_string()
             } else {
                 format!("Standard  |  +{} Pop", POP_CAP_PER_REGION)
             }
@@ -617,12 +620,17 @@ pub fn draw_province_panel(
             "Your Capital already serves as a primary reinforcement hub.".to_string(),
         )
     } else if reg.fort {
+        let upkeep_note = if reg.supplied {
+            format!("{:.1}g/s upkeep", FORT_UPKEEP_PER_SEC)
+        } else {
+            "upkeep paused while Cut Off".to_string()
+        };
         (
             "Built".to_string(),
             false,
             format!(
-                "Frontier Fort built ({:.1}g/s upkeep): grants +1 local reinforcement tier and 300 Stronghold HP.",
-                FORT_UPKEEP_PER_SEC
+                "Frontier Fort built ({}): grants +1 local reinforcement tier and {:.0} Stronghold HP.",
+                upkeep_note, FORT_STRONGHOLD_MAX_HP
             ),
         )
     } else if !reg.supplied {
@@ -659,8 +667,13 @@ pub fn draw_province_panel(
             format!("{:.0}g", FORT_BUILD_COST),
             fort_buildable,
             format!(
-                "Build Frontier Fort on R{} ({:.0}g, {:.0}s, {:.1}g/s upkeep): +1 local reinforcement tier & 300 Stronghold HP. Razed if captured. {}",
-                reg.id, FORT_BUILD_COST, FORT_BUILD_TIME_SEC, FORT_UPKEEP_PER_SEC, train_note
+                "Build Frontier Fort on R{} ({:.0}g, {:.0}s, {:.1}g/s upkeep): +1 local reinforcement tier & {:.0} Stronghold HP. Razed if captured. {}",
+                reg.id,
+                FORT_BUILD_COST,
+                FORT_BUILD_TIME_SEC,
+                FORT_UPKEEP_PER_SEC,
+                FORT_STRONGHOLD_MAX_HP,
+                train_note
             ),
         )
     } else {

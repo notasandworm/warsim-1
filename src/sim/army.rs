@@ -94,6 +94,7 @@ pub struct Army {
     pub supply_reserve_sec: f32,
     pub disengage_timer: f32,
     pub intercept_repath_timer: f32,
+    pub ai_reinforcing: bool,
     pub flow_dirty: bool,
     pub flow_field: FlowField,
 }
@@ -101,7 +102,7 @@ pub struct Army {
 impl Army {
     #[inline]
     pub fn can_reinforce(&self) -> bool {
-        self.reinforce_tier > 0
+        self.reinforce_tier > 0 && !matches!(self.order, ArmyOrder::Merge { .. })
     }
 
     #[inline]
@@ -360,6 +361,7 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
                 supply_reserve_sec: SUPPLY_RESERVE_MAX_SEC,
                 disengage_timer: 0.0,
                 intercept_repath_timer: 0.0,
+                ai_reinforcing: false,
                 flow_dirty: true,
                 flow_field: FlowField::empty(map.width, map.height, cap_region),
             })
@@ -389,7 +391,12 @@ pub fn init_nations(map: &MapGrid) -> Vec<NationState> {
 
 /// Recomputes each nation's `pop_used` and per-Army / per-Card `current` counts from live ECS units.
 pub fn recount_rosters(nations: &mut [NationState], pools: &UnitPools) {
-    for nation in nations.iter_mut() {
+    let mut faction_to_slice = [None; MAX_FACTIONS];
+    for (slice_idx, nation) in nations.iter_mut().enumerate() {
+        let fi = nation.faction.index();
+        if fi < MAX_FACTIONS {
+            faction_to_slice[fi] = Some(slice_idx);
+        }
         nation.pop_used = 0;
         for army in &mut nation.armies {
             army.current = 0;
@@ -401,14 +408,14 @@ pub fn recount_rosters(nations: &mut [NationState], pools: &UnitPools) {
 
     for (id, unit) in pools.units.iter() {
         let fi = unit.faction.index();
-        if fi >= nations.len() {
+        let Some(&Some(slice_idx)) = faction_to_slice.get(fi) else {
             continue;
-        }
+        };
         let soldiers = pools.alive_soldiers(id);
         if soldiers == 0 {
             continue;
         }
-        let nation = &mut nations[fi];
+        let nation = &mut nations[slice_idx];
         nation.pop_used += soldiers as usize;
         if let Some(link) = pools.army_links.get(id).copied()
             && let Some(army) = nation.armies.get_mut(link.army_idx())
@@ -746,6 +753,7 @@ pub fn split_army(
         supply_reserve_sec: nation.armies[army_idx].supply_reserve_sec,
         disengage_timer: 0.0,
         intercept_repath_timer: 0.0,
+        ai_reinforcing: false,
         flow_dirty: true,
         flow_field: FlowField::empty(map.width, map.height, reg.id),
     };
@@ -980,6 +988,23 @@ pub fn order_merge(
     }
 
     let faction = nation.faction;
+    if matches!(
+        nation.armies[dst_idx].order,
+        ArmyOrder::Merge { target_army } if target_army == src_idx
+    ) {
+        let src_region = nation.armies[src_idx].banner_region;
+        let src_world = nation.armies[src_idx].banner_world;
+        let dst_arrived = nation.armies[dst_idx].current == 0
+            || is_army_physically_at_region(map, pools, faction, dst_idx, src_region, src_world);
+        if dst_arrived {
+            return match complete_merge(nations, faction_idx, dst_idx, src_idx, map, pools) {
+                Some(survivor) => MergeOutcome::MergedImmediate { survivor },
+                None => MergeOutcome::Invalid,
+            };
+        }
+        return MergeOutcome::MarchingToMerge;
+    }
+
     let dst_region = nation.armies[dst_idx].banner_region;
     let dst_world = nation.armies[dst_idx].banner_world;
     let dst_cell = nation.armies[dst_idx].banner_cell;
@@ -1608,5 +1633,123 @@ mod tests {
             !nations[0].armies[0].supplied,
             "army whose live units cross beyond 1-hop supply must be marked Cut Off"
         );
+    }
+
+    #[test]
+    fn test_split_and_wipe_cleanup_on_nonzero_faction_ignores_faction_zero() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        // Give Faction 0 only 4 soldiers (below SPLIT_MIN_SOLDIERS = 8), while Faction 1 has 24.
+        let f0_cap = map.region(nations[0].capital_region).center_world;
+        pools.spawn_maniple(FactionId(0), f0_cap, ArmyLink::army_card(0, 0), 4);
+
+        let f1_cap = nations[1].capital_region;
+        let f1_pos = map.region(f1_cap).center_world;
+        for i in 0..6 {
+            pools.spawn_maniple(
+                FactionId(1),
+                f1_pos + vec2(i as f32 * 2.0, 0.0),
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+
+        // Split on single-nation slice `&mut nations[1]` must use Faction 1's own 24 soldiers -> 12/12.
+        let new_idx = split_army(&mut nations[1], 0, &map, &mut pools)
+            .expect("Faction 1 with 24 soldiers must split despite Faction 0 having < 8");
+        assert_eq!(new_idx, 1);
+        assert_eq!(nations[1].armies[0].current, 12);
+        assert_eq!(nations[1].armies[1].current, 12);
+        assert_eq!(nations[1].pop_used, 24);
+
+        // Move Army 0 forward to an adjacent owned region, wipe Faction 0 to 0 soldiers,
+        // and wipe Faction 1's Army 1. Faction 1's surviving Army 0 must stay at forward region
+        // with 12 soldiers instead of reading Faction 0's 0 soldiers and teleporting to Capital.
+        let f0_units: Vec<_> = pools
+            .units
+            .iter()
+            .filter_map(|(id, u)| (u.faction == FactionId(0)).then_some(id))
+            .collect();
+        for id in f0_units {
+            pools.queue_despawn(id);
+        }
+        let f1_a1_units: Vec<_> = pools
+            .units
+            .iter()
+            .filter_map(|(id, u)| {
+                (u.faction == FactionId(1)
+                    && pools.army_links.get(id).is_some_and(|l| l.army_idx() == 1))
+                .then_some(id)
+            })
+            .collect();
+        for id in f1_a1_units {
+            pools.queue_despawn(id);
+        }
+        pools.flush_despawns();
+
+        let adj = map.land_neighbors(f1_cap).next().expect("f1 cap has neighbor");
+        map.region_mut(adj).owner = Some(FactionId(1));
+        map.recompute_supply();
+        move_banner(&mut nations[1], 0, adj, &map);
+
+        cleanup_wiped_armies(&map, &mut nations, &mut pools);
+        assert_eq!(nations[1].armies.len(), 1);
+        assert_eq!(nations[1].armies[0].current, 12);
+        assert_eq!(nations[1].armies[0].banner_region, adj);
+    }
+
+    #[test]
+    fn test_merge_order_blocks_reinforce_and_prevents_reverse_telemerge() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        let cap = nations[0].capital_region;
+        let cap_pos = map.region(cap).center_world;
+        let adj = map
+            .land_neighbors(cap)
+            .find(|&n| map.region(n).kind != RegionKind::Capital)
+            .expect("cap has non-capital neighbor");
+        map.region_mut(adj).owner = Some(FactionId(0));
+        map.recompute_supply();
+
+        for i in 0..4 {
+            pools.spawn_maniple(
+                FactionId(0),
+                cap_pos + vec2(i as f32 * 2.0, 0.0),
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+        assert_eq!(split_army(&mut nations[0], 0, &map, &mut pools), Some(1));
+
+        // Park Army 1 and its units physically at `adj` while Army 0 stays at `cap`.
+        let adj_pos = map.region(adj).center_world;
+        move_banner(&mut nations[0], 1, adj, &map);
+        for (id, unit) in pools.units.iter() {
+            if unit.faction == FactionId(0)
+                && pools.army_links.get(id).is_some_and(|l| l.army_idx() == 1)
+            {
+                pools.positions.insert(id, adj_pos);
+            }
+        }
+        recompute_army_supply(&map, &mut nations, &mut pools);
+        assert!(nations[0].armies[1].can_reinforce());
+
+        // Ordering Army 1 -> Army 0 enters MarchingToMerge and blocks reinforcement while marching.
+        assert_eq!(
+            order_merge(&mut nations, 0, 1, 0, &map, &mut pools),
+            MergeOutcome::MarchingToMerge
+        );
+        assert!(!nations[0].armies[1].can_reinforce());
+
+        // Reverse order (0 -> 1) while Army 1 is still physically at `adj` must NOT tele-merge!
+        assert_eq!(
+            order_merge(&mut nations, 0, 0, 1, &map, &mut pools),
+            MergeOutcome::MarchingToMerge
+        );
+        assert_eq!(nations[0].armies.len(), 2);
     }
 }

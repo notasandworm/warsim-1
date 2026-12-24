@@ -578,7 +578,11 @@ pub fn draw_friendly_army_panel(
             .armies
             .get(dst_idx)
             .is_some_and(|other| other.banner_region == army.banner_region);
-        let merge_enabled = player.alive && same_region && !is_merging;
+        let other_merging = player
+            .armies
+            .get(dst_idx)
+            .is_some_and(|other| matches!(other.order, ArmyOrder::Merge { .. }));
+        let merge_enabled = player.alive && same_region && !is_merging && !other_merging;
         let merge_resp = draw_button(
             top_action_rect,
             "Merge Armies",
@@ -599,7 +603,9 @@ pub fn draw_friendly_army_panel(
             });
         }
         if top_action_rect.contains(input.mouse_pos) {
-            let tip = if same_region {
+            let tip = if other_merging {
+                "The other Army is already marching here to merge on arrival."
+            } else if same_region {
                 "Combine both Armies in this region back into 1 Army with full pop cap."
             } else {
                 "Both Banners must share a region to merge here.\nTip: right-click the other friendly Banner to march and auto-merge on arrival."

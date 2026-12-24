@@ -1500,6 +1500,7 @@ mod tests {
                 supply_reserve_sec: crate::balance::SUPPLY_RESERVE_MAX_SEC,
                 disengage_timer: 0.0,
                 intercept_repath_timer: 0.0,
+                ai_reinforcing: false,
                 flow_dirty: false,
                 flow_field: crate::map::flow_field::FlowField::empty(map.width, map.height, 0),
             }],

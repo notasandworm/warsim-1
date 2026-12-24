@@ -147,7 +147,7 @@ pub fn draw_controls_modal(
         ("ECONOMY & BUILDING", "", true),
         ("B", "Pave/Queue Road (40g, +speed)", false),
         ("P", "Build/Queue Port (150g, sea supply)", false),
-        ("F", "Build/Queue Fort (180g, forward spawn)", false),
+        ("F", "Build/Queue Fort (180g, +reinforce & HP)", false),
         ("Build Queue", "Pauses/slows training; click pill to cancel", false),
         ("Mines", "Ramp gold over time when supplied", false),
         ("", "", false),

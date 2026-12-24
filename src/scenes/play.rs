@@ -650,15 +650,6 @@ impl Scene<GameCtx> for PlayScene {
             &mut self.combat,
             &mut ctx.events,
         );
-        update_macro_ai(
-            fixed_dt,
-            &self.map,
-            &mut self.nations,
-            &mut self.pools,
-            &mut self.ai,
-        );
-        self.hud_state
-            .validate_selection(&self.nations, PLAYER_FACTION);
 
         if let Some(winner) = check_eliminations(
             &mut self.map,
@@ -675,6 +666,21 @@ impl Scene<GameCtx> for PlayScene {
         } else if !self.nations[PLAYER_FACTION].alive {
             self.outcome = MatchOutcome::Defeat;
         }
+        if self.outcome != MatchOutcome::Ongoing {
+            self.hud_state
+                .validate_selection(&self.nations, PLAYER_FACTION);
+            return;
+        }
+
+        update_macro_ai(
+            fixed_dt,
+            &self.map,
+            &mut self.nations,
+            &mut self.pools,
+            &mut self.ai,
+        );
+        self.hud_state
+            .validate_selection(&self.nations, PLAYER_FACTION);
     }
 
     fn draw_screen(&mut self, _vscreen: &VirtualScreen, ctx: &mut GameCtx) {

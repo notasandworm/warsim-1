@@ -26,7 +26,18 @@ fn eliminate_nation(
     let fi = faction.index();
     nations[fi].alive = false;
     nations[fi].gold = 0.0;
+    nations[fi].last_gross_income_per_sec = 0.0;
+    nations[fi].last_upkeep_per_sec = 0.0;
     nations[fi].last_income_per_sec = 0.0;
+    nations[fi].pop_used = 0;
+    nations[fi].active_build = None;
+    nations[fi].build_queue.clear();
+    for army in &mut nations[fi].armies {
+        army.current = 0;
+        for card in &mut army.cards {
+            card.current = 0;
+        }
+    }
 
     for region in &mut map.regions {
         if region.owner == Some(faction) {
@@ -72,18 +83,41 @@ pub fn check_eliminations(
     human_faction: Option<FactionId>,
 ) -> Option<FactionId> {
     let total_regions = map.regions.len().max(1);
-    let neutral_count = map.regions.iter().filter(|r| r.owner.is_none()).count();
-    let expansion_over =
-        (neutral_count as f32) <= (total_regions as f32) * EXPANSION_OVER_NEUTRAL_RATIO;
-
     let mut any_eliminated = false;
 
+    // Pass 1: Capital-capture defeats.
     for fi in 0..nations.len() {
         if !nations[fi].alive {
             continue;
         }
         let faction = nations[fi].faction;
-        let cap_lost = map.region(nations[fi].capital_region).owner != Some(faction);
+        if map.region(nations[fi].capital_region).owner != Some(faction) {
+            eliminate_nation(faction, map, nations, pools, events);
+            any_eliminated = true;
+        }
+    }
+
+    // Pass 2: AI-only anti-mop-up capitulation, stopping whenever <= 1 nation survives
+    // and refreshing neutral ratio after any elimination so a winner never capitulates.
+    let mut alive_count = nations.iter().filter(|n| n.alive).count();
+    for fi in 0..nations.len() {
+        if alive_count <= 1 {
+            break;
+        }
+        if !nations[fi].alive {
+            continue;
+        }
+        let faction = nations[fi].faction;
+        if human_faction == Some(faction) {
+            continue;
+        }
+
+        let neutral_count = map.regions.iter().filter(|r| r.owner.is_none()).count();
+        let expansion_over =
+            (neutral_count as f32) <= (total_regions as f32) * EXPANSION_OVER_NEUTRAL_RATIO;
+        if !expansion_over {
+            break;
+        }
 
         let owned_regions = map
             .regions
@@ -95,14 +129,12 @@ pub fn check_eliminations(
             .iter()
             .filter(|r| r.owner == Some(faction) && r.kind == RegionKind::Mine)
             .count();
-        let capitulated = human_faction != Some(faction)
-            && expansion_over
-            && owned_mines == 0
-            && (owned_regions as f32 / total_regions as f32) < CAPITULATION_REGION_RATIO;
-
-        if cap_lost || capitulated {
+        if owned_mines == 0
+            && (owned_regions as f32 / total_regions as f32) < CAPITULATION_REGION_RATIO
+        {
             eliminate_nation(faction, map, nations, pools, events);
             any_eliminated = true;
+            alive_count -= 1;
         }
     }
 
@@ -277,5 +309,39 @@ mod tests {
             "abandoned built port must be razed when PORT_RAZED_ON_CAPTURE is enabled"
         );
         pools.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_check_eliminations_does_not_capitulate_winner_on_same_tick() {
+        let mut map = generate_map(55);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut events = EventQueue::new();
+
+        // Keep only Faction 1 and Faction 2 alive, with Faction 1 owning almost the whole map
+        // (and Faction 2's Capital about to fall -> wait: Faction 1 loses its Capital to Faction 2
+        // on the same tick Faction 2 owns <15% and 0 Mines).
+        for n in &mut nations {
+            if n.faction != FactionId(1) && n.faction != FactionId(2) {
+                n.alive = false;
+            }
+        }
+        let f1_cap = nations[1].capital_region;
+        let f2_cap = nations[2].capital_region;
+        for r in &mut map.regions {
+            if r.id != f1_cap && r.id != f2_cap {
+                r.owner = Some(FactionId(1));
+            }
+        }
+        // Faction 2 captures Faction 1's Capital (downgraded or owned by F2, 0 mines, <15% map).
+        map.region_mut(f1_cap).owner = Some(FactionId(2));
+
+        let winner = check_eliminations(&mut map, &mut nations, &mut pools, &mut events, None);
+        assert_eq!(winner, Some(FactionId(2)));
+        assert!(!nations[1].alive);
+        assert!(
+            nations[2].alive,
+            "last surviving nation must win and never capitulate"
+        );
     }
 }

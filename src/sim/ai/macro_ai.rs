@@ -21,7 +21,7 @@ use crate::balance::{
     AI_ROAD_MIN_SOLDIERS, AI_SIEGE_COMMIT_BONUS, AI_SIEGE_COMMIT_HP_RATIO,
     AI_STARVING_FINISH_SIEGE_HP_RATIO, AI_SUPPLY_CUTOFF_MAX_BONUS, AI_SUPPLY_CUTOFF_MINE_BONUS,
     AI_SUPPLY_CUTOFF_REGION_BONUS, AI_TARGET_COMMIT_BONUS, AI_TICK_INTERVALS, AI_UNREACHABLE_HOPS,
-    FORT_MAX_PER_NATION, MAX_ARMIES, MOVE_DISENGAGE_DURATION, SOLDIER_COST,
+    FORT_MAX_PER_NATION, MOVE_DISENGAGE_DURATION, SOLDIER_COST,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{ConnectionKind, FactionId, MapGrid, RegionId, RegionKind};
@@ -45,7 +45,6 @@ pub struct AiBrain {
     pub timer: Timer,
     pub personality: AiPersonality,
     pub state: AiState,
-    pub army_reinforcing: [bool; MAX_ARMIES],
 }
 
 pub struct MacroAiState {
@@ -103,7 +102,6 @@ impl MacroAiState {
                     timer,
                     personality,
                     state: AiState::Expand,
-                    army_reinforcing: [false; MAX_ARMIES],
                 }
             })
             .collect();
@@ -663,14 +661,6 @@ pub fn update_macro_ai(
             && total_my_soldiers < AI_OPENING_MUSTER_SOLDIERS
             && nations[fi].gold >= SOLDIER_COST * 2.0;
 
-        for slot in brain
-            .army_reinforcing
-            .iter_mut()
-            .skip(nations[fi].armies.len())
-        {
-            *slot = false;
-        }
-
         let want_single = next_state == AiState::Regroup
             || pre_amphibious_staging
             || army1_target == army2_target
@@ -774,6 +764,7 @@ pub fn update_macro_ai(
                                 .map(|f| units_in_region[n as usize][f])
                                 .sum();
                             (
+                                map.region(n).supplied,
                                 enemy_in_n == 0,
                                 std::cmp::Reverse(enemy_in_n),
                                 std::cmp::Reverse(dist_from_cap[n as usize]),
@@ -802,10 +793,10 @@ pub fn update_macro_ai(
 
             if !triggered_fallback {
                 if opening_muster && a_idx == 0 {
-                    brain.army_reinforcing[a_idx] = false;
+                    nation.armies[a_idx].ai_reinforcing = false;
                     ordered_target = my_cap;
                 } else if owned_region_count <= 1 {
-                    brain.army_reinforcing[a_idx] = false;
+                    nation.armies[a_idx].ai_reinforcing = false;
                 } else {
                     let army_cap = nation.armies[a_idx].card_cap_total().max(1) as f32;
                     let army_ratio = nation.armies[a_idx].current as f32 / army_cap;
@@ -820,8 +811,8 @@ pub fn update_macro_ai(
                         || nation.pop_used >= nation.pop_cap
                         || army_ratio >= AI_REINFORCE_EXIT_RATIO
                     {
-                        brain.army_reinforcing[a_idx] = false;
-                    } else if !brain.army_reinforcing[a_idx]
+                        nation.armies[a_idx].ai_reinforcing = false;
+                    } else if !nation.armies[a_idx].ai_reinforcing
                         && nation.gold >= AI_REINFORCE_MIN_GOLD
                         && army_ratio < AI_REINFORCE_ENTER_RATIO
                         && !finishing_siege
@@ -829,14 +820,17 @@ pub fn update_macro_ai(
                     {
                         let other_reinforcing = nation.armies.len() >= 2
                             && next_state == AiState::Expand
-                            && (0..nation.armies.len().min(MAX_ARMIES))
-                                .any(|o| o != a_idx && brain.army_reinforcing[o]);
+                            && nation
+                                .armies
+                                .iter()
+                                .enumerate()
+                                .any(|(o, a)| o != a_idx && a.ai_reinforcing);
                         if !other_reinforcing {
-                            brain.army_reinforcing[a_idx] = true;
+                            nation.armies[a_idx].ai_reinforcing = true;
                         }
                     }
 
-                    if brain.army_reinforcing[a_idx] {
+                    if nation.armies[a_idx].ai_reinforcing {
                         let ref_pos = map.region(ordered_target).center_world;
                         ordered_target = best_reinforce_hub(
                             map,
@@ -2280,7 +2274,7 @@ mod tests {
             pools.spawn_maniple(FactionId(0), cap_pos, ArmyLink::army_card(0, 0), 4);
         }
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
-        assert!(!ai.brains[0].army_reinforcing[0]);
+        assert!(!nations[0].armies[0].ai_reinforcing);
         assert_ne!(nations[0].armies[0].banner_region, cap);
 
         // 3) Per-Army reinforce cycle: give F0 both neighbors (pop_cap = 70 -> 35/35 split),
@@ -2323,11 +2317,13 @@ mod tests {
         }
         recount_rosters(&mut nations, &pools);
         nations[0].gold = AI_REINFORCE_MIN_GOLD + 20.0;
-        ai.brains[0].army_reinforcing = [false; MAX_ARMIES];
+        for a in &mut nations[0].armies {
+            a.ai_reinforcing = false;
+        }
 
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
-        assert!(!ai.brains[0].army_reinforcing[0]);
-        assert!(ai.brains[0].army_reinforcing[1]);
+        assert!(!nations[0].armies[0].ai_reinforcing);
+        assert!(nations[0].armies[1].ai_reinforcing);
         assert_eq!(
             map.region(nations[0].armies[1].banner_region).owner,
             Some(FactionId(0)),
@@ -2345,7 +2341,7 @@ mod tests {
         }
         recount_rosters(&mut nations, &pools);
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
-        assert!(!ai.brains[0].army_reinforcing[1]);
+        assert!(!nations[0].armies[1].ai_reinforcing);
         assert_ne!(
             map.region(nations[0].armies[1].banner_region).owner,
             Some(FactionId(0)),
@@ -2423,11 +2419,58 @@ mod tests {
         assert_eq!(nations[0].pop_cap, 50);
         assert_eq!(nations[0].pop_used, 68);
 
-        ai.brains[0].army_reinforcing[1] = true;
+        nations[0].armies[1].ai_reinforcing = true;
         update_macro_ai(2.5, &map, &mut nations, &mut pools, &mut ai);
         assert!(
-            !ai.brains[0].army_reinforcing[1],
+            !nations[0].armies[1].ai_reinforcing,
             "over-cap AI must clear reinforce hold on depleted Army 1 instead of stalling"
+        );
+    }
+
+    #[test]
+    fn test_surviving_army_preserves_ai_reinforcing_flag_when_army_zero_wipes() {
+        use crate::sim::army::cleanup_wiped_armies;
+        use coffeebean::toolkit::prelude::vec2;
+
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+
+        let f1_cap = map.region(nations[1].capital_region).center_world;
+        for i in 0..6 {
+            pools.spawn_maniple(
+                FactionId(1),
+                f1_cap + vec2(i as f32 * 2.0, 0.0),
+                ArmyLink::army_card(0, 0),
+                4,
+            );
+        }
+        assert_eq!(split_army(&mut nations[1], 0, &map, &mut pools), Some(1));
+
+        // Army 0 is reinforcing (true); Army 1 is healthy and pushing (false).
+        nations[1].armies[0].ai_reinforcing = true;
+        nations[1].armies[1].ai_reinforcing = false;
+
+        // Wipe Army 0's units and dissolve it via cleanup_wiped_armies.
+        let a0_units: Vec<_> = pools
+            .units
+            .iter()
+            .filter_map(|(id, u)| {
+                (u.faction == FactionId(1)
+                    && pools.army_links.get(id).is_some_and(|l| l.army_idx() == 0))
+                .then_some(id)
+            })
+            .collect();
+        for id in a0_units {
+            pools.queue_despawn(id);
+        }
+        pools.flush_despawns();
+
+        cleanup_wiped_armies(&map, &mut nations, &mut pools);
+        assert_eq!(nations[1].armies.len(), 1);
+        assert!(
+            !nations[1].armies[0].ai_reinforcing,
+            "surviving Army 1 re-indexed to 0 must retain ai_reinforcing == false"
         );
     }
 }

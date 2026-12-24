@@ -32,6 +32,7 @@
 * **Cut for v0.1 (Miners):**
   * Physical Miner units are intentionally cut for v0.1 to keep the core loop focused on map tactics, supply cutoffs, and territory coloring.
   * *Optional v0.2+ economy sinks:* Upgradable Mines (1-click Tier 1 -> Tier 2 fortification/income boost) or autonomous Supply Convoys moving along the Region Graph.
+- im considering decreasing number of units (from 280) and increasing the number of rendered units to improve calculation budget while still retaining to feel of grand strategist/arm chair general with hundreds if not thousands of "units" under command.
 
 ---
 

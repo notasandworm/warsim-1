@@ -202,6 +202,7 @@ pub struct Region {
     pub kind: RegionKind,
     pub owner: Option<FactionId>,
     pub supplied: bool,
+    pub road_supplied: bool,
     pub fort: bool,
     pub has_road: bool,
     pub stronghold_hp: f32,
@@ -392,59 +393,32 @@ impl MapGrid {
         1
     }
 
-    /// Picks the supplied spawn hub (owned supplied Capital or Fort) nearest to `target_region`
-    /// by land/bridge hops, breaking ties by world distance. Falls back to `capital_region`.
-    pub fn nearest_supplied_spawn_region(
+    /// Returns true if `region_id` provides the local Fort/Capital/Port hub reinforcement bonus.
+    #[inline]
+    pub fn is_local_reinforce_hub(&self, region_id: RegionId, faction: FactionId) -> bool {
+        let reg = self.region(region_id);
+        reg.owner == Some(faction)
+            && (reg.kind == RegionKind::Capital
+                || reg.fort
+                || reg.port.is_some_and(|p| p.built))
+    }
+
+    /// Computes the reinforcement tier (`0` = ineligible, `1` = `+`, `2` = `++`, `3` = `+++`)
+    /// for `region_id` owned by `faction`. Contested non-Capital provinces drop to tier `1`.
+    pub fn region_reinforce_tier(
         &self,
+        region_id: RegionId,
         faction: FactionId,
-        capital_region: RegionId,
-        target_region: RegionId,
-    ) -> RegionId {
-        let mut hubs: Vec<RegionId> = self
-            .regions
-            .iter()
-            .filter(|r| {
-                r.owner == Some(faction) && r.supplied && (r.fort || r.id == capital_region)
-            })
-            .map(|r| r.id)
-            .collect();
-        if hubs.is_empty() {
-            return capital_region;
+        contested: bool,
+    ) -> u8 {
+        let reg = self.region(region_id);
+        if reg.owner != Some(faction) || !reg.supplied {
+            return 0;
         }
-        if hubs.len() == 1 {
-            return hubs[0];
+        if contested && reg.kind != RegionKind::Capital {
+            return 1;
         }
-
-        let mut dist = vec![u32::MAX; self.regions.len()];
-        let mut queue = VecDeque::new();
-        dist[target_region as usize] = 0;
-        queue.push_back(target_region);
-
-        while let Some(curr) = queue.pop_front() {
-            let d = dist[curr as usize];
-            for n in self.navigable_neighbors(curr) {
-                if dist[n as usize] == u32::MAX {
-                    dist[n as usize] = d + 1;
-                    queue.push_back(n);
-                }
-            }
-        }
-
-        let target_pos = self.region(target_region).center_world;
-        hubs.sort_by(|&a, &b| {
-            let da = dist[a as usize];
-            let db = dist[b as usize];
-            (da == u32::MAX)
-                .cmp(&(db == u32::MAX))
-                .then_with(|| da.cmp(&db))
-                .then_with(|| {
-                    let wa = self.region(a).center_world.distance_squared(target_pos);
-                    let wb = self.region(b).center_world.distance_squared(target_pos);
-                    wa.total_cmp(&wb)
-                })
-                .then_with(|| a.cmp(&b))
-        });
-        hubs[0]
+        1 + u8::from(reg.road_supplied) + u8::from(self.is_local_reinforce_hub(region_id, faction))
     }
 
     /// Verifies that every region within each `Landmass` is reachable on foot via passable cells.
@@ -915,13 +889,15 @@ impl MapGrid {
             }
         }
 
+        self.recompute_supply();
         paved_cells.max(1)
     }
 
-    /// Recomputes `supplied` flags on all regions using BFS rooted at each surviving Capital.
+    /// Recomputes `supplied` and `road_supplied` flags on all regions via BFS from surviving Capitals.
     pub fn recompute_supply(&mut self) {
         for r in &mut self.regions {
             r.supplied = false;
+            r.road_supplied = false;
         }
 
         let capitals: Vec<(RegionId, FactionId)> = self
@@ -937,7 +913,7 @@ impl MapGrid {
             .collect();
 
         let mut queue = VecDeque::new();
-        for (cap_id, faction) in capitals {
+        for &(cap_id, faction) in &capitals {
             let cap = &mut self.regions[cap_id as usize];
             if cap.supplied {
                 continue;
@@ -972,6 +948,50 @@ impl MapGrid {
                 }
             }
         }
+
+        // Connected Road Supply: owned Capital road networks crossing owned supplied Road links
+        // and end-to-end roaded built Ports.
+        queue.clear();
+        for &(cap_id, faction) in &capitals {
+            let cap = &mut self.regions[cap_id as usize];
+            if !cap.supplied || !cap.has_road || cap.road_supplied {
+                continue;
+            }
+            cap.road_supplied = true;
+            queue.push_back(cap_id);
+
+            while let Some(curr) = queue.pop_front() {
+                let neighbors: Vec<RegionId> = self.supply_neighbors(curr).collect();
+                for n_id in neighbors {
+                    let n_reg = &mut self.regions[n_id as usize];
+                    if !n_reg.road_supplied
+                        && n_reg.owner == Some(faction)
+                        && n_reg.supplied
+                        && n_reg.has_road
+                    {
+                        n_reg.road_supplied = true;
+                        queue.push_back(n_id);
+                    }
+                }
+
+                if let Some(port) = self.regions[curr as usize].port
+                    && port.built
+                {
+                    let wb_id = port.water_body_id;
+                    for r in &mut self.regions {
+                        if !r.road_supplied
+                            && r.owner == Some(faction)
+                            && r.supplied
+                            && r.has_road
+                            && r.port.is_some_and(|p| p.built && p.water_body_id == wb_id)
+                        {
+                            r.road_supplied = true;
+                            queue.push_back(r.id);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -993,6 +1013,7 @@ mod tests {
                 },
                 owner: Some(FactionId(0)),
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: 100.0,
@@ -1275,6 +1296,7 @@ mod tests {
                 },
                 owner: Some(FactionId(0)),
                 supplied: false,
+                road_supplied: false,
                 fort: false,
                 has_road: false,
                 stronghold_hp: 150.0,
@@ -1306,17 +1328,194 @@ mod tests {
         assert!(!map.is_fort_buildable(3, FactionId(0)));
         assert!(map.is_fort_buildable(4, FactionId(0)));
 
-        // Nearest supplied spawn hub for target R7 prefers Fort R2 over Capital R0.
-        assert_eq!(map.nearest_supplied_spawn_region(FactionId(0), 0, 7), 2);
-        // When Fort R2 loses supply, spawn hub falls back to Capital R0.
-        map.region_mut(2).supplied = false;
-        assert_eq!(map.nearest_supplied_spawn_region(FactionId(0), 0, 7), 0);
-        map.region_mut(2).supplied = true;
-
         // Reach FORT_MAX_PER_NATION (3 Forts: R2, R4, R6) -> R7 (or any further slot) is blocked.
         assert_eq!(map.build_fort_for_region(4), 1);
         assert_eq!(map.build_fort_for_region(6), 1);
         assert_eq!(map.owned_fort_count(FactionId(0)), FORT_MAX_PER_NATION);
         assert!(!map.is_fort_buildable(7, FactionId(0)));
+    }
+
+    #[test]
+    fn test_connected_road_supply_cutoff_detour_and_port_bridge() {
+        let mut map = make_chain_map();
+        // Add R3 as an unpaved bypass connecting R0 <-> R3 <-> R2 so R2 stays supplied
+        // even if R1 loses ownership and breaks the paved road chain.
+        let r3_cell = (2, 1);
+        map.regions.push(Region {
+            id: 3,
+            center_cell: r3_cell,
+            center_world: map.cell_to_world_center(r3_cell.0, r3_cell.1),
+            kind: RegionKind::Standard,
+            owner: Some(FactionId(0)),
+            supplied: false,
+            road_supplied: false,
+            fort: false,
+            has_road: false,
+            stronghold_hp: 100.0,
+            stronghold_max_hp: 100.0,
+            mine_ramp: 0.0,
+            cell_count: 2,
+            landmass_id: 0,
+            is_coastal: false,
+            coastal_water_bodies: Vec::new(),
+            port: None,
+            connections: vec![
+                RegionConnection {
+                    neighbor: 0,
+                    kind: ConnectionKind::Land,
+                },
+                RegionConnection {
+                    neighbor: 2,
+                    kind: ConnectionKind::Land,
+                },
+            ],
+        });
+        map.regions[0].connections.push(RegionConnection {
+            neighbor: 3,
+            kind: ConnectionKind::Land,
+        });
+        map.regions[2].connections.push(RegionConnection {
+            neighbor: 3,
+            kind: ConnectionKind::Land,
+        });
+
+        // Pave R0 -> R1 -> R2.
+        for rid in 0..=2 {
+            map.region_mut(rid).has_road = true;
+        }
+        map.recompute_supply();
+        assert!(map.region(0).road_supplied);
+        assert!(map.region(1).road_supplied);
+        assert!(map.region(2).road_supplied);
+        assert!(!map.region(3).road_supplied);
+
+        // Enemy captures R1: R2 stays supplied via unpaved detour R3, but loses road_supplied.
+        map.region_mut(1).owner = Some(FactionId(1));
+        map.recompute_supply();
+        assert!(map.region(2).supplied);
+        assert!(!map.region(2).road_supplied);
+        assert_eq!(map.region_reinforce_tier(2, FactionId(0), false), 1);
+
+        // Port-to-Port road_supplied requires BOTH ports built AND roaded.
+        let mut sea_map = MapGrid::new(6, 2);
+        sea_map.regions = vec![
+            Region {
+                id: 0,
+                center_cell: (0, 0),
+                center_world: sea_map.cell_to_world_center(0, 0),
+                kind: RegionKind::Capital,
+                owner: Some(FactionId(0)),
+                supplied: false,
+                road_supplied: false,
+                fort: false,
+                has_road: true,
+                stronghold_hp: 450.0,
+                stronghold_max_hp: 450.0,
+                mine_ramp: 0.0,
+                cell_count: 2,
+                landmass_id: 0,
+                is_coastal: true,
+                coastal_water_bodies: vec![1],
+                port: Some(PortSite {
+                    cell: (1, 0),
+                    world: sea_map.cell_to_world_center(1, 0),
+                    water_body_id: 1,
+                    built: true,
+                }),
+                connections: Vec::new(),
+            },
+            Region {
+                id: 1,
+                center_cell: (4, 0),
+                center_world: sea_map.cell_to_world_center(4, 0),
+                kind: RegionKind::Standard,
+                owner: Some(FactionId(0)),
+                supplied: false,
+                road_supplied: false,
+                fort: false,
+                has_road: true,
+                stronghold_hp: 150.0,
+                stronghold_max_hp: 150.0,
+                mine_ramp: 0.0,
+                cell_count: 2,
+                landmass_id: 1,
+                is_coastal: true,
+                coastal_water_bodies: vec![1],
+                port: Some(PortSite {
+                    cell: (3, 0),
+                    world: sea_map.cell_to_world_center(3, 0),
+                    water_body_id: 1,
+                    built: true,
+                }),
+                connections: vec![RegionConnection {
+                    neighbor: 2,
+                    kind: ConnectionKind::Land,
+                }],
+            },
+            Region {
+                id: 2,
+                center_cell: (5, 0),
+                center_world: sea_map.cell_to_world_center(5, 0),
+                kind: RegionKind::Standard,
+                owner: Some(FactionId(0)),
+                supplied: false,
+                road_supplied: false,
+                fort: false,
+                has_road: true,
+                stronghold_hp: 150.0,
+                stronghold_max_hp: 150.0,
+                mine_ramp: 0.0,
+                cell_count: 2,
+                landmass_id: 1,
+                is_coastal: false,
+                coastal_water_bodies: Vec::new(),
+                port: None,
+                connections: vec![RegionConnection {
+                    neighbor: 1,
+                    kind: ConnectionKind::Land,
+                }],
+            },
+        ];
+        sea_map.recompute_supply();
+        assert!(sea_map.region(1).road_supplied);
+        assert!(sea_map.region(2).road_supplied);
+        assert_eq!(sea_map.region_reinforce_tier(1, FactionId(0), false), 3);
+
+        // Removing Road on home port R0 keeps overseas territory supplied, but cuts road_supplied.
+        sea_map.region_mut(0).has_road = false;
+        sea_map.recompute_supply();
+        assert!(sea_map.region(1).supplied);
+        assert!(!sea_map.region(1).road_supplied);
+        assert!(!sea_map.region(2).road_supplied);
+        assert_eq!(sea_map.region_reinforce_tier(1, FactionId(0), false), 2);
+    }
+
+    #[test]
+    fn test_region_reinforce_tier_variants_and_contested_capital_exemption() {
+        let mut map = make_chain_map();
+        map.region_mut(0).has_road = true;
+        map.region_mut(1).has_road = false;
+        map.region_mut(2).has_road = false;
+        map.region_mut(2).fort = true;
+        map.recompute_supply();
+
+        // Unowned / different owner -> 0.
+        assert_eq!(map.region_reinforce_tier(0, FactionId(1), false), 0);
+        // Capital with Road -> +++ (even when contested).
+        assert_eq!(map.region_reinforce_tier(0, FactionId(0), false), 3);
+        assert_eq!(map.region_reinforce_tier(0, FactionId(0), true), 3);
+        // Unpaved standard province -> + (1).
+        assert_eq!(map.region_reinforce_tier(1, FactionId(0), false), 1);
+        // Unpaved Fort -> ++ (2); drops to + (1) when contested.
+        assert_eq!(map.region_reinforce_tier(2, FactionId(0), false), 2);
+        assert_eq!(map.region_reinforce_tier(2, FactionId(0), true), 1);
+
+        // Connect Road across R1 -> R2 upgrades Fort+Road to +++ (3), still drops to 1 if contested.
+        map.region_mut(1).has_road = true;
+        map.region_mut(2).has_road = true;
+        map.recompute_supply();
+        assert_eq!(map.region_reinforce_tier(1, FactionId(0), false), 2);
+        assert_eq!(map.region_reinforce_tier(2, FactionId(0), false), 3);
+        assert_eq!(map.region_reinforce_tier(2, FactionId(0), true), 1);
     }
 }

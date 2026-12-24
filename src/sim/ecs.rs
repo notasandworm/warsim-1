@@ -6,7 +6,7 @@ use crate::map::grid::FactionId;
 
 pub use crate::balance::{
     SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE, SOLDIER_ATTACK_RANGE,
-    SOLDIER_COST, SOLDIER_MAX_HP, SOLDIER_MOVE_SPEED, SQUAD_SIZE,
+    SOLDIER_COST, SOLDIER_MAX_HP, SOLDIER_MOVE_SPEED, SQUAD_SIZE, SUPPLY_RESERVE_MAX_SEC,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,8 +18,28 @@ pub enum CombatState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmyLink {
-    Reserve,
-    Army(usize),
+    Army { army: usize, card: usize },
+}
+
+impl ArmyLink {
+    #[inline]
+    pub const fn army_card(army: usize, card: usize) -> Self {
+        Self::Army { army, card }
+    }
+
+    #[inline]
+    pub const fn army_idx(self) -> usize {
+        match self {
+            Self::Army { army, .. } => army,
+        }
+    }
+
+    #[inline]
+    pub const fn card_idx(self) -> usize {
+        match self {
+            Self::Army { card, .. } => card,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +82,10 @@ pub struct UnitPools {
     pub engage_origins: SparseSet<Vec2>,
     /// Elapsed seconds spent `Engaging` without reaching melee range.
     pub engage_timers: SparseSet<f32>,
+    /// Per-Maniple supply state (owned supplied or 1-hop adjacent to owned supplied).
+    pub unit_supplied: SparseSet<bool>,
+    /// Per-Maniple remaining supply reserve seconds before lethal starvation attrition begins.
+    pub supply_reserves: SparseSet<f32>,
 }
 
 impl UnitPools {
@@ -81,6 +105,8 @@ impl UnitPools {
             disembark_debuff: SparseSet::new(),
             engage_origins: SparseSet::new(),
             engage_timers: SparseSet::new(),
+            unit_supplied: SparseSet::new(),
+            supply_reserves: SparseSet::new(),
         }
     }
 
@@ -89,6 +115,24 @@ impl UnitPools {
         self.health
             .get(id)
             .map_or(0, |h| alive_soldiers_from_hp(h.hp))
+    }
+
+    #[inline]
+    pub fn is_unit_supplied(&self, id: EntityId) -> bool {
+        self.unit_supplied.get(id).copied().unwrap_or(true)
+    }
+
+    #[inline]
+    pub fn unit_supply_reserve(&self, id: EntityId) -> f32 {
+        self.supply_reserves
+            .get(id)
+            .copied()
+            .unwrap_or(SUPPLY_RESERVE_MAX_SEC)
+    }
+
+    #[inline]
+    pub fn is_unit_starving(&self, id: EntityId) -> bool {
+        !self.is_unit_supplied(id) && self.unit_supply_reserve(id) <= 0.0
     }
 
     /// Spawns a Roman Maniple simulation entity representing `soldiers` individual soldiers.
@@ -117,6 +161,8 @@ impl UnitPools {
         self.army_links.insert(id, army_link);
         self.attack_timers.insert(id, 0.0);
         self.hit_flashes.insert(id, 0.0);
+        self.unit_supplied.insert(id, true);
+        self.supply_reserves.insert(id, SUPPLY_RESERVE_MAX_SEC);
         id
     }
 
@@ -138,6 +184,8 @@ impl UnitPools {
         self.army_links.insert(id, army_link);
         self.attack_timers.insert(id, 0.0);
         self.hit_flashes.insert(id, 0.0);
+        self.unit_supplied.insert(id, true);
+        self.supply_reserves.insert(id, SUPPLY_RESERVE_MAX_SEC);
         id
     }
 
@@ -158,6 +206,8 @@ impl UnitPools {
         let disembark_debuff = &mut self.disembark_debuff;
         let engage_origins = &mut self.engage_origins;
         let engage_timers = &mut self.engage_timers;
+        let unit_supplied = &mut self.unit_supplied;
+        let supply_reserves = &mut self.supply_reserves;
 
         self.despawns.flush(&mut self.allocator, |id| {
             positions.remove(id);
@@ -172,6 +222,8 @@ impl UnitPools {
             disembark_debuff.remove(id);
             engage_origins.remove(id);
             engage_timers.remove(id);
+            unit_supplied.remove(id);
+            supply_reserves.remove(id);
         });
     }
 
@@ -189,6 +241,8 @@ impl UnitPools {
         assert_no_leaks(&self.allocator, &self.disembark_debuff, "disembark_debuff");
         assert_no_leaks(&self.allocator, &self.engage_origins, "engage_origins");
         assert_no_leaks(&self.allocator, &self.engage_timers, "engage_timers");
+        assert_no_leaks(&self.allocator, &self.unit_supplied, "unit_supplied");
+        assert_no_leaks(&self.allocator, &self.supply_reserves, "supply_reserves");
     }
 }
 
@@ -206,9 +260,9 @@ mod tests {
     #[test]
     fn test_ecs_despawn_no_leaks() {
         let mut pools = UnitPools::new();
-        let a = pools.spawn_unit(FactionId(0), vec2(10.0, 10.0), ArmyLink::Army(0));
-        let b = pools.spawn_unit(FactionId(0), vec2(20.0, 10.0), ArmyLink::Reserve);
-        let c = pools.spawn_unit(FactionId(1), vec2(30.0, 10.0), ArmyLink::Army(0));
+        let a = pools.spawn_unit(FactionId(0), vec2(10.0, 10.0), ArmyLink::army_card(0, 0));
+        let b = pools.spawn_unit(FactionId(0), vec2(20.0, 10.0), ArmyLink::army_card(1, 0));
+        let c = pools.spawn_unit(FactionId(1), vec2(30.0, 10.0), ArmyLink::army_card(0, 0));
 
         assert_eq!(pools.units.len(), 3);
         pools.queue_despawn(a);

@@ -6,7 +6,7 @@ use crate::balance::{
 };
 use crate::map::grid::{FactionId, MapGrid, accent_color};
 use crate::sim::army::{Army, ArmyOrder, NationState};
-use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
+use crate::sim::ecs::{CombatState, UnitPools};
 use crate::ui::debug_overlay::army_centroid;
 use crate::ui::icons::IconAtlas;
 use crate::ui::selection::{HudSelection, OrderPulse};
@@ -136,9 +136,10 @@ pub fn hit_test_unit_army(
         if fi >= nations.len() || !nations[fi].alive {
             continue;
         }
-        let Some(&ArmyLink::Army(a_idx)) = pools.army_links.get(id) else {
+        let Some(link) = pools.army_links.get(id).copied() else {
             continue;
         };
+        let a_idx = link.army_idx();
         if a_idx >= nations[fi].armies.len() {
             continue;
         }
@@ -186,9 +187,10 @@ pub fn select_army_in_rect(
         if unit.faction.index() != player_faction {
             continue;
         }
-        let Some(&ArmyLink::Army(a_idx)) = pools.army_links.get(id) else {
+        let Some(link) = pools.army_links.get(id).copied() else {
             continue;
         };
+        let a_idx = link.army_idx();
         if a_idx >= counts.len() {
             continue;
         }
@@ -223,6 +225,7 @@ pub fn draw_units(
     let flash_color = Color::from_rgba(255, 252, 235, 255);
     let hull_color = Color::from_rgba(44, 34, 24, 245);
     let wet_outline_color = Color::from_rgba(120, 215, 245, 220);
+    let starving_outline_color = Color::from_rgba(255, 76, 68, 235);
     let time = get_time() as f32;
     let visual_per_pop = VISUAL_SOLDIERS_PER_POP.max(1) as f32;
     let dot_sz = MANIPLE_SOLDIER_SIZE;
@@ -247,17 +250,28 @@ pub fn draw_units(
                 .clamp(1.0, max_visual as f32) as u16;
 
         let flashing = pools.hit_flashes.get(id).copied().unwrap_or(0.0) > 0.0;
+        let starving = pools.is_unit_starving(id);
         let base_color = accent_color(Some(unit.faction));
+        let unit_color = if starving {
+            Color::new(
+                base_color.r * 0.65 + 0.35,
+                base_color.g * 0.45,
+                base_color.b * 0.45,
+                base_color.a,
+            )
+        } else {
+            base_color
+        };
         let embarked = map
             .world_to_cell(pos)
             .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
         let disembarking = !embarked && pools.disembark_debuff.get(id).is_some();
         let selected = unit.faction.index() == player_faction
             && selected_army
-                .is_some_and(|sel| pools.army_links.get(id) == Some(&ArmyLink::Army(sel)));
+                .is_some_and(|sel| pools.army_links.get(id).is_some_and(|l| l.army_idx() == sel));
 
         if embarked {
-            let color = if flashing { flash_color } else { base_color };
+            let color = if flashing { flash_color } else { unit_color };
             let scale = if visual_alive > 4 { 1.15 } else { 0.95 };
             let hull_w = 10.0 * scale;
             let hull_h = 3.5 * scale;
@@ -276,14 +290,18 @@ pub fn draw_units(
                 vec2(pos.x + sail_half, pos.y - hull_h * 0.3),
                 color,
             );
-            if selected {
+            if starving || selected {
                 draw_rectangle_lines(
                     pos.x - hull_w * 0.5 - 1.0,
                     pos.y - hull_h * 0.3 - sail_h - 1.0,
                     hull_w + 2.0,
                     hull_h + sail_h + 2.0,
                     1.0,
-                    outline_color,
+                    if starving {
+                        starving_outline_color
+                    } else {
+                        outline_color
+                    },
                 );
             }
             continue;
@@ -300,8 +318,10 @@ pub fn draw_units(
         let cols = MANIPLE_FRONT_COLS.min(max_visual).max(1);
         let active_rows = visual_alive.div_ceil(cols);
 
-        if disembarking || selected {
-            let frame_color = if disembarking {
+        if starving || disembarking || selected {
+            let frame_color = if starving {
+                starving_outline_color
+            } else if disembarking {
                 wet_outline_color
             } else {
                 outline_color
@@ -342,7 +362,7 @@ pub fn draw_units(
 
             let s_pos = pos + right * col_off + forward * row_off;
             let sub_flash = flashing && (row == 0 || ((s + id.index as u16) & 1 == 0));
-            let s_color = if sub_flash { flash_color } else { base_color };
+            let s_color = if sub_flash { flash_color } else { unit_color };
             draw_rectangle(
                 s_pos.x - dot_half,
                 s_pos.y - dot_half,
@@ -404,21 +424,29 @@ pub fn draw_banners(
     icons: Option<&IconAtlas>,
 ) {
     let intercept_color = Color::from_rgba(255, 110, 70, 255);
+    let merge_color = Color::from_rgba(116, 212, 245, 255);
     let selected_halo_ring = Color::from_rgba(255, 248, 200, 235);
 
-    // 1. Subtle order line from the active friendly Army's live centroid to its Banner.
+    // 1. Subtle order line from the active friendly Army's live centroid to its Banner
+    // (or to the target friendly Banner when marching to Merge).
     if let Some(player) = nations.get(player_faction)
         && player.alive
         && let Some(active) = player.armies.get(selection.active_army)
         && let Some(centroid) = army_centroid(pools, player.faction, active.id)
     {
-        let base_col = if matches!(active.order, ArmyOrder::Intercept { .. }) {
-            intercept_color
-        } else {
-            accent_color(Some(player.faction))
+        let (base_col, dest) = match active.order {
+            ArmyOrder::Intercept { .. } => (intercept_color, active.banner_world),
+            ArmyOrder::Merge { target_army } => {
+                let target_pos = player
+                    .armies
+                    .get(target_army)
+                    .map_or(active.banner_world, |a| a.banner_world);
+                (merge_color, target_pos)
+            }
+            ArmyOrder::Region(_) => (accent_color(Some(player.faction)), active.banner_world),
         };
-        let line_col = Color::new(base_col.r, base_col.g, base_col.b, 0.55);
-        draw_dashed_order_line(centroid, active.banner_world, line_col);
+        let line_col = Color::new(base_col.r, base_col.g, base_col.b, 0.65);
+        draw_dashed_order_line(centroid, dest, line_col);
     }
 
     // 2. Expanding right-click order pulse.
@@ -519,7 +547,8 @@ pub fn draw_banners(
 mod tests {
     use super::*;
     use crate::map::r#gen::generate_map;
-    use crate::sim::army::{init_nations, recount_rosters};
+    use crate::sim::ecs::ArmyLink;
+    use crate::sim::army::{init_nations, recount_rosters, split_army};
 
     #[test]
     fn test_select_army_in_rect_prefers_banner_then_majority_units() {
@@ -527,17 +556,21 @@ mod tests {
         let mut nations = init_nations(&map);
         let mut pools = UnitPools::new();
 
-        // Move Army 2's Banner away from Army 1's Banner so hit rects do not overlap,
-        // and place Army 1 Soldiers inside Army 2's Banner box.
+        // Split Army 0 into 2 Armies, then move Army 2's Banner away so hit rects do not overlap.
         let cap = nations[0].capital_region;
+        let cap_pos = map.region(cap).center_world;
+        pools.spawn_maniple(FactionId(0), cap_pos, ArmyLink::army_card(0, 0), 4);
+        pools.spawn_maniple(FactionId(0), cap_pos + vec2(8.0, 0.0), ArmyLink::army_card(0, 0), 4);
+        assert_eq!(split_army(&mut nations[0], 0, &map, &mut pools), Some(1));
+
         let other = map
             .navigable_neighbors(cap)
             .next()
             .expect("capital has neighbor");
         crate::sim::army::move_banner(&mut nations[0], 1, other, &map);
         let pin2 = banner_pin_pos(&nations[0].armies[1]);
-        pools.spawn_unit(FactionId(0), pin2, ArmyLink::Army(0));
-        pools.spawn_unit(FactionId(0), pin2 + vec2(4.0, 0.0), ArmyLink::Army(0));
+        pools.spawn_unit(FactionId(0), pin2, ArmyLink::army_card(0, 0));
+        pools.spawn_unit(FactionId(0), pin2 + vec2(4.0, 0.0), ArmyLink::army_card(0, 0));
         recount_rosters(&mut nations, &pools);
 
         let banner_box = Rect::new(pin2.x - 10.0, pin2.y - 10.0, 20.0, 20.0);
@@ -547,27 +580,27 @@ mod tests {
             "drag box overlapping a friendly Banner should prefer that Banner"
         );
 
-        // Place Soldiers far from any Banner: 2 from Army 0, 3 from Army 1, plus 5 enemies.
+        // Place Soldiers far from any Banner: 2 from Army 0, 10 from Army 1, plus 5 enemies.
         let field = vec2(2500.0, 1500.0);
         for i in 0..2 {
             pools.spawn_unit(
                 FactionId(0),
                 field + vec2(i as f32 * 4.0, 0.0),
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
             );
         }
-        for i in 0..3 {
+        for i in 0..6 {
             pools.spawn_unit(
                 FactionId(0),
                 field + vec2(i as f32 * 4.0, 8.0),
-                ArmyLink::Army(1),
+                ArmyLink::army_card(1, 0),
             );
         }
         for i in 0..5 {
             pools.spawn_unit(
                 FactionId(1),
                 field + vec2(i as f32 * 4.0, 16.0),
-                ArmyLink::Army(0),
+                ArmyLink::army_card(0, 0),
             );
         }
         recount_rosters(&mut nations, &pools);
@@ -593,6 +626,11 @@ mod tests {
     fn test_banner_screen_hit_test_stays_clickable_and_separated_when_zoomed_out() {
         let map = generate_map(42);
         let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let cap_pos = map.region(nations[0].capital_region).center_world;
+        pools.spawn_maniple(FactionId(0), cap_pos, ArmyLink::army_card(0, 0), 4);
+        pools.spawn_maniple(FactionId(0), cap_pos + vec2(8.0, 0.0), ArmyLink::army_card(0, 0), 4);
+        assert_eq!(split_army(&mut nations[0], 0, &map, &mut pools), Some(1));
         nations[1].armies[0].current = 18;
         let screen_size = vec2(1600.0, 900.0);
         let ui = UiScale::from_dimensions(

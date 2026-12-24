@@ -123,6 +123,18 @@ pub fn draw_top_bar(
     }
     x += gold_adv;
 
+    let cutoff_regions = map
+        .regions
+        .iter()
+        .filter(|r| r.owner == Some(player.faction) && !r.supplied)
+        .count();
+
+    let over_cap = player.pop_used > player.pop_cap;
+    let pop_color = if over_cap {
+        Color::from_rgba(255, 152, 86, 255)
+    } else {
+        theme.text
+    };
     let pop_text = format!("{}/{}", player.pop_used, player.pop_cap);
     let (pop_rect, pop_adv) = draw_stat_with_icon(
         x,
@@ -130,23 +142,28 @@ pub fn draw_top_bar(
         top_rect.h,
         Some(IconId::Soldier),
         &pop_text,
-        theme.text,
+        pop_color,
         ui,
         icons,
         fonts,
     );
     if pop_rect.contains(input.mouse_pos) {
-        tooltip.show(
-            TooltipContent::titled(
-                "Population Cap",
-                theme.text,
-                format!(
-                    "{} / {} soldiers fielded (Reserve: {}).\nEach owned province adds +{} Pop Cap.",
-                    player.pop_used, player.pop_cap, player.reserve, POP_CAP_PER_REGION
-                ),
-            ),
-            input,
+        let mut tip = format!(
+            "{} / {} soldiers fielded.\nEach supplied province adds +{} Pop Cap.",
+            player.pop_used, player.pop_cap, POP_CAP_PER_REGION
         );
+        if cutoff_regions > 0 {
+            tip.push_str(&format!(
+                "\n{} cut-off province{} currently add{} +0 Pop Cap.",
+                cutoff_regions,
+                if cutoff_regions == 1 { "" } else { "s" },
+                if cutoff_regions == 1 { "s" } else { "" },
+            ));
+        }
+        if over_cap {
+            tip.push_str("\nOver Pop Cap: reinforcements halted until below cap.");
+        }
+        tooltip.show(TooltipContent::titled("Population Cap", pop_color, tip), input);
     }
     x += pop_adv;
 

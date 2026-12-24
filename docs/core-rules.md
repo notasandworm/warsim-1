@@ -9,7 +9,7 @@
 
 ## 1. Economy & Territory
 
-* **Single Resource (Gold):** Matches start with **120 Gold**. Gold is used by your Capital to continuously auto-train Soldiers up to your Population Cap.
+* **Single Resource (Gold):** Matches start with **120 Gold**. Gold funds infrastructure and continuously reinforces Armies directly in the field up to your Population Cap.
 * **Regions & Strongholds:** Maps support 3 size presets (`Small`, `Medium`, `Large`) driven by `MatchSettings` in `src/config.rs`, with `1` to `11` AI opponents (`MAX_FACTIONS = 12`, player included). Every region contains a **Stronghold**. Press `[F6]` to cycle map archetypes (`Classic`, `InlandSea`, `TwinContinents`), `[F7]` to cycle map size (resetting nation count to that size's ideal), and `[F8]` to cycle nation count.
 
 | Size Preset | Grid | Regions | Ideal Nations (player included) |
@@ -24,11 +24,11 @@
   * Supplied **Mine regions** provide up to **5.5 Gold/s** each. After a Mine region is captured, its output ramps up linearly from `0%` to `100%` over **10 seconds** (rewards holding territory, discourages drive-by flips).
   * Each live Soldier costs **0.08 Gold/s** in upkeep, deducted from gross Gold income (Gold floors at `0.0` with no bankruptcy combat penalty).
 * **Population Cap:**
-  * Every owned region increases a nation's combat unit cap: `40 + 10 * owned_regions`, soft-capped at **280 per nation**.
+  * Every **supplied** owned region increases a nation's combat unit cap: `40 + 10 * supplied_regions`, soft-capped at **280 per nation**. Cut-off regions add **+0** Pop Cap; if a cutoff drops Pop Cap below live soldiers, existing soldiers remain on the field and all new reinforcements halt until casualties bring Pop Used below Pop Cap.
 * **Territory Supply Line Cutoffs (*Company of Heroes* rule):**
   * Whenever any region changes ownership or a Port is built, run a BFS on the Region Graph starting from each surviving nation's Capital.
   * Supply traverses land/bridge neighbors (`Land | Bridge`) and **Port-to-Port overseas links** (any two owned, built Ports sharing the same `WaterBodyId`). Raw amphibious beachheads without a built Port remain **Cut Off** (`!supplied`) until a Port is built on both shores.
-  * Any owned region without an unbroken path of owned supply links back to its Capital **dims visually**. Cut-off Mine regions stop generating Gold until reconnected, cut-off Strongholds stop regenerating and take **1.5x** siege damage, and reconnected regions immediately repaint back to full color (even while another region is playing a capture flood).
+  * Any owned region without an unbroken path of owned supply links back to its Capital **dims visually**. Cut-off provinces lose their Pop Cap contribution, cut-off Mine regions stop generating Gold until reconnected, cut-off Forts pause their upkeep, cut-off Strongholds stop regenerating and take **1.5x** siege damage, and reconnected regions immediately repaint back to full color (even while another region is playing a capture flood).
 * **Cut for v0.1 (Miners):**
   * Physical Miner units are intentionally cut for v0.1 to keep the core loop focused on map tactics, supply cutoffs, and territory coloring.
   * *Optional v0.2+ economy sinks:* Upgradable Mines (1-click Tier 1 -> Tier 2 fortification/income boost) or autonomous Supply Convoys moving along the Region Graph.
@@ -59,11 +59,12 @@ All tuning constants live in `src/map/types_terrain.rs`:
 * **Ports (`150 Gold`, `24.0s`, `[P]`), Frontier Forts (`180 Gold`, `28.0s`, `[F]`) & Unified FIFO Build Queue:**
   * Every coastal region receives an orthogonal `PortSite` (independent of `RegionKind`, so Capitals and Mines can also have Ports).
   * A Port can be built on **any owned coastal region, even when unsupplied**, so players can build home and beachhead Ports in either order to establish Port-to-Port overseas Supply across a shared `WaterBodyId`. Captured or abandoned Ports are **razed** (`PORT_RAZED_ON_CAPTURE = true`), leaving the coastal `PortSite` rebuildable.
-  * A **Frontier Fort** can be built on any **owned, supplied, non-Capital** region at least **2 regions away** from your Capital or another Fort (max **3** Forts per nation). It raises that province's Stronghold max HP to **300**, acts as a **forward spawn hub** (reinforcements spawn at whichever supplied Capital or Fort is nearest to the target Army's Banner), costs **1.5 Gold/s** in upkeep, and is **razed if captured**.
+  * A **Frontier Fort** can be built on any **owned, supplied, non-Capital** region at least **2 regions away** from your Capital or another Fort (max **3** Forts per nation). It raises that province's Stronghold max HP to **300**, grants a **+1 local reinforcement tier** (`++`, or `+++` with Connected Road) inside its province, costs **1.5 Gold/s** in upkeep while supplied (paused if cut off), and is **razed if captured**.
   * `Pave Road` (`40 Gold`, `5.0s`, `[B]`), `Build Port` (`150 Gold`, `24.0s`, `[P]`), and `Build Fort` (`180 Gold`, `28.0s`, `[F]`) share a unified FIFO `BuildOrder` queue. Soldier auto-training pauses 100% while saving Gold for a queued order; once Gold covers the front order, Gold is deducted upfront, its construction timer ticks down, and Soldier auto-training runs at **0.35x** speed (`BUILD_ACTIVE_TRAIN_SPEED_MULT`) until built. Repeating the hotkey or clicking cancel refunds 100% Gold for an active build; orders that lose ownership or become unbuildable are pruned and any paid Gold for an active build is forfeited.
 * **Dynamic Region Roads (`40 Gold`, `5.0s`, `[B]`):**
   * **Capitals start with a free Road** (`has_road = true`).
   * Any owned, supplied region without a Road can build one (`40 Gold`, `5.0s`), stamping a center hub and dynamically carving A* `TileOverlay::Road` links directly to **every adjacent land or bridge neighbor that already has a Road**, regardless of faction owner. Building a Road next to your Capital immediately connects the two centers (routing across existing `Bridge` tiles without overwriting them).
+  * **Connected Road Supply (`road_supplied`):** Roads connected continuously back to a surviving Capital (including end-to-end across two roaded, built, supplied Ports) grant **+1 local reinforcement tier** (`++`, or `+++` with a Capital, Fort, or built Port) in addition to `+30%` movement speed. If an enemy severs a road chain while an unpaved detour still keeps supply intact, downstream provinces drop from `++`/`+++` back to base `+` while retaining their paved road speed buff.
   * Roads are permanent map infrastructure and stay paved if a province changes hands. When surplus Gold and troops are available (`>= 80g`, `>= 24` soldiers) and no Port or Fort is pending, the Macro AI also extends roads outward from its road network toward Mines, Forts, Ports, and frontlines.
 * **Impassable Voronoi Shoreline Barriers:**
   * `River` and `Cliff` barrier edges along Voronoi cell faces remain the gameplay backbone for chokepoints and bridges. Coastal `River` and `Cliff` barriers extend all the way to the shoreline (no dry 1-cell land gap), so armies flanking around a coastal cliff tip must wade/boat through `ShallowWater` and incur both water crossing and `disembark_debuff` penalties.
@@ -90,43 +91,47 @@ All tuning constants live in `src/map/types_terrain.rs`:
 
 ---
 
-## 4. Armies, Banners, Force Split & Intercept
+## 4. Armies, Unit Cards, Split/Merge & Intercept
 
-* **Armies:** Each nation commands a list of **Armies** stored in `Vec<Army>`. The current 2x map starts with **2 Armies (`Army 1`, `Army 2`)**, with the structure ready to unlock `Army 3` on larger maps.
-* **Banner Pins:** Each Army is represented on the map by a floating **Banner** pin showing its live unit count (for example `A1: 24`, or `A1: 24 CUT` when unsupplied).
+* **Single-Army Start & Unit Cards:** Each nation commands a list of **Armies** stored in `Vec<Army>`. Every nation starts with **1 Army (`Army 1`)** anchored at its Capital (`STARTING_ARMIES = 1`, `MAX_ARMIES = 2`), fielding **1 Unit Card** (`Regular Infantry`, `current / cap`, scaling from `50` up to `280` soldiers as you capture territory).
+* **Equal Cap Share Across Armies:** When split into **2 Armies**, your nation's Population Cap divides equally across both Armies (`140 / 140` at `280` cap; Army 1 gets any odd `+1`). Each Army strictly stops reinforcing at its own Card Cap (no overflow into the other Army's half when one Army is in hostile or cut-off territory).
+* **Split & Merge Armies:**
+  * **Split Army (50/50 Locally):** Available in the bottom-center Army Details panel when under `MAX_ARMIES` (`2`) and the active Army has at least **8 soldiers** (`SPLIT_MIN_SOLDIERS`) across at least **2 squads**. Spawns `Army 2` in the same region using live units already there and selects `Army 2`.
+  * **Merge Armies:** Click **Merge Armies** when both Banners occupy the same region to combine immediately, or **Right-Click the other friendly Banner** from anywhere to march toward it and auto-merge once soldiers physically arrive in its region (cancellable anytime; cut-off units cannot teleport home).
+  * **Wiped Armies:** If one of two fielded Armies is wiped to `0` soldiers, its Banner dissolves immediately so the surviving Army regains full Population Cap (re-indexed to `Army 1`). If your sole remaining Army drops to `0` soldiers while your Capital still stands, its empty Banner relocates back to your Capital to rebuild.
+* **Banner Pins:** Each Army is represented on the map by a floating **Banner** pin showing its live unit count (for example `1` + pill `24`, or orange/red border when cut off).
 * **Selection & Highlighting (Minimal):**
-  * Select a friendly Army via `1`/`2`, HUD Army tabs, `Left-Click` on its Banner or Soldier, or `Left-Drag` box selection (prefers an overlapping friendly Banner, otherwise selects the friendly Army with the most Soldiers inside the box).
+  * Select a friendly Army via `1`/`2`, HUD Army dock rows, `Left-Click` on its Banner or Soldier, or `Left-Drag` box selection (prefers an overlapping friendly Banner, otherwise selects the friendly Army with the most Soldiers inside the box).
   * `Left-Click` on an enemy Banner pin or Soldier opens the read-only Enemy Army inspector. Enemy Banner pins stay visible as intel for inspection, and never hijack right-click orders.
-  * `Left-Click` on clear ground or `Left-Drag` an empty box deselects the active Army (ignoring RMB orders and disabling stance toggles until re-selected).
-  * When an Army is selected, every Soldier linked to that Army shows a subtle 1px cream outline around its square. Unselected friendlies are not dimmed, and no centroid-to-banner line is drawn.
-* **Orders (Stronghold-Priority Move + Live-Unit Intercept):**
+  * When an Army is selected, every Soldier linked to that Army shows a subtle 1px cream outline around its square. A subtle dashed order line connects its centroid to its Banner (or target Banner during a Merge march).
+* **Orders (Friendly Merge + Stronghold-Priority Move + Live-Unit Intercept):**
+  * **Merge Friendly Army (Right-Click Friendly Banner):** Right-clicking the other friendly Banner marches your active Army to track it and auto-merges on physical arrival (or merges immediately if already in the same region).
   * **Move / Attack Stronghold (Right-Click):**
     * Right-clicking within **36px** of any Stronghold, Mine, or Capital center always targets that Stronghold (ignoring any enemy Soldiers or enemy Banner pins positioned on it).
     * Outside Stronghold snap range, right-clicking walkable ground places the selected Army's Banner there (snapping to the nearest passable cell if clicking impassable river/cliff terrain).
-    * Cancels any active Intercept order, immediately resets `Engaging`/`Fighting` units back to `Marching` (clearing chase state), and starts a **2.0s disengage grace window** during which its units ignore aggro scans and obey the new flow field.
+    * Cancels any active Intercept or Merge order, immediately resets `Engaging`/`Fighting` units back to `Marching` (clearing chase state), and starts a **2.0s disengage grace window** during which its units ignore aggro scans and obey the new flow field.
   * **Intercept Order (Right-Click Open-Field Enemy Soldiers):**
     * Right-clicking enemy Soldiers outside Stronghold snap range orders an **Intercept** anchored at that clicked enemy cluster.
     * Dynamically tracks the target enemy Army's **live unit cluster nearest to the intercepting Banner** (`140px` cluster radius, `280px` break radius), ignoring distant enemy Banners and distant Capital reinforcement streams.
     * Flow-field rebuilds are throttled (`>= 40px` shift and `0.5s` cooldown). Draws a red target reticle directly on the tracked live cluster and highlights the intercepting Army's nameplate border and `INT` HUD tag.
     * Temporarily uses `Chase` engagement rules while `Intercept` is active, and restores the Army's saved `Hold`/`Chase` stance once cancelled, replaced by a move order, or once the local enemy cluster is wiped/leaves range (falling back to holding the last fought spot).
-* **Force Split Ratio:**
-  * Instead of managing per-unit-type counts, your two Armies share a **Force Split Ratio** (`100/0`, `75/25`, `50/50`, `25/75`, `0/100`).
-  * Matches start at **`100/0`** so all initial recruits reinforce Army 1 and march directly to its rally point instead of idling at the Capital. Deploying the idle second Army out of the Capital automatically switches a `100/0` or `0/100` split to **`50/50`**.
-  * Changing the ratio **immediately reassigns** excess live Soldiers from the over-allocated Army to the other Army, prioritizing non-fighting soldiers closest to the receiving Army's Banner (as long as the receiving Army is supplied).
-  * Auto-training continuously spawns Roman Maniples (`4` Soldiers per simulated Maniple every `0.45s`, rendered with a **3x** visual multiplier as ranked `4x3` blocks) at the supplied Capital or Frontier Fort closest to the receiving Army's Banner. Battered nearby Maniples of the same Army periodically merge to keep entity counts bounded.
-* **Unsupplied Army Penalties & Two-Stage Encirclement:**
-  * An Army with live soldiers on land is **supplied** iff its **dominant live unit region** is in an owned supplied region, or in a neutral/enemy region adjacent to at least one owned supplied region (when empty or wholly embarked at sea, supply checks `banner_region`). That way marching armies can be ordered onto deep targets without cutting themselves off at home, while physically crossing beyond 1-hop supply immediately marks them **Cut Off**.
-  * Each Army carries **`8.0s`** of **Supply Reserve** (refilling at `2.0x` rate while supplied).
-  * **Stage 1 (`Cut Off`, reserve > `0s`):** Deals **-25% combat damage** (`0.75x`), **-50% siege DPS** (`0.50x`), and receives **no reinforcements** (neither from Capital auto-training nor from Force Split transfers).
-  * **Stage 2 (`Starving`, reserve == `0s`):** Suffers **-40% combat damage** (`0.60x`), **-25% move speed** (`0.75x`), **-75% siege DPS** (`0.25x`), and lethal **2.0 HP/s** attrition down to `0 HP`.
-  * Under mixed splits (`75/25`, `50/50`, `25/75`), new recruits overflow to the other supplied Army. Under `100/0` or `0/100` when the sole active Army is cut off (or when both Armies are cut off), recruits hold in the Capital **Reserve** and drain back automatically when supply is restored.
+* **In-Field Reinforcement & Lowest-Fill Routing:**
+  * Auto-training reinforces whichever eligible Army (in owned supplied territory with open Card Cap) currently has the lowest fill ratio (`SQUAD_SIZE = 4` Soldiers per tick, rendered with a **3x** visual multiplier as ranked `4x3` blocks), **topping up wounded non-fighting Maniples in that region first** before spawning a fresh Maniple. Battered nearby Maniples of the same Card and Army periodically merge to keep entity counts bounded.
+* **In-Field Reinforcement Tiers (`+` / `++` / `+++`) vs. Offensive Supply:**
+  * **Reinforcement (Banner in owned supplied territory only):** Hostile or neutral territory (even 1 hop adjacent) gives **zero reinforcements** until captured or the Banner steps back onto owned supplied land. When an Army is actively reinforcing, a floating green heart badge (`+`, `++`, or `+++`) appears above its Banner:
+    * **`+` (`0.60x` speed):** Base owned supplied province.
+    * **`++` (`0.85x` speed):** Owned supplied + **Connected Road** OR **Local Hub** (Capital, Frontier Fort, or built Port).
+    * **`+++` (`1.15x` speed):** Owned supplied + **Connected Road** AND **Local Hub** (Capitals start roaded at `+++`).
+    * **Contested non-Capital provinces:** If enemies are present inside a non-Capital owned province, its tier drops to `+` at `0.50x` speed (Capitals remain exempt at `+++`).
+  * **Per-Maniple Offensive Supply & Two-Stage Encirclement:** Each Maniple tracks its own supply and **`8.0s` Supply Reserve** based on the region it physically stands in (owned supplied OR **1-hop adjacent** to owned supplied land). Moving a Banner back to home territory lets the Army immediately rebuild there without cancelling the honest starvation of distant trapped stragglers (marked with a crimson outline on the map).
+  * **Stage 1 (`Cut Off`, reserve > `0s`):** Maniple deals **-25% combat damage** (`0.75x`) and **-50% siege DPS** (`0.50x`).
+  * **Stage 2 (`Starving`, reserve == `0s`):** Maniple suffers **-40% combat damage** (`0.60x`), **-25% move speed** (`0.75x`), **-75% siege DPS** (`0.25x`), and lethal **2.0 HP/s** attrition per live soldier down to `0 HP`.
+  * When neither Army's Banner is on owned supplied territory (or both are at their Card Cap), reinforcements pause and Gold stays saved in the treasury.
 * **Stance Toggle (`Hold` / `Chase`, `[H]`):**
   * Human Armies default to **`Hold`** so marched columns stay on course instead of peeling off mid-march; AI Armies default to **`Chase`** so rival forces actively interdict flanks.
   * **`Hold`:** While marching (> `42px` from Banner), uses tight self-defense (`26px` contact aggro, drops at `30px` with zero off-route chase). Once stationed near the Banner, defends a `56px` perimeter leashed within `64px` of the Banner.
   * **`Chase`:** Uses full `76px` aggro while marching or stationed, bounded by a `2.5s` engage timeout and `110px` engagement-origin leash so units cannot be kited indefinitely.
-  * Active `Intercept` temporarily applies `Chase` rules while preserving the Army's saved `Hold`/`Chase` stance.
-* **Deferred (Depleted Army Alert):**
-  * Add a UI-directed blinking Army HUD card when a deployed Army is wiped out or severely depleted, rather than auto-recalling its Banner, so players keep full control over forward rally points.
+  * Active `Intercept` temporarily applies `Chase` rules while preserving the Army's saved `Hold`/`Chase` stance, and active `Merge` uses `Hold` so merging columns march directly to link up.
 
 ---
 
@@ -148,9 +153,9 @@ All combat uses **1 universal melee Soldier** archetype (`45 HP`, `9.0` damage p
 AI behavior is consolidated in `src/sim/ai/` (`macro_ai.rs`, `orders.rs`, `micro.rs`), with match elimination/capitulation rules separated into `src/sim/rules.rs`. Rival nations run a lightweight **4-state Macro AI (`AiState`: `Expand`, `Attack`, `Defend`, `Regroup`)** paired with **Utility Scoring** over the Region Graph every **1.55 to 2.00 seconds** (staggered across nations; active state shown as `EXP` / `ATK` / `DEF` / `REG` in `[F3]` debug tags):
 
 * **Macro `AiState` Priorities:**
-  * `Defend`: Triggered when the Capital, an owned Mine/Fort, or sufficient homeland territory is threatened (`AI_DEFEND_TRIGGER_ENEMIES`). Boosts defensive weights (`1.35x`) and concentrates Force Split (`100/0` on Capital threat, `75/25` otherwise).
-  * `Expand`: Active whenever adjacent neutral land regions remain on the current landmass; runs a balanced `50/50` split to claim Mines and territory quickly.
-  * `Regroup`: Entered only when battered below `20%` pop cap (min `20` soldiers) facing a stronger defended enemy border with no open neutrals. Rallies at the safest supplied Fort, border, or Capital and exits back to `Attack` once rebuilt to `35%` pop cap (min `36` soldiers).
+  * `Defend`: Triggered when the Capital, an owned Mine/Fort, or sufficient homeland territory is threatened (`AI_DEFEND_TRIGGER_ENEMIES`). Boosts defensive weights (`1.35x`) and merges back into 1 concentrated Army if the Capital is threatened.
+  * `Expand`: Active whenever adjacent neutral land regions remain on the current landmass; splits into 2 Armies once reaching `24` soldiers (`AI_MIN_SPLIT_SOLDIERS`) when two distinct targets are available.
+  * `Regroup`: Entered only when battered below `20%` pop cap (min `20` soldiers) facing a stronger defended enemy border with no open neutrals. Merges back into 1 Army, rallies at the safest supplied Fort, border, or Capital, and exits back to `Attack` once rebuilt to `35%` pop cap (min `36` soldiers).
   * `Attack`: Default offensive state once neutral expansion ends and strength is healthy.
 * **Region Scoring, Force Ratio & Supply-Cutoff Pressure:**
   * *Defense (owned border regions):* Weighted by enemy presence, Mine/Fort value, Capital proximity/value, and border priority (unthreatened interior Capitals are skipped).
@@ -158,6 +163,7 @@ AI behavior is consolidated in `src/sim/ai/` (`macro_ai.rs`, `orders.rs`, `micro
 * **Land-First Amphibious Staging & Starving Recall:** Prefers `land_neighbors` on the current landmass and blocks overseas amphibious targets while land expansion remains. Once only overseas targets remain, stages at the safest coastal shore/Port until reaching at least `32` soldiers before sailing. Starving AI Armies drop target commitment hysteresis and recall to safety unless finishing a low-HP (`<= 35%`) Stronghold capture.
 * **Target Stability & Siege Commitment:** Preserves existing Army-to-target matching (with distance tie-breaking) so `Army 1` and `Army 2` never swap back and forth between equal targets. Supplied, non-starving targets receive a **`+14.0`** commitment hysteresis bonus, plus **`+16.0`** when the target Stronghold is below **95% HP**.
 * **Outnumbered Regrouping (Unit-Position-Aware):** Evaluates each AI Army's dominant live unit region; if a small force (`< 6` units) is heavily outnumbered (`> 2x`) away from its Capital, moves its Banner to the safest adjacent owned region (or Capital) with the standard `2.0s` disengage window.
+* **Opening Muster & Per-Army Reinforce Cycle:** With only its starting Capital, AI holds until reaching `20` soldiers (`AI_OPENING_MUSTER_SOLDIERS`) before expanding. Once expanded (`>= 2` regions), a battered Army dropping below `50%` Card Cap (`AI_REINFORCE_ENTER_RATIO`) with spare Gold pulls back to its best uncontested owned hub until rebuilt to `85%` (`AI_REINFORCE_EXIT_RATIO`), staggering cycles during `Expand` so the other Army keeps pushing.
 * **Frontier Forts & Ports:** AI automatically queues `BuildOrder::Port` on both shores for overseas supply, and queues `BuildOrder::Fort` when pushing far from its Capital/Forts (`>= 3` hops) with spare Gold (`>= 180g`).
 * **Personalities:** Differentiate nations cheaply with 3 float multipliers: `aggression`, `greed`, and `opportunism`.
 
@@ -166,6 +172,6 @@ AI behavior is consolidated in `src/sim/ai/` (`macro_ai.rs`, `orders.rs`, `micro
 ## 7. The 60-Second Core Loop
 
 1. **Scan (3s):** Read the war-room map. Spot an enemy overextending, leaving a supply-link region lightly guarded, or sending a raiding Banner toward your Mines.
-2. **Macro Call (5s):** Adjust the Force Split (`Q`/`E` or HUD buttons) and right-click regions or enemy Banners to reposition or intercept.
+2. **Macro Call (5s):** Split into 2 Armies or merge back together, toggle stance, and right-click regions or enemy Banners to push or intercept.
 3. **Simulation Payoff (30 to 45s):** Watch hundreds of Soldiers clash across bridges, cut off enemy Armies, and push frontlines without micromanaging individual soldiers.
 4. **Reward (2s):** A Stronghold falls, the region floods with your color, an enemy Army flashes `CUT` from a supply cutoff, and your Gold income ramps up.

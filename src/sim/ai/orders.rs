@@ -6,11 +6,16 @@ use crate::balance::{
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{FactionId, MapGrid, RegionId};
-use crate::sim::army::{ArmyOrder, NationState, resolve_intercept_spot};
-use crate::sim::ecs::{ArmyLink, UnitPools};
+use crate::sim::army::{
+    ArmyOrder, NationState, complete_merge, is_army_physically_at_region, resolve_intercept_spot,
+};
+use crate::sim::ecs::UnitPools;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RmbOrderTarget {
+    MergeFriendly {
+        target_army: usize,
+    },
     Stronghold(RegionId),
     InterceptEnemy {
         target_faction: FactionId,
@@ -21,17 +26,27 @@ pub enum RmbOrderTarget {
 }
 
 /// Resolves right-click priority for an active friendly Army:
-/// 1. Stronghold/Mine/Capital within `STRONGHOLD_SNAP_RADIUS` always targets the Stronghold.
-/// 2. Enemy soldiers in the open trigger live-unit Intercept.
-/// 3. Walkable ground moves the Banner there.
+/// 1. Hovering the other friendly Army's Banner orders a Merge.
+/// 2. Stronghold/Mine/Capital within `STRONGHOLD_SNAP_RADIUS` always targets the Stronghold.
+/// 3. Enemy soldiers in the open trigger live-unit Intercept.
+/// 4. Walkable ground moves the Banner there.
 ///
 /// Enemy Banner pins never hijack RMB.
 pub fn resolve_rmb_target(
     map: &MapGrid,
     world_mouse: Vec2,
     player_faction: usize,
+    active_army: usize,
+    hovered_banner: Option<(FactionId, usize)>,
     hovered_unit_army: Option<(FactionId, usize)>,
 ) -> RmbOrderTarget {
+    if let Some((f, target_army)) = hovered_banner
+        && f.index() == player_faction
+        && target_army != active_army
+    {
+        return RmbOrderTarget::MergeFriendly { target_army };
+    }
+
     let stronghold_hit = map
         .regions
         .iter()
@@ -124,7 +139,7 @@ pub fn resolve_intercept_orders(
                     if unit.faction != target_faction {
                         continue;
                     }
-                    if pools.army_links.get(id) != Some(&ArmyLink::Army(target_army)) {
+                    if pools.army_links.get(id).is_none_or(|l| l.army_idx() != target_army) {
                         continue;
                     }
                     let Some(&pos) = pools.positions.get(id) else {
@@ -188,15 +203,68 @@ pub fn resolve_intercept_orders(
     }
 }
 
+/// Tracks friendly `ArmyOrder::Merge` marches toward the target Army Banner and
+/// completes the merge once the marching Army's soldiers physically arrive in the target region.
+pub fn resolve_merge_orders(map: &MapGrid, nations: &mut [NationState], pools: &mut UnitPools) {
+    for fi in 0..nations.len() {
+        if !nations[fi].alive || nations[fi].armies.len() < 2 {
+            continue;
+        }
+        let faction = nations[fi].faction;
+
+        for a_idx in 0..nations[fi].armies.len() {
+            let ArmyOrder::Merge { target_army } = nations[fi].armies[a_idx].order else {
+                continue;
+            };
+
+            if target_army >= nations[fi].armies.len() || target_army == a_idx {
+                let br = nations[fi].armies[a_idx].banner_region;
+                nations[fi].armies[a_idx].order = ArmyOrder::Region(br);
+                continue;
+            }
+
+            let dst_region = nations[fi].armies[target_army].banner_region;
+            let dst_world = nations[fi].armies[target_army].banner_world;
+            let dst_cell = nations[fi].armies[target_army].banner_cell;
+            let src_empty_same = nations[fi].armies[a_idx].current == 0
+                && nations[fi].armies[a_idx].banner_region == dst_region;
+            let arrived = src_empty_same
+                || (nations[fi].armies[a_idx].current > 0
+                    && is_army_physically_at_region(
+                        map,
+                        pools,
+                        faction,
+                        a_idx,
+                        dst_region,
+                        dst_world,
+                    ));
+
+            if arrived {
+                complete_merge(nations, fi, a_idx, target_army, map, pools);
+                break;
+            }
+
+            let src = &mut nations[fi].armies[a_idx];
+            if src.banner_region != dst_region || src.banner_cell != dst_cell {
+                src.banner_region = dst_region;
+                src.banner_world = dst_world;
+                src.banner_cell = dst_cell;
+                src.flow_dirty = true;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::map::r#gen::generate_map;
-    use crate::sim::army::{init_nations, move_banner, order_intercept, recount_rosters};
+    use crate::sim::army::{init_nations, move_banner, order_intercept, recount_rosters, split_army};
+    use crate::sim::ecs::ArmyLink;
     use coffeebean::toolkit::prelude::vec2;
 
     #[test]
-    fn test_rmb_stronghold_with_enemy_units_targets_stronghold_not_intercept() {
+    fn test_rmb_stronghold_with_enemy_units_targets_stronghold_not_intercept_and_friendly_banner_merges() {
         let map = generate_map(42);
         let enemy_reg = map
             .regions
@@ -205,8 +273,29 @@ mod tests {
             .expect("map has faction 1 region");
         let click_on_stronghold = enemy_reg.center_world + vec2(12.0, -8.0);
 
+        // Hovering the other friendly Banner always takes priority to trigger MergeFriendly.
+        assert_eq!(
+            resolve_rmb_target(
+                &map,
+                click_on_stronghold,
+                0,
+                0,
+                Some((FactionId(0), 1)),
+                Some((FactionId(1), 0)),
+            ),
+            RmbOrderTarget::MergeFriendly { target_army: 1 }
+        );
+
+        // Hovering own active Banner or enemy Banner does NOT trigger MergeFriendly.
         // Even with enemy soldiers hovered inside STRONGHOLD_SNAP_RADIUS, RMB targets Stronghold.
-        let target = resolve_rmb_target(&map, click_on_stronghold, 0, Some((FactionId(1), 0)));
+        let target = resolve_rmb_target(
+            &map,
+            click_on_stronghold,
+            0,
+            0,
+            Some((FactionId(1), 0)),
+            Some((FactionId(1), 0)),
+        );
         assert_eq!(target, RmbOrderTarget::Stronghold(enemy_reg.id));
 
         // Clicking enemy soldiers out in the open (> STRONGHOLD_SNAP_RADIUS from any stronghold)
@@ -224,7 +313,7 @@ mod tests {
             .expect("map has open point outside stronghold snap radius");
 
         assert_eq!(
-            resolve_rmb_target(&map, open_pos, 0, Some((FactionId(1), 1))),
+            resolve_rmb_target(&map, open_pos, 0, 0, None, Some((FactionId(1), 1))),
             RmbOrderTarget::InterceptEnemy {
                 target_faction: FactionId(1),
                 target_army: 1,
@@ -234,9 +323,57 @@ mod tests {
 
         // Friendly units or empty ground resolve to WorldPoint.
         assert_eq!(
-            resolve_rmb_target(&map, open_pos, 0, Some((FactionId(0), 0))),
+            resolve_rmb_target(&map, open_pos, 0, 0, None, Some((FactionId(0), 0))),
             RmbOrderTarget::WorldPoint(open_pos)
         );
+    }
+
+    #[test]
+    fn test_resolve_merge_orders_follows_target_banner_and_completes_on_arrival() {
+        let map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let cap = nations[0].capital_region;
+        let cap_pos = map.region(cap).center_world;
+        let other = map
+            .navigable_neighbors(cap)
+            .find(|&n| n != cap)
+            .expect("capital has neighbor");
+        let other_pos = map.region(other).center_world;
+
+        pools.spawn_maniple(FactionId(0), cap_pos, ArmyLink::army_card(0, 0), 4);
+        pools.spawn_maniple(FactionId(0), cap_pos + vec2(10.0, 0.0), ArmyLink::army_card(0, 0), 4);
+        split_army(&mut nations[0], 0, &map, &mut pools).expect("split succeeds");
+
+        // Place Army 1 in `other` and issue a march-to-merge into Army 0 (at `cap`).
+        move_banner(&mut nations[0], 1, other, &map);
+        let a1_ids: Vec<_> = pools
+            .units
+            .iter()
+            .filter_map(|(id, u)| {
+                (u.faction == FactionId(0)
+                    && pools.army_links.get(id).is_some_and(|l| l.army_idx() == 1))
+                .then_some(id)
+            })
+            .collect();
+        for &id in &a1_ids {
+            pools.positions.insert(id, other_pos);
+        }
+
+        let outcome = crate::sim::army::order_merge(&mut nations, 0, 1, 0, &map, &mut pools);
+        assert_eq!(outcome, crate::sim::army::MergeOutcome::MarchingToMerge);
+
+        // Before soldiers arrive, resolving keeps both Armies and follows Army 0 if it moves.
+        resolve_merge_orders(&map, &mut nations, &mut pools);
+        assert_eq!(nations[0].armies.len(), 2);
+
+        // Move soldiers into Capital -> resolve_merge_orders finishes the merge cleanly.
+        for &id in &a1_ids {
+            pools.positions.insert(id, cap_pos);
+        }
+        resolve_merge_orders(&map, &mut nations, &mut pools);
+        assert_eq!(nations[0].armies.len(), 1);
+        assert_eq!(nations[0].armies[0].current, 8);
     }
 
     #[test]
@@ -267,8 +404,8 @@ mod tests {
             .unwrap();
         let field_pos = field_reg.center_world;
 
-        let u1 = pools.spawn_unit(FactionId(1), field_pos + vec2(-6.0, 0.0), ArmyLink::Army(0));
-        let u2 = pools.spawn_unit(FactionId(1), field_pos + vec2(6.0, 0.0), ArmyLink::Army(0));
+        let u1 = pools.spawn_unit(FactionId(1), field_pos + vec2(-6.0, 0.0), ArmyLink::army_card(0, 0));
+        let u2 = pools.spawn_unit(FactionId(1), field_pos + vec2(6.0, 0.0), ArmyLink::army_card(0, 0));
         recount_rosters(&mut nations, &pools);
 
         order_intercept(&mut nations[0], 0, FactionId(1), 0, field_pos, &map);
@@ -318,11 +455,11 @@ mod tests {
         let front_pos = frontline_reg.center_world;
 
         // Fresh recruits at enemy Capital + frontline soldiers far away.
-        let _recruit1 = pools.spawn_unit(FactionId(1), cap_pos, ArmyLink::Army(0));
-        let _recruit2 = pools.spawn_unit(FactionId(1), cap_pos + vec2(8.0, 0.0), ArmyLink::Army(0));
-        let _recruit3 = pools.spawn_unit(FactionId(1), cap_pos + vec2(16.0, 0.0), ArmyLink::Army(0));
-        let front1 = pools.spawn_unit(FactionId(1), front_pos, ArmyLink::Army(0));
-        let front2 = pools.spawn_unit(FactionId(1), front_pos + vec2(6.0, 0.0), ArmyLink::Army(0));
+        let _recruit1 = pools.spawn_unit(FactionId(1), cap_pos, ArmyLink::army_card(0, 0));
+        let _recruit2 = pools.spawn_unit(FactionId(1), cap_pos + vec2(8.0, 0.0), ArmyLink::army_card(0, 0));
+        let _recruit3 = pools.spawn_unit(FactionId(1), cap_pos + vec2(16.0, 0.0), ArmyLink::army_card(0, 0));
+        let front1 = pools.spawn_unit(FactionId(1), front_pos, ArmyLink::army_card(0, 0));
+        let front2 = pools.spawn_unit(FactionId(1), front_pos + vec2(6.0, 0.0), ArmyLink::army_card(0, 0));
         recount_rosters(&mut nations, &pools);
 
         order_intercept(&mut nations[0], 0, FactionId(1), 0, front_pos, &map);
@@ -357,7 +494,7 @@ mod tests {
         let mut pools = UnitPools::new();
 
         let enemy_pos = map.region(nations[1].capital_region).center_world;
-        let enemy = pools.spawn_unit(FactionId(1), enemy_pos, ArmyLink::Army(0));
+        let enemy = pools.spawn_unit(FactionId(1), enemy_pos, ArmyLink::army_card(0, 0));
         recount_rosters(&mut nations, &pools);
 
         order_intercept(&mut nations[0], 0, FactionId(1), 0, enemy_pos, &map);

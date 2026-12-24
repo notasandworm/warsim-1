@@ -2,7 +2,7 @@ use coffeebean::toolkit::prelude::{Color, Vec2};
 
 use crate::map::grid::{FactionId, MapGrid, RegionId};
 use crate::sim::army::NationState;
-use crate::sim::ecs::{ArmyLink, CombatState, UnitPools};
+use crate::sim::ecs::{CombatState, UnitPools};
 
 /// Bottom-left read-only or build-target inspector slot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,6 +158,17 @@ impl HudUiState {
         }
     }
 
+    /// Auto-clears an inspected enemy Army if eliminated or wiped out and clamps `active_army`.
+    pub fn validate_selection(&mut self, nations: &[NationState], player_faction: usize) {
+        let max_idx = nations
+            .get(player_faction)
+            .map_or(0, |n| n.armies.len().saturating_sub(1));
+        if self.selection.active_army > max_idx {
+            self.selection.active_army = 0;
+        }
+        self.validate_inspector(nations);
+    }
+
     /// Auto-clears an inspected enemy Army if eliminated or wiped out without altering `active_army`.
     pub fn validate_inspector(&mut self, nations: &[NationState]) {
         if let InspectorTarget::EnemyArmy { faction, army_idx } = self.selection.inspector {
@@ -176,7 +187,16 @@ impl HudUiState {
 pub enum HudCommand {
     SelectArmy(usize),
     CloseInspector,
-    SetForceSplit(u8),
+    SplitArmy {
+        army_idx: usize,
+    },
+    MergeArmy {
+        src_idx: usize,
+        dst_idx: usize,
+    },
+    CancelMerge {
+        army_idx: usize,
+    },
     ToggleStance {
         army_idx: usize,
     },
@@ -226,7 +246,7 @@ pub fn compute_army_breakdown(
         if unit.faction != faction {
             continue;
         }
-        if pools.army_links.get(id) != Some(&ArmyLink::Army(army_idx)) {
+        if pools.army_links.get(id).is_none_or(|l| l.army_idx() != army_idx) {
             continue;
         }
         let soldiers = pools.alive_soldiers(id) as usize;
@@ -276,6 +296,7 @@ mod tests {
     use super::*;
     use crate::map::r#gen::generate_map;
     use crate::sim::army::{init_nations, move_banner};
+    use crate::sim::ecs::ArmyLink;
     use coffeebean::toolkit::prelude::vec2;
 
     #[test]
@@ -299,12 +320,12 @@ mod tests {
         }
         let water_pos = water_pos.expect("generated map has water cells");
 
-        let target = pools.spawn_unit(FactionId(1), land_pos, ArmyLink::Army(0));
-        let u_march = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(0));
-        let u_engage = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(0));
-        let u_fight = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(0));
-        let u_water = pools.spawn_unit(FactionId(0), water_pos, ArmyLink::Army(0));
-        let _u_other_army = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::Army(1));
+        let target = pools.spawn_unit(FactionId(1), land_pos, ArmyLink::army_card(0, 0));
+        let u_march = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::army_card(0, 0));
+        let u_engage = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::army_card(0, 0));
+        let u_fight = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::army_card(0, 0));
+        let u_water = pools.spawn_unit(FactionId(0), water_pos, ArmyLink::army_card(0, 0));
+        let _u_other_army = pools.spawn_unit(FactionId(0), land_pos, ArmyLink::army_card(1, 0));
 
         pools.combat_states.insert(u_march, CombatState::Marching);
         pools

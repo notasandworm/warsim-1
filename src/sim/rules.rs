@@ -143,8 +143,8 @@ mod tests {
         let extra = map.regions.iter().find(|r| r.owner.is_none()).unwrap().id;
         map.region_mut(extra).owner = Some(FactionId(1));
 
-        pools.spawn_unit(FactionId(1), vec2(40.0, 40.0), ArmyLink::Army(0));
-        pools.spawn_unit(FactionId(1), vec2(46.0, 40.0), ArmyLink::Reserve);
+        pools.spawn_unit(FactionId(1), vec2(40.0, 40.0), ArmyLink::army_card(0, 0));
+        pools.spawn_unit(FactionId(1), vec2(46.0, 40.0), ArmyLink::army_card(1, 0));
 
         // Capture Faction 1's Capital.
         map.region_mut(f1_cap).owner = Some(FactionId(0));

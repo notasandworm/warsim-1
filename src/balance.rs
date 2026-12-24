@@ -8,6 +8,10 @@ pub const BASE_CAPITAL_GOLD_PER_SEC: f32 = 3.5;
 pub const MINE_MAX_GOLD_PER_SEC: f32 = 5.5;
 pub const MINE_RAMP_DURATION_SEC: f32 = 10.0;
 pub const TRAIN_INTERVAL_SEC: f32 = 0.45;
+pub const REINFORCE_TIER1_MULT: f32 = 0.60;
+pub const REINFORCE_TIER2_MULT: f32 = 0.85;
+pub const REINFORCE_TIER3_MULT: f32 = 1.15;
+pub const CONTESTED_REINFORCE_SPEED_MULT: f32 = 0.50;
 pub const ROAD_BUILD_COST: f32 = 40.0;
 pub const ROAD_BUILD_TIME_SEC: f32 = 5.0;
 pub const PORT_BUILD_COST: f32 = 150.0;
@@ -32,8 +36,9 @@ pub const POP_CAP_SOFT_MAX: usize = 280;
 
 // --- Army & Orders ---
 
-pub const STARTING_ARMIES: usize = 2;
-pub const SPLIT_PRESETS: [u8; 5] = [100, 75, 50, 25, 0];
+pub const STARTING_ARMIES: usize = 1;
+pub const MAX_ARMIES: usize = 2;
+pub const SPLIT_MIN_SOLDIERS: u16 = 8;
 pub const MOVE_DISENGAGE_DURATION: f32 = 2.0;
 pub const STRONGHOLD_SNAP_RADIUS: f32 = 36.0;
 pub const INTERCEPT_CLUSTER_RADIUS: f32 = 140.0;
@@ -191,12 +196,17 @@ pub const AI_REGROUP_ENTER_POP_RATIO: f32 = 0.20;
 pub const AI_REGROUP_ENTER_MIN_SOLDIERS: u16 = 20;
 pub const AI_REGROUP_EXIT_POP_RATIO: f32 = 0.35;
 pub const AI_REGROUP_EXIT_MIN_SOLDIERS: u16 = 36;
+pub const AI_OPENING_MUSTER_SOLDIERS: u16 = 20;
+pub const AI_REINFORCE_ENTER_RATIO: f32 = 0.50;
+pub const AI_REINFORCE_EXIT_RATIO: f32 = 0.85;
+pub const AI_REINFORCE_MIN_GOLD: f32 = 24.0;
+pub const AI_REINFORCE_FINISH_SIEGE_HP_RATIO: f32 = 0.50;
 pub const AI_AMPHIBIOUS_MIN_SOLDIERS: u16 = 32;
 pub const AI_STARVING_FINISH_SIEGE_HP_RATIO: f32 = 0.35;
 
 pub const AI_FALLBACK_MAX_UNITS: u16 = 6;
 pub const AI_FALLBACK_OUTNUMBER_RATIO: u16 = 2;
-pub const AI_SPLIT_HEAVY_THREAT_ENEMIES: u16 = 12;
+pub const AI_MIN_SPLIT_SOLDIERS: u16 = 24;
 pub const AI_FORT_MIN_FRONT_HOPS: u32 = 3;
 pub const AI_FORT_GOLD_RESERVE: f32 = 180.0;
 pub const AI_ROAD_GOLD_RESERVE: f32 = 80.0;

@@ -81,7 +81,7 @@ pub fn step_micro_ai(
             .army_links
             .get(id)
             .copied()
-            .unwrap_or(ArmyLink::Reserve);
+            .unwrap_or(ArmyLink::army_card(0, 0));
         let mut atk_timer = pools.attack_timers.get(id).copied().unwrap_or(0.0);
         if atk_timer > 0.0 {
             atk_timer = (atk_timer - dt).max(0.0);
@@ -93,43 +93,26 @@ pub fn step_micro_ai(
         }
 
         let fi = unit.faction.index();
-        let (
-            anchor_pos,
-            flow_dir,
-            flow_reachable,
-            army_supplied,
-            army_starving,
-            army_disengaging,
-            effective_stance,
-        ) = match link {
-            ArmyLink::Army(a_idx) => {
-                if let Some(army) = nations.get(fi).and_then(|n| n.armies.get(a_idx)) {
-                    let eff_stance = match army.order {
-                        ArmyOrder::Intercept { .. } => ArmyStance::Chase,
-                        ArmyOrder::Region(_) => army.stance,
-                    };
-                    (
-                        army.banner_world,
-                        army.flow_field.sample_world(map, pos),
-                        army.flow_field.is_reachable_world(map, pos),
-                        army.supplied,
-                        army.is_starving(),
-                        army.disengage_timer > 0.0,
-                        eff_stance,
-                    )
-                } else {
-                    (pos, Vec2::ZERO, false, true, false, false, ArmyStance::Hold)
-                }
-            }
-            ArmyLink::Reserve => {
-                let cap_pos = nations
-                    .get(fi)
-                    .map(|n| map.region(n.capital_region).center_world)
-                    .unwrap_or(pos);
-                let dir = (cap_pos - pos).normalize_or_zero();
-                (cap_pos, dir, true, true, false, false, ArmyStance::Hold)
-            }
-        };
+        let a_idx = link.army_idx();
+        let (anchor_pos, flow_dir, flow_reachable, army_disengaging, effective_stance) =
+            if let Some(army) = nations.get(fi).and_then(|n| n.armies.get(a_idx)) {
+                let eff_stance = match army.order {
+                    ArmyOrder::Intercept { .. } => ArmyStance::Chase,
+                    ArmyOrder::Merge { .. } => ArmyStance::Hold,
+                    ArmyOrder::Region(_) => army.stance,
+                };
+                (
+                    army.banner_world,
+                    army.flow_field.sample_world(map, pos),
+                    army.flow_field.is_reachable_world(map, pos),
+                    army.disengage_timer > 0.0,
+                    eff_stance,
+                )
+            } else {
+                (pos, Vec2::ZERO, false, false, ArmyStance::Hold)
+            };
+        let unit_supplied = pools.is_unit_supplied(id);
+        let unit_starving = pools.is_unit_starving(id);
 
         // Drop invalid, dead, cliff-blocked, or out-of-stance-leash targets.
         match state {
@@ -268,7 +251,7 @@ pub fn step_micro_ai(
         if unit_disembarking {
             speed *= DISEMBARK_MOVE_SPEED_MULT;
         }
-        if army_starving {
+        if unit_starving {
             speed *= STARVING_MOVE_SPEED_MULT;
         }
         let range = SOLDIER_ATTACK_RANGE;
@@ -335,9 +318,9 @@ pub fn step_micro_ai(
                         if target_disembarking {
                             dmg *= DISEMBARK_DAMAGE_TAKEN_MULT;
                         }
-                        if army_starving {
+                        if unit_starving {
                             dmg *= STARVING_DAMAGE_MULTIPLIER;
-                        } else if !army_supplied {
+                        } else if !unit_supplied {
                             dmg *= UNSUPPLIED_DAMAGE_MULTIPLIER;
                         }
                         combat.pending_damage.push(PendingDamage {
@@ -448,6 +431,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(0)),
             supplied: true,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 200.0,
@@ -467,6 +451,7 @@ mod tests {
             kind: RegionKind::Capital,
             owner: Some(FactionId(1)),
             supplied: true,
+            road_supplied: false,
             fort: false,
             has_road: false,
             stronghold_hp: 200.0,
@@ -503,13 +488,13 @@ mod tests {
         let friendly = pools.spawn_unit(
             FactionId(0),
             map.cell_to_world_center(15, 10),
-            ArmyLink::Army(0),
+            ArmyLink::army_card(0, 0),
         );
         // Mid-range enemy 50px south: Hold marching must ignore it.
         let mid_enemy = pools.spawn_unit(
             FactionId(1),
             map.cell_to_world_center(15, 10) + vec2(0.0, 50.0),
-            ArmyLink::Army(0),
+            ArmyLink::army_card(0, 0),
         );
 
         for _ in 0..12 {
@@ -594,9 +579,9 @@ mod tests {
         let mut events = EventQueue::new();
 
         let banner_pos = map.region(0).center_world;
-        let friendly = pools.spawn_unit(FactionId(0), banner_pos, ArmyLink::Army(0));
+        let friendly = pools.spawn_unit(FactionId(0), banner_pos, ArmyLink::army_card(0, 0));
         // Enemy within HOLD_DEFEND_AGGRO_RADIUS (48px < 56px).
-        let enemy = pools.spawn_unit(FactionId(1), banner_pos + vec2(48.0, 0.0), ArmyLink::Army(0));
+        let enemy = pools.spawn_unit(FactionId(1), banner_pos + vec2(48.0, 0.0), ArmyLink::army_card(0, 0));
 
         for _ in 0..12 {
             pools
@@ -655,8 +640,8 @@ mod tests {
 
         move_banner(&mut nations[0], 0, 1, &map);
         let start_pos = map.cell_to_world_center(12, 10);
-        let friendly = pools.spawn_unit(FactionId(0), start_pos, ArmyLink::Army(0));
-        let enemy = pools.spawn_unit(FactionId(1), start_pos + vec2(60.0, 0.0), ArmyLink::Army(0));
+        let friendly = pools.spawn_unit(FactionId(0), start_pos, ArmyLink::army_card(0, 0));
+        let enemy = pools.spawn_unit(FactionId(1), start_pos + vec2(60.0, 0.0), ArmyLink::army_card(0, 0));
 
         // Let unit acquire the enemy at 60px (< SOLDIER_AGGRO_RADIUS = 76px).
         for _ in 0..12 {
@@ -727,10 +712,10 @@ mod tests {
         let friendly = pools.spawn_unit(
             FactionId(0),
             map.cell_to_world_center(10, 10),
-            ArmyLink::Army(0),
+            ArmyLink::army_card(0, 0),
         );
         let enemy_pos = map.cell_to_world_center(10, 10) + vec2(55.0, 0.0);
-        let enemy_in_field = pools.spawn_unit(FactionId(1), enemy_pos, ArmyLink::Army(0));
+        let enemy_in_field = pools.spawn_unit(FactionId(1), enemy_pos, ArmyLink::army_card(0, 0));
         recount_rosters_local(&mut nations, &pools);
 
         order_intercept(&mut nations[0], 0, FactionId(1), 0, enemy_pos, &map);

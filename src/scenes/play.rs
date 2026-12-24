@@ -7,9 +7,9 @@ use crate::map::grid::{FactionId, MapGrid, RegionId, accent_color};
 use crate::map::render::MapRenderer;
 use crate::sim::ai::{MacroAiState, RmbOrderTarget, resolve_rmb_target, update_macro_ai};
 use crate::sim::army::{
-    ArmyOrder, ArmyStance, NationState, auto_split_on_deploy, init_nations, move_banner_to_world,
-    order_intercept, resolve_intercept_spot, set_faction_stance, set_force_split,
-    shift_force_split, toggle_army_stance,
+    ArmyOrder, ArmyStance, MergeOutcome, NationState, init_nations, move_banner_to_world,
+    order_intercept, order_merge, resolve_intercept_spot, set_faction_stance, split_army,
+    toggle_army_stance,
 };
 use crate::sim::combat::{CombatWorld, step_combat};
 use crate::sim::economy::update_economy;
@@ -29,7 +29,7 @@ const CAMERA_PAN_SPEED: f32 = 540.0;
 const CAMERA_OVERSCROLL_X: f32 = 180.0;
 const CAMERA_OVERSCROLL_Y: f32 = 220.0;
 const HUD_TOP_CLEARANCE_PX: f32 = 56.0;
-const HUD_BOTTOM_CLEARANCE_PX: f32 = 134.0;
+const HUD_BOTTOM_CLEARANCE_PX: f32 = 148.0;
 const DRAG_SELECT_THRESHOLD: f32 = 12.0;
 const PLAYER_FACTION: usize = 0;
 
@@ -194,8 +194,56 @@ impl PlayScene {
                 HudCommand::CloseInspector => {
                     self.hud_state.selection.clear_inspector();
                 }
-                HudCommand::SetForceSplit(a1_pct) => {
-                    set_force_split(&mut self.nations[PLAYER_FACTION], a1_pct, &mut self.pools);
+                HudCommand::SplitArmy { army_idx } => {
+                    if let Some(new_idx) = split_army(
+                        &mut self.nations[PLAYER_FACTION],
+                        army_idx,
+                        &self.map,
+                        &mut self.pools,
+                    ) {
+                        self.hud_state.selection.select_army(new_idx);
+                        let pulse_pos =
+                            self.nations[PLAYER_FACTION].armies[new_idx].banner_world;
+                        let player_col = accent_color(Some(self.nations[PLAYER_FACTION].faction));
+                        self.hud_state.trigger_order_pulse(pulse_pos, player_col);
+                    }
+                }
+                HudCommand::MergeArmy { src_idx, dst_idx } => {
+                    match order_merge(
+                        &mut self.nations,
+                        PLAYER_FACTION,
+                        src_idx,
+                        dst_idx,
+                        &self.map,
+                        &mut self.pools,
+                    ) {
+                        MergeOutcome::MergedImmediate { survivor } => {
+                            self.hud_state.selection.select_army(survivor);
+                            if let Some(army) = self.nations[PLAYER_FACTION].armies.get(survivor) {
+                                self.hud_state.trigger_order_pulse(
+                                    army.banner_world,
+                                    Color::from_rgba(116, 212, 245, 255),
+                                );
+                            }
+                        }
+                        MergeOutcome::MarchingToMerge => {
+                            if let Some(army) = self.nations[PLAYER_FACTION].armies.get(dst_idx) {
+                                self.hud_state.trigger_order_pulse(
+                                    army.banner_world,
+                                    Color::from_rgba(116, 212, 245, 255),
+                                );
+                            }
+                        }
+                        MergeOutcome::Invalid => {}
+                    }
+                }
+                HudCommand::CancelMerge { army_idx } => {
+                    if let Some(army) = self.nations[PLAYER_FACTION].armies.get_mut(army_idx)
+                        && matches!(army.order, ArmyOrder::Merge { .. })
+                    {
+                        army.order = ArmyOrder::Region(army.banner_region);
+                        army.flow_dirty = true;
+                    }
                 }
                 HudCommand::ToggleStance { army_idx } => {
                     toggle_army_stance(&mut self.nations[PLAYER_FACTION], army_idx);
@@ -391,7 +439,7 @@ impl Scene<GameCtx> for PlayScene {
         }
 
         self.hud_state.update(dt);
-        self.hud_state.validate_inspector(&self.nations);
+        self.hud_state.validate_selection(&self.nations, PLAYER_FACTION);
 
         let gameplay_active = self.outcome == MatchOutcome::Ongoing
             && self.nations[PLAYER_FACTION].alive
@@ -405,13 +453,6 @@ impl Scene<GameCtx> for PlayScene {
                 && self.nations[PLAYER_FACTION].armies.len() > 1
             {
                 self.hud_state.selection.select_army(1);
-            }
-
-            if ctx.input.consume_pressed(GameAction::ShiftSplitA1) {
-                shift_force_split(&mut self.nations[PLAYER_FACTION], true, &mut self.pools);
-            }
-            if ctx.input.consume_pressed(GameAction::ShiftSplitA2) {
-                shift_force_split(&mut self.nations[PLAYER_FACTION], false, &mut self.pools);
             }
 
             let army_idx = self.hud_state.selection.active_army;
@@ -443,56 +484,81 @@ impl Scene<GameCtx> for PlayScene {
                 && !self.pointer_over_hud
                 && army_idx < self.nations[PLAYER_FACTION].armies.len()
             {
-                let was_at_capital = self.nations[PLAYER_FACTION].armies[army_idx].banner_region
-                    == self.nations[PLAYER_FACTION].capital_region;
                 match resolve_rmb_target(
                     &self.map,
                     self.world_mouse,
                     PLAYER_FACTION,
+                    army_idx,
+                    self.hovered_banner,
                     self.hovered_unit_army,
                 ) {
+                    RmbOrderTarget::MergeFriendly { target_army } => {
+                        match order_merge(
+                            &mut self.nations,
+                            PLAYER_FACTION,
+                            army_idx,
+                            target_army,
+                            &self.map,
+                            &mut self.pools,
+                        ) {
+                            MergeOutcome::MergedImmediate { survivor } => {
+                                self.hud_state.selection.select_army(survivor);
+                                if let Some(army) = self.nations[PLAYER_FACTION].armies.get(survivor)
+                                {
+                                    self.hud_state.trigger_order_pulse(
+                                        army.banner_world,
+                                        Color::from_rgba(116, 212, 245, 255),
+                                    );
+                                }
+                            }
+                            MergeOutcome::MarchingToMerge => {
+                                if let Some(army) =
+                                    self.nations[PLAYER_FACTION].armies.get(target_army)
+                                {
+                                    self.hud_state.trigger_order_pulse(
+                                        army.banner_world,
+                                        Color::from_rgba(116, 212, 245, 255),
+                                    );
+                                }
+                            }
+                            MergeOutcome::Invalid => {}
+                        }
+                    }
                     RmbOrderTarget::InterceptEnemy {
                         target_faction,
                         target_army,
                         click_world,
                     } => {
-                        if let Some(target_region) = order_intercept(
+                        if order_intercept(
                             &mut self.nations[PLAYER_FACTION],
                             army_idx,
                             target_faction,
                             target_army,
                             click_world,
                             &self.map,
-                        ) {
-                            auto_split_on_deploy(
-                                &mut self.nations[PLAYER_FACTION],
-                                army_idx,
-                                was_at_capital,
-                                target_region,
-                                &mut self.pools,
-                            );
-                            let pulse_pos = self.nations[PLAYER_FACTION].armies[army_idx].banner_world;
+                        )
+                        .is_some()
+                        {
+                            let pulse_pos =
+                                self.nations[PLAYER_FACTION].armies[army_idx].banner_world;
                             self.hud_state
                                 .trigger_order_pulse(pulse_pos, Color::from_rgba(255, 110, 70, 255));
                         }
                     }
                     RmbOrderTarget::Stronghold(_) | RmbOrderTarget::WorldPoint(_) => {
-                        if let Some(target_region) = move_banner_to_world(
+                        if move_banner_to_world(
                             &mut self.nations[PLAYER_FACTION],
                             army_idx,
                             self.world_mouse,
                             &self.map,
                             &mut self.pools,
-                        ) {
-                            auto_split_on_deploy(
-                                &mut self.nations[PLAYER_FACTION],
-                                army_idx,
-                                was_at_capital,
-                                target_region,
-                                &mut self.pools,
-                            );
-                            let pulse_pos = self.nations[PLAYER_FACTION].armies[army_idx].banner_world;
-                            let player_col = accent_color(Some(self.nations[PLAYER_FACTION].faction));
+                        )
+                        .is_some()
+                        {
+                            let pulse_pos =
+                                self.nations[PLAYER_FACTION].armies[army_idx].banner_world;
+                            let player_col =
+                                accent_color(Some(self.nations[PLAYER_FACTION].faction));
                             self.hud_state.trigger_order_pulse(pulse_pos, player_col);
                         }
                     }
@@ -591,6 +657,8 @@ impl Scene<GameCtx> for PlayScene {
             &mut self.pools,
             &mut self.ai,
         );
+        self.hud_state
+            .validate_selection(&self.nations, PLAYER_FACTION);
 
         if let Some(winner) = check_eliminations(
             &mut self.map,

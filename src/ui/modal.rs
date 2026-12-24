@@ -137,7 +137,8 @@ pub fn draw_controls_modal(
         ("RMB Enemy Soldiers", "Intercept live enemy cluster", false),
         ("", "", false),
         ("ARMIES & SUPPLY", "", true),
-        ("Q / E", "Shift Force Split (Army 1 / Army 2)", false),
+        ("Split / Merge", "Divide Army 50/50 or combine Armies", false),
+        ("RMB Friendly Banner", "March & Merge Armies", false),
         ("H", "Toggle Hold vs Chase stance", false),
         ("Supply Cut Off", "-25% damage & 0g/s mine income", false),
     ];

@@ -14,8 +14,6 @@ pub enum GameAction {
     SelectArmy2,
     SelectOnMap,
     OrderBanner,
-    ShiftSplitA1,
-    ShiftSplitA2,
     ToggleStance,
     BuildRoad,
     BuildPort,
@@ -41,8 +39,6 @@ pub fn build_default_input_mapper() -> InputMapper<GameAction> {
     input.bind(GameAction::SelectArmy2, KeyCode::Key2);
     input.bind(GameAction::SelectOnMap, MouseButton::Left);
     input.bind(GameAction::OrderBanner, MouseButton::Right);
-    input.bind(GameAction::ShiftSplitA1, KeyCode::Q);
-    input.bind(GameAction::ShiftSplitA2, KeyCode::E);
     input.bind(GameAction::ToggleStance, KeyCode::H);
     input.bind(GameAction::BuildRoad, KeyCode::B);
     input.bind(GameAction::BuildPort, KeyCode::P);

@@ -6,8 +6,9 @@ use crate::map::grid::FactionId;
 use crate::sim::effects::{StatusKind, UnitStatuses};
 
 pub use crate::balance::{
-    SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE, SOLDIER_ATTACK_RANGE,
-    SOLDIER_COST, SOLDIER_MAX_HP, SOLDIER_MOVE_SPEED, SQUAD_SIZE, SUPPLY_RESERVE_MAX_SEC,
+    MANIPLE_CAPACITY, SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE,
+    SOLDIER_ATTACK_RANGE, SOLDIER_COST, SOLDIER_MAX_HP, SOLDIER_MOVE_SPEED,
+    SUPPLY_RESERVE_MAX_SEC, TRAIN_BATCH_SIZE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,7 +211,7 @@ impl UnitPools {
         soldiers: u16,
     ) -> EntityId {
         let soldiers = soldiers.max(1);
-        let capacity = SQUAD_SIZE.max(soldiers);
+        let capacity = MANIPLE_CAPACITY.max(soldiers);
         let id = self.allocator.spawn();
         self.positions.insert(id, pos);
         self.velocities.insert(id, Vec2::ZERO);

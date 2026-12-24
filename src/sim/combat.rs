@@ -17,7 +17,7 @@ use crate::sim::ecs::{CombatState, UnitPools, alive_soldiers_from_hp};
 use crate::sim::effects::{StatusKind, UnitTraits, resolve_unit_modifiers};
 use crate::sim::events::GameEvent;
 
-const SEP_GRID_CELL: f32 = 16.0;
+const SEP_GRID_CELL: f32 = 20.0;
 const TARGET_GRID_CELL: f32 = 96.0;
 const HIT_FLASH_DURATION: f32 = 0.09;
 
@@ -1689,20 +1689,23 @@ mod tests {
         nations[0].armies[0].banner_world = anchor;
         nations[0].armies[0].banner_cell = (12, 8);
 
-        // Two 2/4 maniples of Army 0 within merge radius -> merge into one 4/4 maniple.
-        let a = pools.spawn_maniple(FactionId(0), anchor + vec2(-6.0, 0.0), ArmyLink::army_card(0, 0), 2);
-        let b = pools.spawn_maniple(FactionId(0), anchor + vec2(6.0, 0.0), ArmyLink::army_card(0, 0), 2);
-        // Third 3/4 maniple of Army 0 cannot fit cleanly into 4/4, and Army 1 stays separate.
-        let c = pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, 8.0), ArmyLink::army_card(0, 0), 3);
+        // Two half-capacity (4/8) maniples of Army 0 within merge radius -> merge into one 8/8 maniple.
+        let half_cap = crate::balance::MANIPLE_CAPACITY / 2;
+        let near_full = crate::balance::MANIPLE_CAPACITY.saturating_sub(2);
+        let a = pools.spawn_maniple(FactionId(0), anchor + vec2(-6.0, 0.0), ArmyLink::army_card(0, 0), half_cap);
+        let b = pools.spawn_maniple(FactionId(0), anchor + vec2(6.0, 0.0), ArmyLink::army_card(0, 0), half_cap);
+        // Third 6/8 maniple of Army 0 cannot fit cleanly into 8/8, and Army 1 stays separate.
+        let c = pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, 8.0), ArmyLink::army_card(0, 0), near_full);
         let other_army =
-            pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, -8.0), ArmyLink::army_card(1, 0), 2);
+            pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, -8.0), ArmyLink::army_card(1, 0), half_cap);
 
+        let expected_pop = half_cap * 3 + near_full;
         let before_pop: u16 = pools
             .units
             .iter()
             .map(|(id, _)| pools.alive_soldiers(id))
             .sum();
-        assert_eq!(before_pop, 9);
+        assert_eq!(before_pop, expected_pop);
         assert_eq!(pools.units.len(), 4);
 
         for _ in 0..crate::balance::MANIPLE_MERGE_STRIDE_TICKS {
@@ -1721,11 +1724,11 @@ mod tests {
             .iter()
             .map(|(id, _)| pools.alive_soldiers(id))
             .sum();
-        assert_eq!(after_pop, 9, "merging must conserve total live soldiers");
+        assert_eq!(after_pop, expected_pop, "merging must conserve total live soldiers");
         assert_eq!(
             pools.units.len(),
             3,
-            "the two 2/4 Army 0 maniples must merge while leaving the 3/4 and Army 1 intact"
+            "the two half-capacity Army 0 maniples must merge while leaving the near-full and Army 1 intact"
         );
         assert!(pools.allocator.is_alive(c));
         assert!(pools.allocator.is_alive(other_army));
@@ -1968,11 +1971,12 @@ mod tests {
 
         // Pull Banner home to Capital while leaving 1 trapped Maniple out of supply with 0 reserve.
         move_banner(&mut nations[0], 0, cap, &map);
+        let home_cap = crate::balance::MANIPLE_CAPACITY;
         let home_m = pools.spawn_maniple(
             FactionId(0),
             map.region(cap).center_world,
             ArmyLink::army_card(0, 0),
-            4,
+            home_cap,
         );
         let trapped_m = pools.spawn_maniple(
             FactionId(0),
@@ -1995,7 +1999,7 @@ mod tests {
         let home_hp = pools.health.get(home_m).unwrap().hp;
         let trapped_hp = pools.health.get(trapped_m).unwrap().hp;
         assert!(
-            (home_hp - 4.0 * SOLDIER_MAX_HP).abs() < 1e-4,
+            (home_hp - home_cap as f32 * SOLDIER_MAX_HP).abs() < 1e-4,
             "home maniple inside Capital must stay at full HP (got {home_hp})"
         );
         assert!(

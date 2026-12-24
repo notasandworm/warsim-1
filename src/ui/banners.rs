@@ -248,7 +248,13 @@ pub fn draw_units(
 
         if embarked {
             let color = if flashing { flash_color } else { unit_color };
-            let scale = if visual_alive > 4 { 1.15 } else { 0.95 };
+            let scale = if visual_alive > 20 {
+                1.25
+            } else if visual_alive > 8 {
+                1.10
+            } else {
+                0.95
+            };
             let hull_w = 10.0 * scale;
             let hull_h = 3.5 * scale;
             let sail_h = 4.5 * scale;

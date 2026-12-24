@@ -5,7 +5,10 @@ use crate::sim::army::{
     ActiveBuild, BuildOrder, NationState, recompute_army_supply, recount_rosters,
     reinforce_speed_mult,
 };
-use crate::sim::ecs::{ArmyLink, CombatState, SOLDIER_COST, SOLDIER_MAX_HP, SQUAD_SIZE, UnitPools};
+use crate::sim::ecs::{
+    ArmyLink, CombatState, MANIPLE_CAPACITY, SOLDIER_COST, SOLDIER_MAX_HP, TRAIN_BATCH_SIZE,
+    UnitPools,
+};
 
 pub use crate::balance::{
     BASE_CAPITAL_GOLD_PER_SEC, BUILD_ACTIVE_TRAIN_SPEED_MULT, FORT_UPKEEP_PER_SEC,
@@ -306,7 +309,7 @@ pub fn update_economy(
             as usize;
 
         let affordable = (nation.gold / SOLDIER_COST).floor() as usize;
-        let mut remaining = (SQUAD_SIZE as usize)
+        let mut remaining = (TRAIN_BATCH_SIZE as usize)
             .min(open_pop)
             .min(card_open)
             .min(affordable) as u16;
@@ -330,7 +333,7 @@ pub fn update_economy(
                     return None;
                 }
                 let alive = pools.alive_soldiers(id);
-                if alive == 0 || alive >= SQUAD_SIZE {
+                if alive == 0 || alive >= MANIPLE_CAPACITY {
                     return None;
                 }
                 let pos = pools.positions.get(id).copied()?;
@@ -346,13 +349,13 @@ pub fn update_economy(
             if remaining == 0 {
                 break;
             }
-            let room = SQUAD_SIZE.saturating_sub(cur_alive);
+            let room = MANIPLE_CAPACITY.saturating_sub(cur_alive);
             let add = remaining.min(room);
             if add == 0 {
                 continue;
             }
             if let Some(hp) = pools.health.get_mut(id) {
-                let target_max = SQUAD_SIZE as f32 * SOLDIER_MAX_HP;
+                let target_max = MANIPLE_CAPACITY as f32 * SOLDIER_MAX_HP;
                 hp.max_hp = hp.max_hp.max(target_max);
                 hp.hp = (hp.hp + add as f32 * SOLDIER_MAX_HP).min(hp.max_hp);
                 nation.gold -= add as f32 * SOLDIER_COST;
@@ -427,14 +430,14 @@ mod tests {
         assert!((nations[0].last_income_per_sec - BASE_CAPITAL_GOLD_PER_SEC).abs() < 1e-3);
         assert!(nations[0].gold < start_gold + BASE_CAPITAL_GOLD_PER_SEC);
         recount_rosters(&mut nations, &pools);
-        assert_eq!(nations[0].pop_used, SQUAD_SIZE as usize);
+        assert_eq!(nations[0].pop_used, TRAIN_BATCH_SIZE as usize);
 
         // Reconnect supply: over 5 seconds mine ramps to 0.5 and income increases minus soldier upkeep.
         map.region_mut(mine_id).supplied = true;
         update_economy(5.0, &mut map, &mut nations, &mut pools, &mut rng);
         assert!((map.region(mine_id).mine_ramp - 0.5).abs() < 1e-3);
         let expected_gross = BASE_CAPITAL_GOLD_PER_SEC + MINE_MAX_GOLD_PER_SEC * 0.5;
-        let expected_upkeep = SQUAD_SIZE as f32 * SOLDIER_UPKEEP_PER_SEC;
+        let expected_upkeep = TRAIN_BATCH_SIZE as f32 * SOLDIER_UPKEEP_PER_SEC;
         assert!((nations[0].last_gross_income_per_sec - expected_gross).abs() < 0.1);
         assert!((nations[0].last_upkeep_per_sec - expected_upkeep).abs() < 0.05);
         assert!((nations[0].last_income_per_sec - (expected_gross - expected_upkeep)).abs() < 0.1);
@@ -518,15 +521,16 @@ mod tests {
         nations[0].gold = 300.0;
         nations[0].train_cooldown = 0.0;
 
-        // Place a wounded non-fighting Maniple (2/4 soldiers) and a fighting Maniple (2/4 soldiers)
+        // Place a wounded non-fighting Maniple (MANIPLE_CAPACITY - 2 soldiers) and a fighting Maniple (2 soldiers)
         // in front_rid. Field reinforcement must top up the non-fighting Maniple first without skipping
         // straight to a new entity, and must NOT heal the actively fighting Maniple.
         let front_pos = map.region(front_rid).center_world;
+        let partial_idle_soldiers = MANIPLE_CAPACITY.saturating_sub(2);
         let wounded_idle = pools.spawn_maniple(
             FactionId(0),
             front_pos + vec2(4.0, 0.0),
             ArmyLink::army_card(0, 0),
-            2,
+            partial_idle_soldiers,
         );
         let wounded_fighting = pools.spawn_maniple(
             FactionId(0),
@@ -556,8 +560,8 @@ mod tests {
                 < 1e-4
         );
 
-        // Top-up added 2 to wounded_idle (2 -> 4) and spawned 1 fresh Maniple of 2 soldiers for the remainder.
-        assert_eq!(pools.alive_soldiers(wounded_idle), 4);
+        // Top-up added 2 to wounded_idle (to MANIPLE_CAPACITY) and spawned 1 fresh Maniple of 2 soldiers for the remainder.
+        assert_eq!(pools.alive_soldiers(wounded_idle), MANIPLE_CAPACITY);
         assert_eq!(pools.alive_soldiers(wounded_fighting), 2);
         let front_entities_f0: Vec<_> = pools
             .units
@@ -679,12 +683,12 @@ mod tests {
         assert!(nations[0].armies[0].flow_dirty);
 
         // Next tick with enough Gold resumes full-speed Soldier auto-training for faction 0.
-        let units_after_build = f0_count(&pools);
+        let soldiers_after_build = nations[0].armies[0].current;
         nations[0].gold = 40.0;
         nations[0].train_cooldown = 0.0;
         update_economy(0.1, &mut map, &mut nations, &mut pools, &mut rng);
         assert!(
-            f0_count(&pools) > units_after_build,
+            nations[0].armies[0].current > soldiers_after_build,
             "auto-training should resume at full speed after road construction completes"
         );
     }
@@ -1195,6 +1199,50 @@ mod tests {
         assert!(nations[0].pop_used > 60);
         assert!(
             nations[0].last_upkeep_per_sec > nations[0].pop_used as f32 * SOLDIER_UPKEEP_PER_SEC + 0.5
+        );
+    }
+
+    #[test]
+    fn test_sequential_recruits_consolidate_into_maniple_capacity() {
+        let mut map = generate_map(42);
+        let mut nations = init_nations(&map);
+        let mut pools = UnitPools::new();
+        let mut rng = SimpleRng::new(13);
+
+        let f0_units = |pools: &UnitPools| -> Vec<EntityId> {
+            pools
+                .units
+                .iter()
+                .filter_map(|(id, u)| (u.faction == FactionId(0)).then_some(id))
+                .collect()
+        };
+
+        nations[0].gold = 200.0;
+        nations[0].train_cooldown = 0.0;
+        update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+        assert_eq!(f0_units(&pools).len(), 1);
+        assert_eq!(nations[0].pop_used, TRAIN_BATCH_SIZE as usize);
+
+        // Second recruit tick tops up the existing partial Maniple to MANIPLE_CAPACITY (8)
+        // instead of creating a second entity.
+        nations[0].train_cooldown = 0.0;
+        update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+        let after_second = f0_units(&pools);
+        assert_eq!(
+            after_second.len(),
+            1,
+            "sequential 4-soldier batches should consolidate into a single {MANIPLE_CAPACITY}-soldier Maniple"
+        );
+        assert_eq!(pools.alive_soldiers(after_second[0]), MANIPLE_CAPACITY);
+        assert_eq!(nations[0].pop_used, MANIPLE_CAPACITY as usize);
+
+        // Third recruit tick spawns a fresh entity once the first Maniple reaches MANIPLE_CAPACITY.
+        nations[0].train_cooldown = 0.0;
+        update_economy(0.05, &mut map, &mut nations, &mut pools, &mut rng);
+        assert_eq!(f0_units(&pools).len(), 2);
+        assert_eq!(
+            nations[0].pop_used,
+            MANIPLE_CAPACITY as usize + TRAIN_BATCH_SIZE as usize
         );
     }
 }

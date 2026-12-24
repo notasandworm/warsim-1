@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Classic cartographic rolling hill pair (no X-ray overlaps; gentle ridges) -->
+  <!-- Secondary Back Ridge (stops cleanly at foreground brow) -->
+  <path d="M72 60 C82 52 98 52 116 74" fill="none" stroke="#231B15" stroke-width="4.4" stroke-linecap="round"/>
+  <path d="M90 56 L100 66 M98 62 L108 72" stroke="#231B15" stroke-width="3" stroke-linecap="round" stroke-opacity="0.72"/>
+
+  <!-- Primary Wide Rolling Hill -->
+  <path d="M10 88 C26 56 44 48 60 48 C76 48 92 60 106 88" fill="#EAE0C8" fill-opacity="0.20" stroke="#231B15" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M60 48 C76 48 92 60 106 88 L60 88 Z" fill="#2E241D" fill-opacity="0.16"/>
+  <!-- Lit NW crest -->
+  <path d="M24 72 C35 56 48 52 60 53" fill="none" stroke="#EAE0C8" stroke-width="3.8" stroke-linecap="round" stroke-opacity="0.82"/>
+  <!-- Cartographic SE hachures -->
+  <path d="M64 56 L76 68 M68 68 L82 82 M78 58 L92 72 M84 72 L96 84" stroke="#231B15" stroke-width="3.4" stroke-linecap="round" stroke-opacity="0.80"/>
+  <!-- Subtle ground ticks -->
+  <path d="M14 91 Q42 88 70 91 M82 91 Q102 89 116 91" fill="none" stroke="#231B15" stroke-width="2.8" stroke-linecap="round" stroke-opacity="0.65"/>
+</svg>

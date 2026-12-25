@@ -5,14 +5,13 @@
 
 pub use crate::balance::{
     BRIDGE_MOVE_SPEED_MULT, BRIDGE_PATH_COST, DEEP_WATER_MOVE_SPEED_MULT, DEEP_WATER_PATH_COST,
-    DISEMBARK_DAMAGE_DEALT_MULT, DISEMBARK_DAMAGE_TAKEN_MULT, DISEMBARK_DEBUFF_DURATION,
-    DISEMBARK_MOVE_SPEED_MULT, FOREST_DAMAGE_DEALT_MULT, FOREST_DAMAGE_TAKEN_MULT,
+    DISEMBARK_DEBUFF_DURATION, FOREST_DAMAGE_DEALT_MULT, FOREST_DAMAGE_TAKEN_MULT,
     FOREST_MOVE_SPEED_MULT, FOREST_PATH_COST, HILLS_DAMAGE_DEALT_MULT, HILLS_DAMAGE_TAKEN_MULT,
     HILLS_MOVE_SPEED_MULT, HILLS_PATH_COST, IMPASSABLE_MOVE_SPEED_MULT, IMPASSABLE_PATH_COST,
     PLAINS_DAMAGE_DEALT_MULT, PLAINS_DAMAGE_TAKEN_MULT, PLAINS_MOVE_SPEED_MULT, PLAINS_PATH_COST,
     PORT_BUILD_COST, ROAD_BUILD_COST, ROAD_MOVE_SPEED_MULT, ROAD_PATH_COST,
-    SHALLOW_WATER_MOVE_SPEED_MULT, SHALLOW_WATER_PATH_COST, WATER_DAMAGE_DEALT_MULT,
-    WATER_DAMAGE_TAKEN_MULT,
+    SHALLOW_WATER_MOVE_SPEED_MULT, SHALLOW_WATER_PATH_COST, TERRAIN_EFFECT_SCALE,
+    WATER_DAMAGE_DEALT_MULT, WATER_DAMAGE_TAKEN_MULT,
 };
 
 /// Base ground layer stored on every map cell.
@@ -180,6 +179,36 @@ pub const fn effective_props(terrain: Terrain, overlay: Option<TileOverlay>) -> 
     }
 }
 
+/// Resolves terrain + overlay properties with natural land terrain (`Forest`, `Hills`)
+/// deviations around neutral `1.0` scaled by `scale`.
+/// Roads/Bridges keep their own speed and path costs; Water and Cliffs/Rivers stay unchanged.
+pub fn effective_props_with_scale(
+    terrain: Terrain,
+    overlay: Option<TileOverlay>,
+    scale: f32,
+) -> TerrainProps {
+    let scale = scale.max(0.0);
+    let mut props = effective_props(terrain, overlay);
+    if matches!(terrain, Terrain::Forest | Terrain::Hills) {
+        props.damage_dealt_mult = (1.0 + (props.damage_dealt_mult - 1.0) * scale).max(0.0);
+        props.damage_taken_mult = (1.0 + (props.damage_taken_mult - 1.0) * scale).max(0.0);
+        if overlay.is_none() {
+            props.move_speed_mult = (1.0 + (props.move_speed_mult - 1.0) * scale).max(0.05);
+            let base_cost = props.path_cost as f32;
+            let plains = PLAINS_PATH_COST as f32;
+            props.path_cost = (plains + (base_cost - plains) * scale).round().max(1.0) as u32;
+        }
+    }
+    props
+}
+
+/// Resolves terrain + overlay properties using the global `TERRAIN_EFFECT_SCALE`.
+#[allow(dead_code)]
+#[inline]
+pub fn effective_props_scaled(terrain: Terrain, overlay: Option<TileOverlay>) -> TerrainProps {
+    effective_props_with_scale(terrain, overlay, TERRAIN_EFFECT_SCALE)
+}
+
 /// Human-readable label for a cell's terrain and overlay layers.
 pub fn format_tile_label(terrain: Terrain, overlay: Option<TileOverlay>) -> String {
     match overlay {
@@ -242,5 +271,41 @@ mod tests {
             format_tile_label(Terrain::River, Some(TileOverlay::Bridge)),
             "Bridge"
         );
+    }
+
+    #[test]
+    fn test_effective_props_with_scale_behavior() {
+        // At 0.0, natural Forest & Hills become neutral while keeping passability.
+        let forest_zero = effective_props_with_scale(Terrain::Forest, None, 0.0);
+        assert_eq!(forest_zero.path_cost, PLAINS_PATH_COST);
+        assert!((forest_zero.move_speed_mult - 1.0).abs() < 1e-6);
+        assert!((forest_zero.damage_dealt_mult - 1.0).abs() < 1e-6);
+        assert!((forest_zero.damage_taken_mult - 1.0).abs() < 1e-6);
+
+        let hills_zero = effective_props_with_scale(Terrain::Hills, None, 0.0);
+        assert_eq!(hills_zero.path_cost, PLAINS_PATH_COST);
+        assert!((hills_zero.damage_dealt_mult - 1.0).abs() < 1e-6);
+
+        // Road on Forest still keeps full Road speed/cost while Forest cover scales to 0.
+        let forest_road_zero =
+            effective_props_with_scale(Terrain::Forest, Some(TileOverlay::Road), 0.0);
+        assert_eq!(forest_road_zero.path_cost, ROAD_PATH_COST);
+        assert!((forest_road_zero.move_speed_mult - ROAD_MOVE_SPEED_MULT).abs() < 1e-6);
+        assert!((forest_road_zero.damage_taken_mult - 1.0).abs() < 1e-6);
+
+        // At 1.5, Forest cover and Hills attack bonus amplify proportionally.
+        let forest_high = effective_props_with_scale(Terrain::Forest, None, 1.5);
+        assert!((forest_high.damage_taken_mult - 0.70).abs() < 1e-6);
+        assert!((forest_high.move_speed_mult - 0.625).abs() < 1e-6);
+
+        let hills_high = effective_props_with_scale(Terrain::Hills, None, 1.5);
+        assert!((hills_high.damage_dealt_mult - 1.30).abs() < 1e-6);
+
+        // Water and Cliff/River remain unaffected by terrain scale.
+        let water_zero = effective_props_with_scale(Terrain::DeepWater, None, 0.0);
+        assert!((water_zero.damage_dealt_mult - WATER_DAMAGE_DEALT_MULT).abs() < 1e-6);
+        assert!((water_zero.damage_taken_mult - WATER_DAMAGE_TAKEN_MULT).abs() < 1e-6);
+        assert!(!effective_props_with_scale(Terrain::Cliff, None, 0.0).passable);
+        assert!(!effective_props_with_scale(Terrain::River, None, 1.5).passable);
     }
 }

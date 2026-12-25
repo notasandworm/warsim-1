@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Broad Jagged Escarpment Wall -->
+  <polygon points="8,110 28,38 56,56 76,20 102,48 120,110" fill="#E2D7BE" stroke="#1B140F" stroke-width="6" stroke-linejoin="round"/>
+  <!-- Shaded SE Slopes -->
+  <polygon points="28,38 52,110 28,110 34,70" fill="#352B24"/>
+  <polygon points="76,20 120,110 74,110 84,64" fill="#352B24"/>
+  <!-- Ridge seams -->
+  <polyline points="28,38 24,68 32,90 28,110" fill="none" stroke="#1B140F" stroke-width="4.2" stroke-linejoin="round"/>
+  <polyline points="76,20 70,52 80,78 72,110" fill="none" stroke="#1B140F" stroke-width="4.5" stroke-linejoin="round"/>
+  <!-- Lit NW edges -->
+  <line x1="14" y1="98" x2="28" y2="44" stroke="#F4ECDA" stroke-width="3.2" stroke-linecap="round"/>
+  <line x1="56" y1="56" x2="75" y2="26" stroke="#F4ECDA" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- Cross-hatching -->
+  <path d="M36 62 L46 74 M36 82 L48 96 M84 52 L98 68 M86 74 L104 94" stroke="#1B140F" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

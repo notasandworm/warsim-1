@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <ellipse cx="64" cy="108" rx="46" ry="7" fill="#231B15" fill-opacity="0.18"/>
+
+  <!-- Left Leafy Canopy (clean margin from center) -->
+  <g>
+    <path d="M28 100 L28 76" stroke="#231B15" stroke-width="5.2" stroke-linecap="round"/>
+    <path d="M10 74 C7 58 17 44 29 44 C41 44 48 56 44 74 C38 80 16 80 10 74 Z" fill="#EAE0C8" fill-opacity="0.38" stroke="#231B15" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M29 44 C41 44 48 56 44 74 C38 79 31 79 29 77 Z" fill="#2E241D" fill-opacity="0.28"/>
+  </g>
+
+  <!-- Right Tall Pine (clean margin from center) -->
+  <g>
+    <path d="M101 99 L101 82" stroke="#231B15" stroke-width="5.2" stroke-linecap="round"/>
+    <path d="M84 84 L101 50 L118 84 Z" fill="#EAE0C8" fill-opacity="0.38" stroke="#231B15" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M101 50 L118 84 L101 84 Z" fill="#2E241D" fill-opacity="0.28"/>
+    <path d="M87 63 L101 31 L115 63 Z" fill="#EAE0C8" fill-opacity="0.42" stroke="#231B15" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M101 31 L115 63 L101 63 Z" fill="#2E241D" fill-opacity="0.28"/>
+  </g>
+
+  <!-- Center Broad Crown Tree -->
+  <g>
+    <path d="M64 108 L64 78" stroke="#231B15" stroke-width="6.2" stroke-linecap="round"/>
+    <path d="M40 74 C34 54 44 30 64 26 C84 30 94 54 88 74 C79 83 49 83 40 74 Z" fill="#EAE0C8" fill-opacity="0.44" stroke="#231B15" stroke-width="4.8" stroke-linejoin="round"/>
+    <path d="M64 26 C84 30 94 54 88 74 C80 81 70 82 64 79 Z" fill="#2E241D" fill-opacity="0.28"/>
+    <path d="M72 44 L80 52 M75 56 L83 64 M69 64 L76 71" stroke="#231B15" stroke-width="2.8" stroke-linecap="round" stroke-opacity="0.65"/>
+    <path d="M48 45 C53 38 60 35 66 37" fill="none" stroke="#EAE0C8" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.82"/>
+  </g>
+
+  <path d="M18 106 Q38 103 52 106 M76 106 Q94 103 112 106" fill="none" stroke="#231B15" stroke-width="3.2" stroke-linecap="round"/>
+</svg>

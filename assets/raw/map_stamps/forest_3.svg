@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <ellipse cx="64" cy="108" rx="44" ry="7" fill="#231B15" fill-opacity="0.18"/>
+
+  <!-- Left Pine -->
+  <g>
+    <path d="M35 103 L35 85" stroke="#231B15" stroke-width="5.6" stroke-linecap="round"/>
+    <path d="M14 87 L35 48 L56 87 Z" fill="#EAE0C8" fill-opacity="0.40" stroke="#231B15" stroke-width="4.6" stroke-linejoin="round"/>
+    <path d="M35 48 L56 87 L35 87 Z" fill="#2E241D" fill-opacity="0.28"/>
+    <path d="M19 61 L35 25 L51 61 Z" fill="#EAE0C8" fill-opacity="0.44" stroke="#231B15" stroke-width="4.6" stroke-linejoin="round"/>
+    <path d="M35 25 L51 61 L35 61 Z" fill="#2E241D" fill-opacity="0.28"/>
+  </g>
+
+  <!-- Right Pine -->
+  <g>
+    <path d="M91 103 L91 85" stroke="#231B15" stroke-width="5.6" stroke-linecap="round"/>
+    <path d="M70 87 L91 48 L112 87 Z" fill="#EAE0C8" fill-opacity="0.40" stroke="#231B15" stroke-width="4.6" stroke-linejoin="round"/>
+    <path d="M91 48 L112 87 L91 87 Z" fill="#2E241D" fill-opacity="0.28"/>
+    <path d="M75 61 L91 25 L107 61 Z" fill="#EAE0C8" fill-opacity="0.44" stroke="#231B15" stroke-width="4.6" stroke-linejoin="round"/>
+    <path d="M91 25 L107 61 L91 61 Z" fill="#2E241D" fill-opacity="0.28"/>
+  </g>
+
+  <!-- Center Low Bush / Sapling tucked neatly in gap -->
+  <g>
+    <path d="M63 108 L63 96" stroke="#231B15" stroke-width="4.8" stroke-linecap="round"/>
+    <path d="M51 96 C48 85 54 76 63 76 C72 76 78 85 75 96 Z" fill="#EAE0C8" fill-opacity="0.44" stroke="#231B15" stroke-width="4.2" stroke-linejoin="round"/>
+    <path d="M63 76 C72 76 78 85 75 96 L63 96 Z" fill="#2E241D" fill-opacity="0.28"/>
+  </g>
+
+  <path d="M22 108 Q40 105 52 108 M74 108 Q92 105 106 108" fill="none" stroke="#231B15" stroke-width="3.2" stroke-linecap="round"/>
+</svg>

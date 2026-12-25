@@ -1,19 +1,24 @@
 use coffeebean::toolkit::prelude::*;
 
-use crate::balance::{MAX_ARMIES, POP_CAP_SOFT_MAX, SPLIT_MIN_SOLDIERS};
-use crate::map::grid::{FactionId, MapGrid, accent_color};
+use crate::balance::{MAX_ARMIES, POP_CAP_SOFT_MAX, SPLIT_MIN_SOLDIERS, TERRAIN_EFFECT_SCALE};
+use crate::map::grid::{FactionId, MapGrid, Terrain, TileOverlay, accent_color};
 use crate::sim::army::{
     ArmyOrder, ArmyStance, NationState, can_split_army, is_army_actively_reinforcing,
     reinforce_speed_mult,
 };
 use crate::sim::ecs::UnitPools;
+use crate::sim::effects::{StatusKind, format_terrain_effects};
 use crate::ui::icons::{IconAtlas, IconId};
-use crate::ui::selection::{HudCommand, compute_army_breakdown};
+use crate::ui::selection::{
+    HudCommand, compute_army_breakdown, compute_army_terrain_summary,
+};
 
-fn format_order_summary(order: ArmyOrder, banner_region: u16) -> String {
+fn format_order_summary(order: ArmyOrder, physical_region: u16, embarked: bool) -> String {
     match order {
         ArmyOrder::Region(rid) => {
-            if rid == banner_region {
+            if embarked {
+                format!("Sailing to R{}", rid)
+            } else if rid == physical_region {
                 format!("Holding R{}", rid)
             } else {
                 format!("Marching to R{}", rid)
@@ -86,6 +91,65 @@ fn draw_badge(
         TextAlign::Center,
         Some(fonts),
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_terrain_pills(
+    map: &MapGrid,
+    pools: &UnitPools,
+    faction: FactionId,
+    army_idx: usize,
+    mut pill_x: f32,
+    y: f32,
+    h: f32,
+    max_right: f32,
+    ui: &UiScale,
+    input: UiInput,
+    fonts: &FontRegistry,
+    tooltip: &mut Tooltip,
+) {
+    let summary = compute_army_terrain_summary(map, pools, faction, army_idx);
+    let forest_fx = format_terrain_effects(Terrain::Forest, None, TERRAIN_EFFECT_SCALE);
+    let hills_fx = format_terrain_effects(Terrain::Hills, None, TERRAIN_EFFECT_SCALE);
+    let road_fx =
+        format_terrain_effects(Terrain::Plains, Some(TileOverlay::Road), TERRAIN_EFFECT_SCALE);
+
+    let candidates = [
+        (
+            summary.forest,
+            "Forest",
+            Color::from_rgba(128, 212, 136, 255),
+            forest_fx,
+        ),
+        (
+            summary.hills,
+            "Hills",
+            Color::from_rgba(228, 198, 124, 255),
+            hills_fx,
+        ),
+        (
+            summary.road,
+            "Road",
+            Color::from_rgba(210, 178, 136, 255),
+            road_fx,
+        ),
+    ];
+
+    for (count, label, col, effects) in candidates {
+        if count == 0 || effects.is_empty() {
+            continue;
+        }
+        let pw = fonts.measure_text(label, ui.font(10.5)).width + ui.px(12.0);
+        if pill_x + pw > max_right {
+            break;
+        }
+        let p_rect = Rect::new(pill_x, y, pw, h);
+        draw_badge(p_rect, label, ui.font(10.5), col, col, None, None, fonts);
+        if p_rect.contains(input.mouse_pos) {
+            tooltip.show(format!("{label} ({count} soldiers): {effects}."), input);
+        }
+        pill_x += pw + ui.px(5.0);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -261,29 +325,32 @@ pub fn draw_friendly_army_panel(
             Color::from_rgba(92, 224, 132, 255)
         };
         (label, color, None)
-    } else if !army.banner_supplied || army.is_starving() {
-        if army.is_starving() || (!army.banner_supplied && army.supply_reserve_sec <= 0.0) {
-            (
-                "STARVING".to_string(),
-                Color::from_rgba(255, 92, 82, 255),
-                Some(IconId::Cutoff),
-            )
-        } else {
-            (
-                format!("CUT OFF ({:.0}s)", army.supply_reserve_sec.ceil()),
-                Color::from_rgba(255, 130, 72, 255),
-                Some(IconId::Cutoff),
-            )
-        }
-    } else if !army.supplied {
+    } else if army.is_starving() {
+        (
+            "STARVING".to_string(),
+            Color::from_rgba(255, 92, 82, 255),
+            Some(IconId::Cutoff),
+        )
+    } else if army.is_mostly_embarked() {
+        (
+            "AT SEA".to_string(),
+            Color::from_rgba(116, 212, 245, 255),
+            None,
+        )
+    } else if army.is_cut_off() {
         (
             format!("CUT OFF ({:.0}s)", army.supply_reserve_sec.ceil()),
             Color::from_rgba(255, 130, 72, 255),
             Some(IconId::Cutoff),
         )
     } else if !army.can_reinforce() {
+        let label = if army.physical_region != army.banner_region {
+            "Supplied (Marching)".to_string()
+        } else {
+            "Supplied (Hostile)".to_string()
+        };
         (
-            "Supplied (Hostile)".to_string(),
+            label,
             Color::from_rgba(148, 210, 178, 255),
             None,
         )
@@ -313,7 +380,7 @@ pub fn draw_friendly_army_panel(
         fonts,
     );
     if sup_rect.contains(input.mouse_pos) {
-        let straggler_note = if army.starving_soldiers > 0 && army.banner_supplied {
+        let straggler_note = if army.starving_soldiers > 0 && !army.is_starving() {
             format!(
                 "\nNote: {} distant stragglers are starving out of supply.",
                 army.starving_soldiers
@@ -344,19 +411,39 @@ pub fn draw_friendly_army_panel(
                 notes.join(" + "),
                 straggler_note
             )
-        } else if !army.banner_supplied || army.is_starving() {
-            if army.is_starving() || (!army.banner_supplied && army.supply_reserve_sec <= 0.0) {
-                "Starving: Supply reserve exhausted (-40% combat, -25% speed, -75% siege, taking HP attrition).\nReconnect to Capital/Port supply or pull Banner back to owned land.".to_string()
-            } else {
-                "Cut Off: Out of Capital/Port supply (-25% combat, -50% siege, no reinforcements).\nReconnect before supply reserve runs out to avoid starvation attrition.".to_string()
-            }
-        } else if !army.supplied {
-            "Cut Off: Soldiers out of Capital/Port supply (-25% combat, -50% siege).\nPull units back into 1-hop supply before reserve runs out.".to_string()
-        } else if !army.can_reinforce() {
+        } else if army.is_starving() {
             format!(
-                "Supplied (Hostile Territory): 1-hop offensive supply keeps soldiers at 100% combat strength.\nCapture this province or step back to owned supplied land to reinforce.{}",
-                straggler_note
+                "Starving: Supply reserve exhausted ({}).\nReconnect to Capital/Port supply or pull Banner back to owned land.",
+                StatusKind::Starving.spec().format_effects()
             )
+        } else if army.is_mostly_embarked() {
+            let effects = StatusKind::Embarked.spec().format_effects();
+            let effects_str = if effects.is_empty() {
+                "transport boats at sea".to_string()
+            } else {
+                effects
+            };
+            format!(
+                "At Sea: Embarked crossing water ({}, {:.0}s supply reserve remaining).\nLand on shore or capture a coastal province to build a Port.{}",
+                effects_str, army.supply_reserve_sec, straggler_note
+            )
+        } else if army.is_cut_off() {
+            format!(
+                "Cut Off: Out of Capital/Port supply ({}, no reinforcements).\nReconnect before supply reserve runs out to avoid starvation attrition.",
+                StatusKind::CutOff.spec().format_effects()
+            )
+        } else if !army.can_reinforce() {
+            if army.physical_region != army.banner_region {
+                format!(
+                    "Supplied (Marching): Troops at R{} are in supply while marching toward R{}.\nField reinforcements resume when Banner stands on owned supplied land.{}",
+                    army.physical_region, army.banner_region, straggler_note
+                )
+            } else {
+                format!(
+                    "Supplied (Hostile Territory): 1-hop offensive supply keeps soldiers at 100% combat strength.\nCapture this province or step back to owned supplied land to reinforce.{}",
+                    straggler_note
+                )
+            }
         } else {
             format!(
                 "Supplied ({}): Reinforcements paused by Card Cap, Pop Cap, Gold, or Build Queue.{}",
@@ -366,7 +453,11 @@ pub fn draw_friendly_army_panel(
         tooltip.show(tip, input);
     }
 
-    let order_text = format_order_summary(army.order, army.banner_region);
+    let order_text = format_order_summary(
+        army.order,
+        army.physical_region,
+        army.is_mostly_embarked(),
+    );
     let order_x = sup_x + sup_w + ui.px(10.0);
     let order_w = (inner_x + inner_w - order_x).max(ui.px(70.0));
     draw_ui_text_in_rect(
@@ -378,17 +469,73 @@ pub fn draw_friendly_army_panel(
         Some(fonts),
     );
 
-    // Sub-row: Live unit breakdown.
+    // Sub-row: Live unit breakdown + compact active status pills.
     let sub_y = header_y + header_h + ui.px(2.0);
     let sub_h = ui.px(16.0);
     let breakdown = format_breakdown_text(map, pools, player.faction, army_idx);
+    let breakdown_w = fonts.measure_text(&breakdown, ui.font(11.5)).width + ui.px(8.0);
     draw_ui_text_in_rect(
         &breakdown,
-        Rect::new(inner_x, sub_y, inner_w, sub_h),
+        Rect::new(inner_x, sub_y, breakdown_w.min(inner_w), sub_h),
         ui.font(11.5),
         theme.text_muted,
         TextAlign::Left,
         Some(fonts),
+    );
+    let mut pill_x = inner_x + breakdown_w + ui.px(6.0);
+    if army.disembarking_soldiers > 0 {
+        let label = "Disembarking";
+        let pw = fonts.measure_text(label, ui.font(10.5)).width + ui.px(12.0);
+        if pill_x + pw <= inner_x + inner_w {
+            let p_rect = Rect::new(pill_x, sub_y, pw, sub_h);
+            let p_col = Color::from_rgba(120, 215, 245, 255);
+            draw_badge(p_rect, label, ui.font(10.5), p_col, p_col, None, None, fonts);
+            if p_rect.contains(input.mouse_pos) {
+                tooltip.show(
+                    format!(
+                        "Disembarking ({} soldiers): {}.",
+                        army.disembarking_soldiers,
+                        StatusKind::Disembarking.spec().format_effects()
+                    ),
+                    input,
+                );
+            }
+            pill_x += pw + ui.px(5.0);
+        }
+    }
+    if army.starving_soldiers > 0 && !army.is_starving() {
+        let label = "Stragglers Starving";
+        let pw = fonts.measure_text(label, ui.font(10.5)).width + ui.px(12.0);
+        if pill_x + pw <= inner_x + inner_w {
+            let p_rect = Rect::new(pill_x, sub_y, pw, sub_h);
+            let p_col = Color::from_rgba(255, 92, 82, 255);
+            draw_badge(p_rect, label, ui.font(10.5), p_col, p_col, None, None, fonts);
+            if p_rect.contains(input.mouse_pos) {
+                tooltip.show(
+                    format!(
+                        "{} distant stragglers are starving out of supply ({}).",
+                        army.starving_soldiers,
+                        StatusKind::Starving.spec().format_effects()
+                    ),
+                    input,
+                );
+            }
+            pill_x += pw + ui.px(5.0);
+        }
+    }
+    draw_terrain_pills(
+        map,
+        pools,
+        player.faction,
+        army_idx,
+        pill_x,
+        sub_y,
+        sub_h,
+        inner_x + inner_w,
+        ui,
+        input,
+        fonts,
+        tooltip,
     );
 
     // Body row: Left = horizontal Unit Card strip, Right = Split/Merge + Stance + Cancel.
@@ -410,15 +557,20 @@ pub fn draw_friendly_army_panel(
         } else {
             0.0
         };
-        let (bar_col, card_border) = if !army.banner_supplied || army.is_starving() {
+        let (bar_col, card_border) = if army.is_starving() {
             (
                 Color::from_rgba(235, 92, 82, 255),
                 Color::from_rgba(195, 86, 76, 220),
             )
-        } else if !army.supplied {
+        } else if army.is_cut_off() {
             (
                 Color::from_rgba(245, 148, 76, 255),
                 Color::from_rgba(210, 128, 70, 220),
+            )
+        } else if army.is_mostly_embarked() {
+            (
+                Color::from_rgba(116, 212, 245, 255),
+                Color::from_rgba(92, 178, 210, 220),
             )
         } else if actively_reinforcing {
             (
@@ -787,10 +939,12 @@ pub fn draw_enemy_army_panel(
         Some(fonts),
     );
 
-    let (sup_label, sup_color, sup_icon) = if army.supplied {
-        ("Supplied", Color::from_rgba(92, 208, 132, 255), None)
-    } else if army.is_starving() {
+    let (sup_label, sup_color, sup_icon) = if army.is_starving() {
         ("Starving", Color::from_rgba(255, 92, 82, 255), Some(IconId::Cutoff))
+    } else if army.is_mostly_embarked() {
+        ("At Sea", Color::from_rgba(116, 212, 245, 255), None)
+    } else if army.supplied {
+        ("Supplied", Color::from_rgba(92, 208, 132, 255), None)
     } else {
         ("Cut Off", Color::from_rgba(255, 130, 72, 255), Some(IconId::Cutoff))
     };
@@ -825,7 +979,11 @@ pub fn draw_enemy_army_panel(
         (
             format!(
                 "Order: {}   |   Banner R{}",
-                format_order_summary(army.order, army.banner_region),
+                format_order_summary(
+                    army.order,
+                    army.physical_region,
+                    army.is_mostly_embarked(),
+                ),
                 army.banner_region
             ),
             theme.text,
@@ -869,5 +1027,19 @@ pub fn draw_enemy_army_panel(
         theme.text_muted,
         TextAlign::Right,
         Some(fonts),
+    );
+    draw_terrain_pills(
+        map,
+        pools,
+        enemy.faction,
+        army_idx,
+        inner_x,
+        bot_y + ui.px(24.0),
+        ui.px(16.0),
+        inner_x + inner_w,
+        ui,
+        input,
+        fonts,
+        tooltip,
     );
 }

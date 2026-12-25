@@ -5,20 +5,17 @@ use crate::balance::{
     CHASE_ORIGIN_LEASH, HOLD_DEFEND_AGGRO_RADIUS, HOLD_DEFEND_LEASH_RADIUS,
     HOLD_MARCH_AGGRO_RADIUS, HOLD_MARCH_DROP_RADIUS, MANIPLE_FACING_TURN_RATE, MAX_CHASE_DISTANCE,
     MELEE_DISENGAGE_RANGE_MULT, SEPARATION_DIAMETER, SEPARATION_PUSH_STRENGTH,
-    STARVING_DAMAGE_MULTIPLIER, STARVING_MOVE_SPEED_MULT, TARGET_ACQUIRE_STRIDE_TICKS,
-    UNSUPPLIED_DAMAGE_MULTIPLIER,
+    TARGET_ACQUIRE_STRIDE_TICKS,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::grid::{MapGrid, Terrain};
-use crate::map::types_terrain::{
-    DISEMBARK_DAMAGE_DEALT_MULT, DISEMBARK_DAMAGE_TAKEN_MULT, DISEMBARK_MOVE_SPEED_MULT,
-};
 use crate::sim::army::{ArmyOrder, ArmyStance, NationState};
 use crate::sim::combat::{CombatWorld, PendingDamage};
 use crate::sim::ecs::{
     ArmyLink, CombatState, SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE,
     SOLDIER_ATTACK_RANGE, SOLDIER_MOVE_SPEED, UnitPools,
 };
+use crate::sim::effects::{UnitTraits, resolve_unit_modifiers};
 
 pub(crate) fn is_passable_world(map: &MapGrid, pos: Vec2) -> bool {
     match map.world_to_cell(pos) {
@@ -111,9 +108,6 @@ pub fn step_micro_ai(
             } else {
                 (pos, Vec2::ZERO, false, false, ArmyStance::Hold)
             };
-        let unit_supplied = pools.is_unit_supplied(id);
-        let unit_starving = pools.is_unit_starving(id);
-
         // Drop invalid, dead, cliff-blocked, or out-of-stance-leash targets.
         match state {
             CombatState::Engaging(t) | CombatState::Fighting(t) => {
@@ -237,23 +231,21 @@ pub fn step_micro_ai(
         }
 
         // 3-state Micro AI steering and attack logic.
-        let (unit_terrain, unit_props) = map
+        let (unit_terrain, unit_overlay) = map
             .world_to_cell(pos)
             .map(|(cx, cy)| {
                 let c = map.cell(cx, cy);
-                (c.terrain, c.props())
+                (c.terrain, c.overlay)
             })
-            .unwrap_or_else(|| (Terrain::Plains, Terrain::Plains.props()));
-        let unit_on_water = unit_terrain.is_water();
-        let unit_disembarking = !unit_on_water && pools.disembark_debuff.get(id).is_some();
+            .unwrap_or((Terrain::Plains, None));
+        let unit_mods = resolve_unit_modifiers(
+            unit_terrain,
+            unit_overlay,
+            UnitTraits::default(),
+            pools.statuses.get(id),
+        );
         let mut desired_vel = Vec2::ZERO;
-        let mut speed = SOLDIER_MOVE_SPEED * unit_props.move_speed_mult;
-        if unit_disembarking {
-            speed *= DISEMBARK_MOVE_SPEED_MULT;
-        }
-        if unit_starving {
-            speed *= STARVING_MOVE_SPEED_MULT;
-        }
+        let speed = SOLDIER_MOVE_SPEED * unit_mods.move_speed_mult;
         let range = SOLDIER_ATTACK_RANGE;
 
         match state {
@@ -298,31 +290,24 @@ pub fn step_micro_ai(
                         pools.engage_origins.insert(id, pos);
                         pools.engage_timers.insert(id, 0.0);
                     } else if atk_timer <= 0.0 {
-                        let (target_terrain, target_props) = map
+                        let (target_terrain, target_overlay) = map
                             .world_to_cell(tpos)
                             .map(|(cx, cy)| {
                                 let c = map.cell(cx, cy);
-                                (c.terrain, c.props())
+                                (c.terrain, c.overlay)
                             })
-                            .unwrap_or_else(|| (Terrain::Plains, Terrain::Plains.props()));
-                        let target_disembarking = !target_terrain.is_water()
-                            && pools.disembark_debuff.get(target).is_some();
+                            .unwrap_or((Terrain::Plains, None));
+                        let target_mods = resolve_unit_modifiers(
+                            target_terrain,
+                            target_overlay,
+                            UnitTraits::default(),
+                            pools.statuses.get(target),
+                        );
                         let strength = pools.alive_soldiers(id).max(1) as f32;
-                        let mut dmg = SOLDIER_ATTACK_DAMAGE
+                        let dmg = SOLDIER_ATTACK_DAMAGE
                             * strength
-                            * unit_props.damage_dealt_mult
-                            * target_props.damage_taken_mult;
-                        if unit_disembarking {
-                            dmg *= DISEMBARK_DAMAGE_DEALT_MULT;
-                        }
-                        if target_disembarking {
-                            dmg *= DISEMBARK_DAMAGE_TAKEN_MULT;
-                        }
-                        if unit_starving {
-                            dmg *= STARVING_DAMAGE_MULTIPLIER;
-                        } else if !unit_supplied {
-                            dmg *= UNSUPPLIED_DAMAGE_MULTIPLIER;
-                        }
+                            * unit_mods.damage_dealt_mult
+                            * target_mods.damage_taken_mult;
                         combat.pending_damage.push(PendingDamage {
                             target,
                             amount: dmg,

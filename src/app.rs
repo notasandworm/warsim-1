@@ -1,5 +1,6 @@
 use coffeebean::toolkit::prelude::*;
 
+use crate::map::stamps::TerrainStampAtlas;
 use crate::sim::events::GameEvent;
 use crate::ui::icons::IconAtlas;
 
@@ -66,6 +67,7 @@ pub struct GameCtx {
     pub fonts: FontRegistry,
     pub theme: UiTheme,
     pub icons: Option<IconAtlas>,
+    pub terrain_stamps: Option<TerrainStampAtlas>,
     pub camera: PanZoomCamera,
     pub fullscreen: bool,
 }
@@ -99,6 +101,7 @@ impl GameCtx {
             fonts,
             theme: UiTheme::obsidian(),
             icons: Some(IconAtlas::load_embedded()),
+            terrain_stamps: Some(TerrainStampAtlas::load_embedded()),
             camera,
             fullscreen: false,
         }
@@ -116,6 +119,7 @@ impl GameCtx {
             fonts: FontRegistry::new(),
             theme: UiTheme::obsidian(),
             icons: None,
+            terrain_stamps: None,
             camera,
             fullscreen: false,
         }

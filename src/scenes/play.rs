@@ -745,6 +745,8 @@ impl Scene<GameCtx> for PlayScene {
 
         clear_background(Color::from_rgba(22, 24, 28, 255));
         self.renderer.draw(&self.map);
+        self.renderer
+            .draw_terrain_stamps(ctx.camera.zoom, ctx.terrain_stamps.as_ref());
         MapRenderer::draw_structures(
             &self.map,
             self.hovered_region,

@@ -3,10 +3,12 @@ use coffeebean::toolkit::prelude::{
 };
 
 use crate::map::grid::FactionId;
+use crate::sim::effects::{StatusKind, UnitStatuses};
 
 pub use crate::balance::{
-    SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE, SOLDIER_ATTACK_RANGE,
-    SOLDIER_COST, SOLDIER_MAX_HP, SOLDIER_MOVE_SPEED, SQUAD_SIZE, SUPPLY_RESERVE_MAX_SEC,
+    MANIPLE_CAPACITY, SOLDIER_AGGRO_RADIUS, SOLDIER_ATTACK_COOLDOWN, SOLDIER_ATTACK_DAMAGE,
+    SOLDIER_ATTACK_RANGE, SOLDIER_COST, SOLDIER_MAX_HP, SOLDIER_MOVE_SPEED,
+    SUPPLY_RESERVE_MAX_SEC, TRAIN_BATCH_SIZE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,9 +77,8 @@ pub struct UnitPools {
     pub army_links: SparseSet<ArmyLink>,
     pub attack_timers: SparseSet<f32>,
     pub hit_flashes: SparseSet<f32>,
-    /// Remaining seconds of post-landing disembark debuff.
-    /// Only inserted for units crossing water or recently landed on non-friendly-Port land.
-    pub disembark_debuff: SparseSet<f32>,
+    /// Active buffs and debuffs per entity (only inserted while at least one status is active).
+    pub statuses: SparseSet<UnitStatuses>,
     /// World position where an active `Engaging` chase began, used to bound detour distance.
     pub engage_origins: SparseSet<Vec2>,
     /// Elapsed seconds spent `Engaging` without reaching melee range.
@@ -102,7 +103,7 @@ impl UnitPools {
             army_links: SparseSet::new(),
             attack_timers: SparseSet::new(),
             hit_flashes: SparseSet::new(),
-            disembark_debuff: SparseSet::new(),
+            statuses: SparseSet::new(),
             engage_origins: SparseSet::new(),
             engage_timers: SparseSet::new(),
             unit_supplied: SparseSet::new(),
@@ -135,6 +136,72 @@ impl UnitPools {
         !self.is_unit_supplied(id) && self.unit_supply_reserve(id) <= 0.0
     }
 
+    #[inline]
+    pub fn has_status(&self, id: EntityId, kind: StatusKind) -> bool {
+        self.statuses.get(id).is_some_and(|st| st.has(kind))
+    }
+
+    #[inline]
+    pub fn is_unit_disembarking(&self, id: EntityId) -> bool {
+        self.statuses
+            .get(id)
+            .is_some_and(|st| !st.has(StatusKind::Embarked) && st.has(StatusKind::Disembarking))
+    }
+
+    pub fn set_condition_status(&mut self, id: EntityId, kind: StatusKind, active: bool) {
+        if active {
+            if let Some(st) = self.statuses.get_mut(id) {
+                st.set_condition(kind, true);
+            } else {
+                let mut st = UnitStatuses::default();
+                st.set_condition(kind, true);
+                self.statuses.insert(id, st);
+            }
+        } else if let Some(st) = self.statuses.get_mut(id) {
+            st.set_condition(kind, false);
+            if st.is_empty() {
+                self.statuses.remove(id);
+            }
+        }
+    }
+
+    pub fn set_timed_status(&mut self, id: EntityId, kind: StatusKind, duration_sec: f32) {
+        if duration_sec <= 0.0 {
+            self.clear_status(id, kind);
+            return;
+        }
+        if let Some(st) = self.statuses.get_mut(id) {
+            st.set_timed(kind, duration_sec);
+        } else {
+            let mut st = UnitStatuses::default();
+            st.set_timed(kind, duration_sec);
+            self.statuses.insert(id, st);
+        }
+    }
+
+    pub fn clear_status(&mut self, id: EntityId, kind: StatusKind) {
+        if let Some(st) = self.statuses.get_mut(id) {
+            st.clear(kind);
+            if st.is_empty() {
+                self.statuses.remove(id);
+            }
+        }
+    }
+
+    pub fn merge_statuses_into(&mut self, dst: EntityId, src: EntityId) {
+        let Some(src_statuses) = self.statuses.get(src).copied() else {
+            return;
+        };
+        if src_statuses.is_empty() {
+            return;
+        }
+        if let Some(dst_statuses) = self.statuses.get_mut(dst) {
+            dst_statuses.merge_with(&src_statuses);
+        } else {
+            self.statuses.insert(dst, src_statuses);
+        }
+    }
+
     /// Spawns a Roman Maniple simulation entity representing `soldiers` individual soldiers.
     pub fn spawn_maniple(
         &mut self,
@@ -144,7 +211,7 @@ impl UnitPools {
         soldiers: u16,
     ) -> EntityId {
         let soldiers = soldiers.max(1);
-        let capacity = SQUAD_SIZE.max(soldiers);
+        let capacity = MANIPLE_CAPACITY.max(soldiers);
         let id = self.allocator.spawn();
         self.positions.insert(id, pos);
         self.velocities.insert(id, Vec2::ZERO);
@@ -203,7 +270,7 @@ impl UnitPools {
         let army_links = &mut self.army_links;
         let attack_timers = &mut self.attack_timers;
         let hit_flashes = &mut self.hit_flashes;
-        let disembark_debuff = &mut self.disembark_debuff;
+        let statuses = &mut self.statuses;
         let engage_origins = &mut self.engage_origins;
         let engage_timers = &mut self.engage_timers;
         let unit_supplied = &mut self.unit_supplied;
@@ -219,7 +286,7 @@ impl UnitPools {
             army_links.remove(id);
             attack_timers.remove(id);
             hit_flashes.remove(id);
-            disembark_debuff.remove(id);
+            statuses.remove(id);
             engage_origins.remove(id);
             engage_timers.remove(id);
             unit_supplied.remove(id);
@@ -239,7 +306,7 @@ impl UnitPools {
         assert_no_leaks(&self.allocator, &self.army_links, "army_links");
         assert_no_leaks(&self.allocator, &self.attack_timers, "attack_timers");
         assert_no_leaks(&self.allocator, &self.hit_flashes, "hit_flashes");
-        assert_no_leaks(&self.allocator, &self.disembark_debuff, "disembark_debuff");
+        assert_no_leaks(&self.allocator, &self.statuses, "statuses");
         assert_no_leaks(&self.allocator, &self.engage_origins, "engage_origins");
         assert_no_leaks(&self.allocator, &self.engage_timers, "engage_timers");
         assert_no_leaks(&self.allocator, &self.unit_supplied, "unit_supplied");

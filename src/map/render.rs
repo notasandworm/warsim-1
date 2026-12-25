@@ -1,15 +1,25 @@
+use std::collections::VecDeque;
+use std::f32::consts::FRAC_PI_2;
+
 use coffeebean::toolkit::prelude::*;
 
 use crate::map::grid::{
     CELL_SIZE, FactionId, MapGrid, RegionId, RegionKind, Terrain, TileOverlay, accent_color,
     territory_color,
 };
+use crate::map::stamps::{StampId, TerrainStampAtlas};
 use crate::ui::icons::{IconAtlas, IconId};
 
-const RIVER_COLOR: Color = Color {
-    r: 0.24,
-    g: 0.36,
-    b: 0.46,
+const RIVER_CORE_COLOR: Color = Color {
+    r: 0.26,
+    g: 0.52,
+    b: 0.68,
+    a: 1.0,
+};
+const RIVER_BANK_COLOR: Color = Color {
+    r: 0.14,
+    g: 0.28,
+    b: 0.40,
     a: 1.0,
 };
 const WATER_FOAM_COLOR: Color = Color {
@@ -42,16 +52,34 @@ const COASTLINE_EDGE_COLOR: Color = Color {
     b: 0.14,
     a: 1.0,
 };
-const CLIFF_COLOR: Color = Color {
-    r: 0.22,
-    g: 0.20,
-    b: 0.19,
+const CLIFF_HIGHLIGHT_COLOR: Color = Color {
+    r: 0.62,
+    g: 0.56,
+    b: 0.48,
+    a: 1.0,
+};
+const CLIFF_CORE_COLOR: Color = Color {
+    r: 0.36,
+    g: 0.32,
+    b: 0.28,
+    a: 1.0,
+};
+const CLIFF_SHADOW_COLOR: Color = Color {
+    r: 0.12,
+    g: 0.10,
+    b: 0.09,
     a: 1.0,
 };
 const BRIDGE_COLOR: Color = Color {
-    r: 0.54,
-    g: 0.45,
-    b: 0.34,
+    r: 0.68,
+    g: 0.56,
+    b: 0.40,
+    a: 1.0,
+};
+const BRIDGE_PARAPET_COLOR: Color = Color {
+    r: 0.24,
+    g: 0.19,
+    b: 0.14,
     a: 1.0,
 };
 const FOREST_TINT: Color = Color {
@@ -96,6 +124,24 @@ struct CaptureFlood {
     new_owner: FactionId,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum StampKind {
+    Hills,
+    Forest,
+    Bridge,
+    Cliff,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MapStamp {
+    stamp: StampId,
+    pos: Vec2,
+    size: Vec2,
+    rotation: f32,
+    flip_x: bool,
+    kind: StampKind,
+}
+
 pub struct MapRenderer {
     pub image: Image,
     texture: Option<Texture2D>,
@@ -104,6 +150,7 @@ pub struct MapRenderer {
     region_border_mask: Vec<bool>,
     coastline_mask: Vec<bool>,
     region_cells: Vec<Vec<(usize, usize)>>,
+    stamps: Vec<MapStamp>,
 }
 
 impl MapRenderer {
@@ -143,6 +190,8 @@ impl MapRenderer {
             }
         }
 
+        let stamps = build_terrain_stamps(map);
+
         let mut renderer = Self {
             image,
             texture: None,
@@ -151,6 +200,7 @@ impl MapRenderer {
             region_border_mask,
             coastline_mask,
             region_cells,
+            stamps,
         };
         renderer.rebuild_full(map);
         renderer
@@ -305,7 +355,21 @@ impl MapRenderer {
         let idx = map.idx(x, y);
         let cell = &map.cells[idx];
         if cell.overlay == Some(TileOverlay::Bridge) {
-            return BRIDGE_COLOR;
+            let borders_river = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)]
+                .iter()
+                .any(|&(dx, dy)| {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    map.in_bounds(nx, ny) && {
+                        let nc = map.cell(nx as usize, ny as usize);
+                        nc.terrain == Terrain::River && nc.overlay != Some(TileOverlay::Bridge)
+                    }
+                });
+            return if borders_river {
+                BRIDGE_PARAPET_COLOR
+            } else {
+                BRIDGE_COLOR
+            };
         }
         match cell.terrain {
             Terrain::ShallowWater | Terrain::DeepWater => {
@@ -322,8 +386,41 @@ impl MapRenderer {
                 }
                 water
             }
-            Terrain::River => RIVER_COLOR,
-            Terrain::Cliff => CLIFF_COLOR,
+            Terrain::River => {
+                let borders_land = [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)]
+                    .iter()
+                    .any(|&(dx, dy)| {
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        map.in_bounds(nx, ny) && {
+                            let t = map.cell(nx as usize, ny as usize).terrain;
+                            t != Terrain::River && !t.is_water()
+                        }
+                    });
+                if borders_land {
+                    RIVER_BANK_COLOR
+                } else if (x + y * 2).is_multiple_of(7) {
+                    lerp_color(RIVER_CORE_COLOR, WATER_FOAM_COLOR, 0.25)
+                } else {
+                    RIVER_CORE_COLOR
+                }
+            }
+            Terrain::Cliff => {
+                let lit_nw = (x > 0 && map.cell(x - 1, y).terrain != Terrain::Cliff)
+                    || (y > 0 && map.cell(x, y - 1).terrain != Terrain::Cliff);
+                let shadow_se = (x + 1 < map.width
+                    && map.cell(x + 1, y).terrain != Terrain::Cliff)
+                    || (y + 1 < map.height && map.cell(x, y + 1).terrain != Terrain::Cliff);
+                if lit_nw && !shadow_se {
+                    CLIFF_HIGHLIGHT_COLOR
+                } else if shadow_se && !lit_nw {
+                    CLIFF_SHADOW_COLOR
+                } else if lit_nw {
+                    lerp_color(CLIFF_CORE_COLOR, CLIFF_HIGHLIGHT_COLOR, 0.65)
+                } else {
+                    CLIFF_CORE_COLOR
+                }
+            }
             Terrain::Plains | Terrain::Forest | Terrain::Hills => {
                 let Some(rid) = cell.region_id else {
                     return WATER_SHALLOW_COLOR;
@@ -344,27 +441,27 @@ impl MapRenderer {
                     territory_color(region.owner, region.supplied)
                 };
 
-                // Subtle prototype terrain tints blended with territory ownership color.
+                // Soft ground wash so territory ownership reads clearly beneath cartographic stamps.
                 match cell.terrain {
                     Terrain::Forest => {
                         let t = if (x * 7 + y * 13).is_multiple_of(5) {
-                            0.34
+                            0.20
                         } else {
-                            0.22
+                            0.14
                         };
                         color = lerp_color(color, FOREST_TINT, t);
                     }
                     Terrain::Hills => {
                         let t = if (x + y * 2).is_multiple_of(4) {
-                            0.34
+                            0.21
                         } else {
-                            0.22
+                            0.15
                         };
                         color = lerp_color(color, HILLS_TINT, t);
                         if y + 1 < map.height && map.cell(x, y + 1).terrain != Terrain::Hills {
-                            color.r *= 0.84;
-                            color.g *= 0.84;
-                            color.b *= 0.84;
+                            color.r *= 0.88;
+                            color.g *= 0.88;
+                            color.b *= 0.88;
                         }
                     }
                     _ => {}
@@ -382,6 +479,15 @@ impl MapRenderer {
 
                 if is_coastline {
                     color = lerp_color(color, COASTLINE_EDGE_COLOR, 0.65);
+                }
+
+                // Directional drop shadow cast SE from adjacent Cliffs.
+                let cliff_cast = (x > 0 && map.cell(x - 1, y).terrain == Terrain::Cliff)
+                    || (y > 0 && map.cell(x, y - 1).terrain == Terrain::Cliff);
+                if cliff_cast {
+                    color.r *= 0.80;
+                    color.g *= 0.80;
+                    color.b *= 0.80;
                 }
 
                 color
@@ -415,6 +521,29 @@ impl MapRenderer {
                     )),
                     ..Default::default()
                 },
+            );
+        }
+    }
+
+    /// Draws precomputed cartographic Forest, Hills, Bridge, and Cliff ink stamps above the
+    /// base map texture and beneath Strongholds and units.
+    pub fn draw_terrain_stamps(&self, zoom: f32, atlas: Option<&TerrainStampAtlas>) {
+        let Some(atlas) = atlas else {
+            return;
+        };
+        let detail_alpha = ((zoom - 0.25) / 0.40).clamp(0.45, 0.88);
+        for s in &self.stamps {
+            let alpha = match s.kind {
+                StampKind::Hills | StampKind::Forest => detail_alpha,
+                StampKind::Bridge | StampKind::Cliff => 0.96,
+            };
+            atlas.draw_centered_rotated(
+                s.stamp,
+                s.pos,
+                s.size,
+                s.rotation,
+                s.flip_x,
+                Color::new(1.0, 1.0, 1.0, alpha),
             );
         }
     }
@@ -706,6 +835,286 @@ impl MapRenderer {
     }
 }
 
+#[inline]
+fn cell_hash(x: usize, y: usize, salt: u64) -> u64 {
+    let mut z = ((x as u64) << 32) ^ (y as u64) ^ salt;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+#[inline]
+fn hash_unit_f32(h: u64) -> f32 {
+    ((h & 0xffff) as f32) / 65535.0
+}
+
+fn near_any_stronghold(map: &MapGrid, x: usize, y: usize, min_dist_cells: f32) -> bool {
+    let max_d2 = min_dist_cells * min_dist_cells;
+    let fx = x as f32;
+    let fy = y as f32;
+    map.regions.iter().any(|r| {
+        let dx = fx - r.center_cell.0 as f32;
+        let dy = fy - r.center_cell.1 as f32;
+        dx * dx + dy * dy <= max_d2
+    })
+}
+
+struct StampLayerSpec {
+    min_dist_cells: f32,
+    kind: StampKind,
+    variants: [StampId; 3],
+    base_size: f32,
+    size_jitter: f32,
+    salt: u64,
+}
+
+fn place_spaced_stamps<F>(
+    map: &MapGrid,
+    spec: StampLayerSpec,
+    out: &mut Vec<MapStamp>,
+    eligible: F,
+) where
+    F: Fn(usize, usize) -> bool,
+{
+    let w = map.width;
+    let h = map.height;
+    let min_d2 = spec.min_dist_cells * spec.min_dist_cells;
+    let check_r = spec.min_dist_cells.ceil() as i32;
+    let mut occupied = vec![false; w * h];
+
+    // Two-pass order: try cells with hashed priority so placement looks organic rather than scanline-gridded.
+    let mut candidates: Vec<(u64, usize, usize)> = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            if eligible(x, y) {
+                candidates.push((cell_hash(x, y, spec.salt), x, y));
+            }
+        }
+    }
+    candidates.sort_unstable_by_key(|c| c.0);
+
+    for (hash, x, y) in candidates {
+        let mut blocked = false;
+        'scan: for dy in -check_r..=check_r {
+            for dx in -check_r..=check_r {
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if !map.in_bounds(nx, ny) {
+                    continue;
+                }
+                if (dx * dx + dy * dy) as f32 <= min_d2 && occupied[map.idx(nx as usize, ny as usize)]
+                {
+                    blocked = true;
+                    break 'scan;
+                }
+            }
+        }
+        if blocked {
+            continue;
+        }
+        occupied[map.idx(x, y)] = true;
+
+        let variant = spec.variants[(hash % 3) as usize];
+        let jx = (hash_unit_f32(hash >> 8) - 0.5) * 0.45 * CELL_SIZE;
+        let jy = (hash_unit_f32(hash >> 24) - 0.5) * 0.45 * CELL_SIZE;
+        let sz = spec.base_size + hash_unit_f32(hash >> 40) * spec.size_jitter;
+        let flip_x = ((hash >> 56) & 1) == 1;
+        out.push(MapStamp {
+            stamp: variant,
+            pos: vec2(
+                (x as f32 + 0.5) * CELL_SIZE + jx,
+                (y as f32 + 0.5) * CELL_SIZE + jy,
+            ),
+            size: vec2(sz, sz),
+            rotation: 0.0,
+            flip_x,
+            kind: spec.kind,
+        });
+    }
+}
+
+fn build_bridge_stamps(map: &MapGrid, out: &mut Vec<MapStamp>) {
+    let w = map.width;
+    let h = map.height;
+    let mut visited = vec![false; w * h];
+    let mut queue = VecDeque::new();
+
+    for sy in 0..h {
+        for sx in 0..w {
+            let sidx = map.idx(sx, sy);
+            if visited[sidx] || map.cells[sidx].overlay != Some(TileOverlay::Bridge) {
+                continue;
+            }
+            visited[sidx] = true;
+            queue.push_back((sx, sy));
+
+            let mut cluster: Vec<(usize, usize)> = Vec::new();
+            let mut min_x = sx;
+            let mut max_x = sx;
+            let mut min_y = sy;
+            let mut max_y = sy;
+
+            while let Some((x, y)) = queue.pop_front() {
+                cluster.push((x, y));
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        if !map.in_bounds(nx, ny) {
+                            continue;
+                        }
+                        let (ux, uy) = (nx as usize, ny as usize);
+                        let nidx = map.idx(ux, uy);
+                        if !visited[nidx] && map.cells[nidx].overlay == Some(TileOverlay::Bridge) {
+                            visited[nidx] = true;
+                            queue.push_back((ux, uy));
+                        }
+                    }
+                }
+            }
+
+            if cluster.is_empty() {
+                continue;
+            }
+
+            let count = cluster.len() as f32;
+            let cx = cluster.iter().map(|&(x, _)| x as f32 + 0.5).sum::<f32>() / count;
+            let cy = cluster.iter().map(|&(_, y)| y as f32 + 0.5).sum::<f32>() / count;
+
+            // Collect nearby unbridged River/Cliff cells to find the barrier spine axis via 2D PCA.
+            let mut river_pts: Vec<(f32, f32)> = Vec::new();
+            let x0 = min_x.saturating_sub(3);
+            let x1 = (max_x + 3).min(w.saturating_sub(1));
+            let y0 = min_y.saturating_sub(3);
+            let y1 = (max_y + 3).min(h.saturating_sub(1));
+            for ry in y0..=y1 {
+                for rx in x0..=x1 {
+                    let c = map.cell(rx, ry);
+                    if matches!(c.terrain, Terrain::River | Terrain::Cliff)
+                        && c.overlay != Some(TileOverlay::Bridge)
+                    {
+                        river_pts.push((rx as f32 + 0.5, ry as f32 + 0.5));
+                    }
+                }
+            }
+
+            let rotation = if river_pts.len() >= 2 {
+                let n = river_pts.len() as f32;
+                let mx = river_pts.iter().map(|p| p.0).sum::<f32>() / n;
+                let my = river_pts.iter().map(|p| p.1).sum::<f32>() / n;
+                let (mut cxx, mut cyy, mut cxy) = (0.0f32, 0.0f32, 0.0f32);
+                for &(px, py) in &river_pts {
+                    let dx = px - mx;
+                    let dy = py - my;
+                    cxx += dx * dx;
+                    cyy += dy * dy;
+                    cxy += dx * dy;
+                }
+                if (cxx - cyy).abs() > 1e-4 || cxy.abs() > 1e-4 {
+                    let river_angle = 0.5 * (2.0 * cxy).atan2(cxx - cyy);
+                    river_angle + FRAC_PI_2
+                } else {
+                    0.0
+                }
+            } else {
+                // Fallback: assume elongated bridge cluster axis follows river.
+                let span_x = max_x - min_x;
+                let span_y = max_y - min_y;
+                if span_y >= span_x { 0.0 } else { FRAC_PI_2 }
+            };
+
+            out.push(MapStamp {
+                stamp: StampId::Bridge,
+                pos: vec2(cx * CELL_SIZE, cy * CELL_SIZE),
+                size: vec2(44.0, 48.0),
+                rotation,
+                flip_x: false,
+                kind: StampKind::Bridge,
+            });
+        }
+    }
+}
+
+fn build_terrain_stamps(map: &MapGrid) -> Vec<MapStamp> {
+    let mut stamps = Vec::new();
+
+    // Hills: gentle wide mounds, keeping clear of Strongholds and Roads/Bridges.
+    place_spaced_stamps(
+        map,
+        StampLayerSpec {
+            min_dist_cells: 4.2,
+            kind: StampKind::Hills,
+            variants: [StampId::Hills1, StampId::Hills2, StampId::Hills3],
+            base_size: 36.0,
+            size_jitter: 8.0,
+            salt: 0x4849_4C4C_5301,
+        },
+        &mut stamps,
+        |x, y| {
+            let c = map.cell(x, y);
+            c.terrain == Terrain::Hills
+                && c.overlay.is_none()
+                && !near_any_stronghold(map, x, y, 3.2)
+        },
+    );
+
+    // Forests: tree tufts, preferring interior forest cells when available.
+    place_spaced_stamps(
+        map,
+        StampLayerSpec {
+            min_dist_cells: 3.2,
+            kind: StampKind::Forest,
+            variants: [StampId::Forest1, StampId::Forest2, StampId::Forest3],
+            base_size: 30.0,
+            size_jitter: 7.0,
+            salt: 0x464F_5245_5354,
+        },
+        &mut stamps,
+        |x, y| {
+            let c = map.cell(x, y);
+            c.terrain == Terrain::Forest
+                && c.overlay.is_none()
+                && !near_any_stronghold(map, x, y, 3.2)
+        },
+    );
+
+    // Bridges: one oriented arch/plank stamp per connected bridge crossing.
+    build_bridge_stamps(map, &mut stamps);
+
+    // Cliffs: dense overlapping jagged mountain spine along Cliff borders.
+    place_spaced_stamps(
+        map,
+        StampLayerSpec {
+            min_dist_cells: 1.9,
+            kind: StampKind::Cliff,
+            variants: [StampId::Cliff1, StampId::Cliff2, StampId::Cliff3],
+            base_size: 36.0,
+            size_jitter: 10.0,
+            salt: 0x434C_4946_4633,
+        },
+        &mut stamps,
+        |x, y| {
+            let c = map.cell(x, y);
+            c.terrain == Terrain::Cliff && c.overlay != Some(TileOverlay::Bridge)
+        },
+    );
+
+    stamps.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| a.pos.y.total_cmp(&b.pos.y))
+    });
+    stamps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,5 +1225,125 @@ mod tests {
                 "reconnected outer region should restore full color even during active flood"
             );
         }
+    }
+
+    #[test]
+    fn test_renderer_builds_terrain_and_bridge_stamps_away_from_strongholds() {
+        let map = generate_map(1337);
+        let renderer = MapRenderer::new(&map);
+
+        let forest_count = renderer
+            .stamps
+            .iter()
+            .filter(|s| s.kind == StampKind::Forest)
+            .count();
+        let hills_count = renderer
+            .stamps
+            .iter()
+            .filter(|s| s.kind == StampKind::Hills)
+            .count();
+        let cliff_count = renderer
+            .stamps
+            .iter()
+            .filter(|s| s.kind == StampKind::Cliff)
+            .count();
+        let bridge_count = renderer
+            .stamps
+            .iter()
+            .filter(|s| s.kind == StampKind::Bridge)
+            .count();
+
+        assert!(forest_count > 0, "expected Forest stamps on generated map");
+        assert!(hills_count > 0, "expected Hills stamps on generated map");
+        assert!(cliff_count > 0, "expected Cliff stamps on generated map");
+        assert!(bridge_count > 0, "expected Bridge stamps on generated map");
+
+        for s in &renderer.stamps {
+            if matches!(s.kind, StampKind::Forest | StampKind::Hills) {
+                for r in &map.regions {
+                    assert!(
+                        s.pos.distance(r.center_world) >= CELL_SIZE * 2.5,
+                        "natural terrain stamp {:?} at {:?} overlaps stronghold R{} at {:?}",
+                        s.kind,
+                        s.pos,
+                        r.id,
+                        r.center_world
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_cliff_highlight_stands_out_from_region_border() {
+        let mut map = MapGrid::new(10, 6);
+        for y in 0..6 {
+            for x in 0..10 {
+                map.cell_mut(x, y).region_id = Some(if x < 5 { 0 } else { 1 });
+            }
+        }
+        // Create two test regions so territory_color resolves cleanly.
+        let r0_pos = map.cell_to_world_center(2, 2);
+        let r1_pos = map.cell_to_world_center(7, 2);
+        map.regions.push(crate::map::grid::Region {
+            id: 0,
+            center_cell: (2, 2),
+            center_world: r0_pos,
+            kind: RegionKind::Standard,
+            owner: None,
+            supplied: true,
+            road_supplied: false,
+            fort: false,
+            has_road: false,
+            stronghold_hp: 60.0,
+            stronghold_max_hp: 60.0,
+            mine_ramp: 0.0,
+            cell_count: 30,
+            landmass_id: 0,
+            is_coastal: false,
+            coastal_water_bodies: Vec::new(),
+            port: None,
+            connections: Vec::new(),
+        });
+        map.regions.push(crate::map::grid::Region {
+            id: 1,
+            center_cell: (7, 2),
+            center_world: r1_pos,
+            kind: RegionKind::Standard,
+            owner: None,
+            supplied: true,
+            road_supplied: false,
+            fort: false,
+            has_road: false,
+            stronghold_hp: 60.0,
+            stronghold_max_hp: 60.0,
+            mine_ramp: 0.0,
+            cell_count: 30,
+            landmass_id: 0,
+            is_coastal: false,
+            coastal_water_bodies: Vec::new(),
+            port: None,
+            connections: Vec::new(),
+        });
+
+        // Row y=1..=2 at x=5..=6 is a Cliff ridge; y=4 at x=4 is a normal darkened border.
+        for y in 1..=2 {
+            map.cell_mut(5, y).terrain = Terrain::Cliff;
+            map.cell_mut(6, y).terrain = Terrain::Cliff;
+        }
+        let renderer = MapRenderer::new(&map);
+        let cliff_nw_px = renderer.image.get_pixel(5, 1);
+        let cliff_se_px = renderer.image.get_pixel(6, 2);
+        let normal_border_px = renderer.image.get_pixel(4, 4);
+
+        let lum = |c: Color| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+        assert!(
+            lum(cliff_nw_px) - lum(cliff_se_px) > 0.30,
+            "expected strong lit-NW vs shaded-SE cliff ridge contrast"
+        );
+        assert!(
+            (lum(cliff_nw_px) - lum(normal_border_px)).abs() > 0.10,
+            "expected cliff ridge highlight to stand apart from normal darkened region borders"
+        );
     }
 }

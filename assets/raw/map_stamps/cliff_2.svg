@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Right Escarpment -->
+  <polygon points="50,108 84,32 120,108" fill="#DDD1B8" stroke="#1B140F" stroke-width="5.8" stroke-linejoin="round"/>
+  <polygon points="84,32 120,108 80,108 88,68" fill="#352B24"/>
+  <polyline points="84,32 78,62 86,86 80,108" fill="none" stroke="#1B140F" stroke-width="4" stroke-linejoin="round"/>
+
+  <!-- Left Tall Bluff -->
+  <polygon points="10,110 44,18 82,110" fill="#E5DAC2" stroke="#1B140F" stroke-width="6" stroke-linejoin="round"/>
+  <polygon points="44,18 82,110 44,110 52,62" fill="#352B24"/>
+  <polyline points="44,18 39,50 49,76 42,110" fill="none" stroke="#1B140F" stroke-width="4.5" stroke-linejoin="round"/>
+  <line x1="20" y1="92" x2="44" y2="26" stroke="#F4ECDA" stroke-width="3.5" stroke-linecap="round"/>
+
+  <!-- Rock hatch -->
+  <path d="M52 52 L64 66 M54 72 L70 90 M92 60 L106 76 M94 82 L108 98" stroke="#1B140F" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

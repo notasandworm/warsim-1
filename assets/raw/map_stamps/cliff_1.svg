@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Left Crag Peak -->
+  <polygon points="10,108 36,36 62,108" fill="#DDD1B8" stroke="#1B140F" stroke-width="5.5" stroke-linejoin="round"/>
+  <polygon points="36,36 48,74 36,108 62,108" fill="#352B24"/>
+
+  <!-- Right Crag Shoulder -->
+  <polygon points="66,108 92,42 118,108" fill="#DDD1B8" stroke="#1B140F" stroke-width="5.5" stroke-linejoin="round"/>
+  <polygon points="92,42 104,76 92,108 118,108" fill="#352B24"/>
+
+  <!-- Center Dominant Spire -->
+  <polygon points="28,110 64,14 100,110" fill="#E5DAC2" stroke="#1B140F" stroke-width="6" stroke-linejoin="round"/>
+  <polygon points="64,14 100,110 62,110 70,66" fill="#352B24"/>
+  <!-- Jagged central ridge crease -->
+  <polyline points="64,14 58,46 68,68 60,94 64,110" fill="none" stroke="#1B140F" stroke-width="4.5" stroke-linejoin="round"/>
+  <!-- Lit NW facet rim -->
+  <polyline points="35,98 64,22" fill="none" stroke="#F4ECDA" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- Ink rock hatch lines on SE slope -->
+  <path d="M70 46 L82 60 M72 64 L88 82 M68 84 L84 100 M96 74 L108 88" stroke="#1B140F" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

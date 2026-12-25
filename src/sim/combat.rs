@@ -3,21 +3,21 @@ use coffeebean::toolkit::prelude::{EntityId, EventQueue, Rect, SpatialGrid, Vec2
 use crate::balance::{
     DEFAULT_STRONGHOLD_MAX_HP, FORT_RAZED_ON_CAPTURE, FORT_STRONGHOLD_MAX_HP,
     MANIPLE_MERGE_RADIUS, MANIPLE_MERGE_STRIDE_TICKS, PORT_RAZED_ON_CAPTURE, SIEGE_DPS_CAP,
-    SIEGE_DPS_PER_UNIT, SIEGE_RADIUS, SOLDIER_MAX_HP, STARVING_ATTRITION_HP_PER_SEC,
-    STARVING_SIEGE_MULTIPLIER, STRONGHOLD_CAPTURE_HP_RATIO, STRONGHOLD_REGEN_DURATION,
-    SUPPLY_RESERVE_MAX_SEC, SUPPLY_RESERVE_REFILL_RATE, UNSUPPLIED_SIEGE_MULTIPLIER,
+    SIEGE_DPS_PER_UNIT, SIEGE_RADIUS, SOLDIER_MAX_HP, STRONGHOLD_CAPTURE_HP_RATIO,
+    STRONGHOLD_REGEN_DURATION, SUPPLY_RESERVE_MAX_SEC, SUPPLY_RESERVE_REFILL_RATE,
     UNSUPPLIED_STRONGHOLD_SIEGE_TAKEN_MULT,
 };
 use crate::config::MAX_FACTIONS;
 use crate::map::flow_field::FlowField;
-use crate::map::grid::{FactionId, MapGrid, RegionKind};
+use crate::map::grid::{FactionId, MapGrid, RegionKind, Terrain};
 use crate::map::types_terrain::DISEMBARK_DEBUFF_DURATION;
 use crate::sim::ai::{resolve_intercept_orders, resolve_merge_orders, step_micro_ai};
 use crate::sim::army::{NationState, cleanup_wiped_armies, recompute_army_supply};
 use crate::sim::ecs::{CombatState, UnitPools, alive_soldiers_from_hp};
+use crate::sim::effects::{StatusKind, UnitTraits, resolve_unit_modifiers};
 use crate::sim::events::GameEvent;
 
-const SEP_GRID_CELL: f32 = 16.0;
+const SEP_GRID_CELL: f32 = 20.0;
 const TARGET_GRID_CELL: f32 = 96.0;
 const HIT_FLASH_DURATION: f32 = 0.09;
 
@@ -89,14 +89,37 @@ pub fn step_combat(
     combat.live_ids.clear();
     combat.live_ids.extend(pools.units.iter().map(|(id, _)| id));
     for &id in &combat.live_ids {
+        let cell = pools
+            .positions
+            .get(id)
+            .and_then(|&pos| map.world_to_cell(pos))
+            .map(|(cx, cy)| map.cell(cx, cy));
+        let on_water = cell.is_some_and(|c| c.terrain.is_water());
+        let (terrain, overlay) = cell
+            .map(|c| (c.terrain, c.overlay))
+            .unwrap_or((Terrain::Plains, None));
+        pools.set_condition_status(id, StatusKind::Embarked, on_water);
+        if on_water {
+            pools.set_timed_status(id, StatusKind::Disembarking, DISEMBARK_DEBUFF_DURATION);
+        }
+        let drain_mult = resolve_unit_modifiers(
+            terrain,
+            overlay,
+            UnitTraits::default(),
+            pools.statuses.get(id),
+        )
+        .supply_drain_mult;
+
         let supplied = pools.is_unit_supplied(id);
         let cur = pools.unit_supply_reserve(id);
         let next = if supplied {
             (cur + dt * SUPPLY_RESERVE_REFILL_RATE).min(SUPPLY_RESERVE_MAX_SEC)
         } else {
-            (cur - dt).max(0.0)
+            (cur - dt * drain_mult).max(0.0)
         };
         pools.supply_reserves.insert(id, next);
+        pools.set_condition_status(id, StatusKind::CutOff, !supplied && next > 0.0);
+        pools.set_condition_status(id, StatusKind::Starving, !supplied && next <= 0.0);
     }
 
     for nation in nations.iter_mut() {
@@ -143,33 +166,37 @@ pub fn step_combat(
     // 3. Staggered target acquisition + 3-state Micro AI FSM + soft separation.
     step_micro_ai(dt, map, nations, pools, combat);
 
-    // 3b. Sparse-set disembark debuff lifecycle: tick existing entries only (O(active)),
-    // refresh for units currently on water, and clear immediately in friendly built-Port regions.
+    // 3b. Sparse-set status lifecycle: tick timed statuses (O(active)),
+    // refresh Embarked/Disembarking on water, and clear Disembarking in friendly built-Port regions.
     combat.expired_debuffs.clear();
-    for (id, timer) in pools.disembark_debuff.iter_mut() {
-        *timer -= dt;
-        if *timer <= 0.0 {
+    for (id, st) in pools.statuses.iter_mut() {
+        st.tick_timed(dt);
+        if st.is_empty() {
             combat.expired_debuffs.push(id);
         }
     }
     for &id in &combat.expired_debuffs {
-        pools.disembark_debuff.remove(id);
+        pools.statuses.remove(id);
     }
     for &(id, pos, _) in &combat.next_positions {
         let on_water = map
             .world_to_cell(pos)
             .is_some_and(|(cx, cy)| map.cell(cx, cy).terrain.is_water());
         if on_water {
-            pools.disembark_debuff.insert(id, DISEMBARK_DEBUFF_DURATION);
-        } else if pools.disembark_debuff.get(id).is_some()
-            && let Some(unit) = pools.units.get(id)
-            && is_friendly_built_port_region(map, pos, unit.faction)
-        {
-            pools.disembark_debuff.remove(id);
+            pools.set_condition_status(id, StatusKind::Embarked, true);
+            pools.set_timed_status(id, StatusKind::Disembarking, DISEMBARK_DEBUFF_DURATION);
+        } else {
+            pools.set_condition_status(id, StatusKind::Embarked, false);
+            if pools.has_status(id, StatusKind::Disembarking)
+                && let Some(unit) = pools.units.get(id)
+                && is_friendly_built_port_region(map, pos, unit.faction)
+            {
+                pools.clear_status(id, StatusKind::Disembarking);
+            }
         }
     }
 
-    // 4. Apply combat damage, trigger hit flash, apply starvation attrition, and despawn dead units.
+    // 4. Apply combat damage, trigger hit flash, apply status HP regen/attrition, and despawn dead units.
     for dmg in combat.pending_damage.drain(..) {
         if let Some(hp) = pools.health.get_mut(dmg.target) {
             hp.hp -= dmg.amount;
@@ -179,17 +206,30 @@ pub fn step_combat(
             }
         }
     }
-    if STARVING_ATTRITION_HP_PER_SEC > 0.0 {
-        let attrition = STARVING_ATTRITION_HP_PER_SEC * dt;
-        for &id in &combat.live_ids {
-            if pools.is_unit_starving(id)
-                && let Some(hp) = pools.health.get_mut(id)
-            {
-                let alive = alive_soldiers_from_hp(hp.hp).max(1) as f32;
-                hp.hp -= attrition * alive;
-                if hp.hp <= 0.0 {
-                    pools.queue_despawn(id);
-                }
+    for &id in &combat.live_ids {
+        let (terrain, overlay) = pools
+            .positions
+            .get(id)
+            .and_then(|&pos| map.world_to_cell(pos))
+            .map(|(cx, cy)| {
+                let c = map.cell(cx, cy);
+                (c.terrain, c.overlay)
+            })
+            .unwrap_or((Terrain::Plains, None));
+        let hp_per_sec = resolve_unit_modifiers(
+            terrain,
+            overlay,
+            UnitTraits::default(),
+            pools.statuses.get(id),
+        )
+        .hp_per_sec;
+        if hp_per_sec != 0.0
+            && let Some(hp) = pools.health.get_mut(id)
+        {
+            let alive = alive_soldiers_from_hp(hp.hp).max(1) as f32;
+            hp.hp = (hp.hp + hp_per_sec * alive * dt).min(hp.max_hp);
+            if hp.hp <= 0.0 {
+                pools.queue_despawn(id);
             }
         }
     }
@@ -235,13 +275,20 @@ pub fn step_combat(
             {
                 let fi = unit.faction.index();
                 if fi < MAX_FACTIONS {
-                    let siege_mult = if pools.is_unit_supplied(id) {
-                        1.0
-                    } else if pools.is_unit_starving(id) {
-                        STARVING_SIEGE_MULTIPLIER
-                    } else {
-                        UNSUPPLIED_SIEGE_MULTIPLIER
-                    };
+                    let (terrain, overlay) = map
+                        .world_to_cell(pos)
+                        .map(|(cx, cy)| {
+                            let c = map.cell(cx, cy);
+                            (c.terrain, c.overlay)
+                        })
+                        .unwrap_or((Terrain::Plains, None));
+                    let siege_mult = resolve_unit_modifiers(
+                        terrain,
+                        overlay,
+                        UnitTraits::default(),
+                        pools.statuses.get(id),
+                    )
+                    .siege_dps_mult;
                     combat.besiegers[rid as usize][fi] =
                         combat.besiegers[rid as usize][fi].saturating_add(soldiers);
                     combat.besieger_weight[rid as usize][fi] += soldiers as f32 * siege_mult;
@@ -399,10 +446,7 @@ pub(crate) fn merge_wounded_maniples(pools: &mut UnitPools, combat: &mut CombatW
             if let Some(hp_mut) = pools.health.get_mut(b) {
                 hp_mut.hp = 0.0;
             }
-            if let Some(&debuff_b) = pools.disembark_debuff.get(b) {
-                let cur = pools.disembark_debuff.get(a).copied().unwrap_or(0.0);
-                pools.disembark_debuff.insert(a, cur.max(debuff_b));
-            }
+            pools.merge_statuses_into(a, b);
             let res_a = pools.unit_supply_reserve(a);
             let res_b = pools.unit_supply_reserve(b);
             pools.supply_reserves.insert(a, res_a.min(res_b));
@@ -424,12 +468,11 @@ pub(crate) fn merge_wounded_maniples(pools: &mut UnitPools, combat: &mut CombatW
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::balance::UNSUPPLIED_DAMAGE_MULTIPLIER;
-    use crate::map::grid::Terrain;
-    use crate::map::r#gen::generate_map;
-    use crate::map::types_terrain::{
+    use crate::balance::{
         DISEMBARK_DAMAGE_DEALT_MULT, DISEMBARK_DAMAGE_TAKEN_MULT, DISEMBARK_DEBUFF_DURATION,
+        UNSUPPLIED_DAMAGE_MULTIPLIER,
     };
+    use crate::map::r#gen::generate_map;
     use crate::sim::ai::micro::is_passable_world;
     use crate::sim::army::{init_nations, move_banner};
     use crate::sim::ecs::{ArmyLink, SOLDIER_ATTACK_DAMAGE};
@@ -992,7 +1035,7 @@ mod tests {
     #[test]
     fn test_water_crossing_modifiers_and_disembark_debuff_lifecycle() {
         use crate::map::grid::{PortSite, Region};
-        use crate::map::types_terrain::{
+        use crate::balance::{
             DEEP_WATER_MOVE_SPEED_MULT, SHALLOW_WATER_MOVE_SPEED_MULT, WATER_DAMAGE_DEALT_MULT,
             WATER_DAMAGE_TAKEN_MULT,
         };
@@ -1053,10 +1096,12 @@ mod tests {
             "unexpected deep water speed ratio: {}",
             spd_deep / spd_plains
         );
-        // Water units should have sparse-set disembark_debuff populated; land unit should not.
-        assert!(pools.disembark_debuff.get(u_plains).is_none());
-        assert!(pools.disembark_debuff.get(u_shallow).is_some());
-        assert!(pools.disembark_debuff.get(u_deep).is_some());
+        // Water units should have Embarked + Disembarking statuses populated; land unit should not.
+        assert!(pools.statuses.get(u_plains).is_none());
+        assert!(pools.has_status(u_shallow, StatusKind::Embarked));
+        assert!(pools.has_status(u_shallow, StatusKind::Disembarking));
+        assert!(pools.has_status(u_deep, StatusKind::Embarked));
+        assert!(pools.has_status(u_deep, StatusKind::Disembarking));
 
         // Compare combat damage: Plains vs Plains, Water vs Water, Disembarking vs Plains.
         let mut pools2 = UnitPools::new();
@@ -1101,12 +1146,8 @@ mod tests {
             map.cell_to_world_center(22, 3) + vec2(4.0, 0.0),
             ArmyLink::army_card(0, 0),
         );
-        pools2
-            .disembark_debuff
-            .insert(d_d, DISEMBARK_DEBUFF_DURATION);
-        pools2
-            .disembark_debuff
-            .insert(a_ds, DISEMBARK_DEBUFF_DURATION);
+        pools2.set_timed_status(d_d, StatusKind::Disembarking, DISEMBARK_DEBUFF_DURATION);
+        pools2.set_timed_status(a_ds, StatusKind::Disembarking, DISEMBARK_DEBUFF_DURATION);
         pools2.combat_states.insert(a_p, CombatState::Fighting(d_p));
         pools2.combat_states.insert(d_p, CombatState::Fighting(a_p));
         pools2.combat_states.insert(a_w, CombatState::Fighting(d_w));
@@ -1141,14 +1182,14 @@ mod tests {
         );
         assert!(
             (dmg_vs_disembark - dmg_plains * DISEMBARK_DAMAGE_TAKEN_MULT).abs() < 0.03,
-            "disembarking defender should take 1.35x damage (got {dmg_vs_disembark}, plains={dmg_plains})"
+            "disembarking defender should take {DISEMBARK_DAMAGE_TAKEN_MULT}x damage (got {dmg_vs_disembark}, plains={dmg_plains})"
         );
         assert!(
             (dmg_from_disembark - dmg_plains * DISEMBARK_DAMAGE_DEALT_MULT).abs() < 0.03,
-            "disembarking attacker should deal 0.75x damage (got {dmg_from_disembark}, plains={dmg_plains})"
+            "disembarking attacker should deal {DISEMBARK_DAMAGE_DEALT_MULT}x damage (got {dmg_from_disembark}, plains={dmg_plains})"
         );
 
-        // Expire disembark debuff over 3.5s+.
+        // Expire disembark debuff over DISEMBARK_DEBUFF_DURATION+.
         for _ in 0..80 {
             step_combat(
                 0.05,
@@ -1160,8 +1201,8 @@ mod tests {
             );
         }
         assert!(
-            pools2.disembark_debuff.get(d_d).is_none(),
-            "disembark_debuff should expire and be removed from SparseSet"
+            !pools2.has_status(d_d, StatusKind::Disembarking),
+            "disembark debuff should expire and be removed from SparseSet"
         );
 
         // Landing in a friendly built-Port region clears disembark_debuff immediately.
@@ -1197,9 +1238,7 @@ mod tests {
             map.cell_to_world_center(2, 1),
             ArmyLink::army_card(0, 0),
         );
-        pools2
-            .disembark_debuff
-            .insert(u_port, DISEMBARK_DEBUFF_DURATION);
+        pools2.set_timed_status(u_port, StatusKind::Disembarking, DISEMBARK_DEBUFF_DURATION);
         step_combat(
             0.05,
             &mut map,
@@ -1209,14 +1248,105 @@ mod tests {
             &mut events,
         );
         assert!(
-            pools2.disembark_debuff.get(u_port).is_none(),
-            "friendly built-Port region should clear disembark_debuff immediately"
+            !pools2.has_status(u_port, StatusKind::Disembarking),
+            "friendly built-Port region should clear Disembarking immediately"
         );
 
         // Despawning a debuffed unit keeps SparseSet leak-free.
         pools2.queue_despawn(u_deep);
         pools2.flush_despawns();
         pools2.audit_no_leaks();
+    }
+
+    #[test]
+    fn test_embarked_unit_pauses_supply_drain_across_open_water() {
+        use crate::balance::{EMBARKED_SUPPLY_DRAIN_MULT, SUPPLY_RESERVE_MAX_SEC};
+        use crate::map::grid::Region;
+
+        let (mut map, mut nations) = make_flat_combat_map(24, 10);
+        // R0 owned by Faction 1 (unsupplied for Faction 0) on far east; sea in x=0..18.
+        for y in 0..10 {
+            for x in 0..18 {
+                map.cell_mut(x, y).terrain = Terrain::DeepWater;
+                map.cell_mut(x, y).region_id = None;
+            }
+            for x in 18..24 {
+                map.cell_mut(x, y).terrain = Terrain::Plains;
+                map.cell_mut(x, y).region_id = Some(1);
+            }
+        }
+        map.regions.push(Region {
+            id: 1,
+            center_cell: (21, 5),
+            center_world: map.cell_to_world_center(21, 5),
+            kind: RegionKind::Standard,
+            owner: Some(FactionId(1)),
+            supplied: false,
+            road_supplied: false,
+            fort: false,
+            has_road: false,
+            stronghold_hp: 150.0,
+            stronghold_max_hp: 150.0,
+            mine_ramp: 0.0,
+            cell_count: 60,
+            landmass_id: 1,
+            is_coastal: true,
+            coastal_water_bodies: vec![0],
+            port: None,
+            connections: Vec::new(),
+        });
+        move_banner(&mut nations[0], 0, 1, &map);
+
+        let mut pools = UnitPools::new();
+        let mut combat = CombatWorld::new(map.world_width(), map.world_height());
+        let mut events = EventQueue::new();
+
+        let sailor = pools.spawn_maniple(
+            FactionId(0),
+            map.cell_to_world_center(2, 5),
+            ArmyLink::army_card(0, 0),
+            4,
+        );
+
+        let dt = 0.25;
+        for _ in 0..20 {
+            step_combat(
+                dt,
+                &mut map,
+                &mut nations,
+                &mut pools,
+                &mut combat,
+                &mut events,
+            );
+        }
+
+        let expected_at_sea = (SUPPLY_RESERVE_MAX_SEC - (dt * 20.0) * EMBARKED_SUPPLY_DRAIN_MULT).max(0.0);
+        assert!(
+            (pools.unit_supply_reserve(sailor) - expected_at_sea).abs() < 1e-3,
+            "embarked unit reserve should obey EMBARKED_SUPPLY_DRAIN_MULT (got {}, expected {expected_at_sea})",
+            pools.unit_supply_reserve(sailor)
+        );
+        assert!(
+            (pools.health.get(sailor).unwrap().hp - 4.0 * SOLDIER_MAX_HP).abs() < 1e-3,
+            "embarked unit should stay at full HP while crossing open water"
+        );
+
+        // Once stepping onto unsupplied hostile land, reserve drains at full 1.0x land rate.
+        pools.positions.insert(sailor, map.cell_to_world_center(19, 5));
+        step_combat(
+            1.0,
+            &mut map,
+            &mut nations,
+            &mut pools,
+            &mut combat,
+            &mut events,
+        );
+        assert!(
+            (pools.unit_supply_reserve(sailor) - (expected_at_sea - 1.0)).abs() < 1e-3,
+            "landed unit on unsupplied land must drain reserve at full rate"
+        );
+        assert!(pools.has_status(sailor, StatusKind::CutOff));
+        pools.audit_no_leaks();
     }
 
     #[test]
@@ -1469,6 +1599,9 @@ mod tests {
                 banner_region: 0,
                 banner_world: nations[0].armies[0].banner_world,
                 banner_cell: nations[0].armies[0].banner_cell,
+                physical_region: 0,
+                embarked_soldiers: 0,
+                disembarking_soldiers: 0,
                 current: 0,
                 cards: vec![crate::sim::army::UnitCard {
                     id: 0,
@@ -1565,20 +1698,23 @@ mod tests {
         nations[0].armies[0].banner_world = anchor;
         nations[0].armies[0].banner_cell = (12, 8);
 
-        // Two 2/4 maniples of Army 0 within merge radius -> merge into one 4/4 maniple.
-        let a = pools.spawn_maniple(FactionId(0), anchor + vec2(-6.0, 0.0), ArmyLink::army_card(0, 0), 2);
-        let b = pools.spawn_maniple(FactionId(0), anchor + vec2(6.0, 0.0), ArmyLink::army_card(0, 0), 2);
-        // Third 3/4 maniple of Army 0 cannot fit cleanly into 4/4, and Army 1 stays separate.
-        let c = pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, 8.0), ArmyLink::army_card(0, 0), 3);
+        // Two half-capacity (4/8) maniples of Army 0 within merge radius -> merge into one 8/8 maniple.
+        let half_cap = crate::balance::MANIPLE_CAPACITY / 2;
+        let near_full = crate::balance::MANIPLE_CAPACITY.saturating_sub(2);
+        let a = pools.spawn_maniple(FactionId(0), anchor + vec2(-6.0, 0.0), ArmyLink::army_card(0, 0), half_cap);
+        let b = pools.spawn_maniple(FactionId(0), anchor + vec2(6.0, 0.0), ArmyLink::army_card(0, 0), half_cap);
+        // Third 6/8 maniple of Army 0 cannot fit cleanly into 8/8, and Army 1 stays separate.
+        let c = pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, 8.0), ArmyLink::army_card(0, 0), near_full);
         let other_army =
-            pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, -8.0), ArmyLink::army_card(1, 0), 2);
+            pools.spawn_maniple(FactionId(0), anchor + vec2(0.0, -8.0), ArmyLink::army_card(1, 0), half_cap);
 
+        let expected_pop = half_cap * 3 + near_full;
         let before_pop: u16 = pools
             .units
             .iter()
             .map(|(id, _)| pools.alive_soldiers(id))
             .sum();
-        assert_eq!(before_pop, 9);
+        assert_eq!(before_pop, expected_pop);
         assert_eq!(pools.units.len(), 4);
 
         for _ in 0..crate::balance::MANIPLE_MERGE_STRIDE_TICKS {
@@ -1597,11 +1733,11 @@ mod tests {
             .iter()
             .map(|(id, _)| pools.alive_soldiers(id))
             .sum();
-        assert_eq!(after_pop, 9, "merging must conserve total live soldiers");
+        assert_eq!(after_pop, expected_pop, "merging must conserve total live soldiers");
         assert_eq!(
             pools.units.len(),
             3,
-            "the two 2/4 Army 0 maniples must merge while leaving the 3/4 and Army 1 intact"
+            "the two half-capacity Army 0 maniples must merge while leaving the near-full and Army 1 intact"
         );
         assert!(pools.allocator.is_alive(c));
         assert!(pools.allocator.is_alive(other_army));
@@ -1844,11 +1980,12 @@ mod tests {
 
         // Pull Banner home to Capital while leaving 1 trapped Maniple out of supply with 0 reserve.
         move_banner(&mut nations[0], 0, cap, &map);
+        let home_cap = crate::balance::MANIPLE_CAPACITY;
         let home_m = pools.spawn_maniple(
             FactionId(0),
             map.region(cap).center_world,
             ArmyLink::army_card(0, 0),
-            4,
+            home_cap,
         );
         let trapped_m = pools.spawn_maniple(
             FactionId(0),
@@ -1871,7 +2008,7 @@ mod tests {
         let home_hp = pools.health.get(home_m).unwrap().hp;
         let trapped_hp = pools.health.get(trapped_m).unwrap().hp;
         assert!(
-            (home_hp - 4.0 * SOLDIER_MAX_HP).abs() < 1e-4,
+            (home_hp - home_cap as f32 * SOLDIER_MAX_HP).abs() < 1e-4,
             "home maniple inside Capital must stay at full HP (got {home_hp})"
         );
         assert!(

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Clean non-X-ray tree tuft: side trees step neatly beside center hero conifer -->
+  <!-- Ground tuft shadow -->
+  <ellipse cx="64" cy="108" rx="44" ry="7" fill="#231B15" fill-opacity="0.18"/>
+
+  <!-- Left Conifer (tucked neatly to left) -->
+  <g>
+    <path d="M30 98 L30 82" stroke="#231B15" stroke-width="5.2" stroke-linecap="round"/>
+    <path d="M12 83 L30 48 L45 78 L36 83 Z" fill="#EAE0C8" fill-opacity="0.38" stroke="#231B15" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M30 48 L44 76 L30 83 Z" fill="#2E241D" fill-opacity="0.28"/>
+    <path d="M16 64 L30 34 L44 64 Z" fill="#EAE0C8" fill-opacity="0.40" stroke="#231B15" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M30 34 L44 64 L30 64 Z" fill="#2E241D" fill-opacity="0.28"/>
+  </g>
+
+  <!-- Right Rounded Tree (tucked neatly to right) -->
+  <g>
+    <path d="M98 98 L98 78" stroke="#231B15" stroke-width="5.2" stroke-linecap="round"/>
+    <path d="M84 79 C78 65 83 45 97 45 C112 45 119 64 114 78 C108 83 89 83 84 79 Z" fill="#EAE0C8" fill-opacity="0.38" stroke="#231B15" stroke-width="4.4" stroke-linejoin="round"/>
+    <path d="M97 45 C112 45 119 64 114 78 C109 82 100 82 97 80 Z" fill="#2E241D" fill-opacity="0.28"/>
+    <path d="M88 59 C92 52 98 51 102 54" fill="none" stroke="#EAE0C8" stroke-width="2.8" stroke-linecap="round" stroke-opacity="0.75"/>
+  </g>
+
+  <!-- Center Hero Conifer -->
+  <g>
+    <path d="M64 108 L64 88" stroke="#231B15" stroke-width="6.2" stroke-linecap="round"/>
+    <path d="M39 90 L64 49 L89 90 Z" fill="#EAE0C8" fill-opacity="0.42" stroke="#231B15" stroke-width="4.8" stroke-linejoin="round"/>
+    <path d="M64 49 L89 90 L64 90 Z" fill="#2E241D" fill-opacity="0.30"/>
+    <path d="M43 68 L64 29 L85 68 Z" fill="#EAE0C8" fill-opacity="0.44" stroke="#231B15" stroke-width="4.8" stroke-linejoin="round"/>
+    <path d="M64 29 L85 68 L64 68 Z" fill="#2E241D" fill-opacity="0.30"/>
+    <path d="M48 47 L64 15 L80 47 Z" fill="#EAE0C8" fill-opacity="0.48" stroke="#231B15" stroke-width="4.8" stroke-linejoin="round"/>
+    <path d="M64 15 L80 47 L64 47 Z" fill="#2E241D" fill-opacity="0.30"/>
+  </g>
+
+  <path d="M20 106 Q38 103 52 106 M76 106 Q94 103 110 106" fill="none" stroke="#231B15" stroke-width="3.2" stroke-linecap="round"/>
+</svg>
